@@ -5,8 +5,9 @@
 
 namespace iosmaps::core {
 namespace {
-// OURS (labelled): limits until the iOS camera limits are read. 20.99 keeps the data tile level <= 19.
-constexpr double kMinZoom = 3.0, kMaxZoom = 20.99;
+// OURS (labelled): upper limit until the iOS camera limits are read. 20.99 keeps the data tile level <= 19.
+// The lower limit is Camera::minZoom_ (core passes globe::minOurZoom, the traced iOS zoom-out stop, GLOBE_SPEC 20:45).
+constexpr double kMaxZoom = 20.99;
 // MotionEvent.getActionMasked values (android.view.MotionEvent).
 constexpr int kDown = 0, kUp = 1, kMove = 2, kCancel = 3, kPointerDown = 5, kPointerUp = 6;
 }  // namespace
@@ -20,9 +21,17 @@ void Camera::setViewport(float widthPx, float heightPx, float density) {
     state_.widthPx = widthPx; state_.heightPx = heightPx; state_.density = density > 0 ? density : 1.f;
 }
 
+void Camera::setMinZoom(double zoom) {
+    std::lock_guard<std::mutex> l(mutex_);
+    if (!(zoom > 0) || zoom >= kMaxZoom || zoom == minZoom_) return;
+    minZoom_ = zoom; clamp();
+}
+
 void Camera::clamp() {
-    state_.zoom = std::clamp(state_.zoom, kMinZoom, kMaxZoom);
-    state_.cx = std::clamp(state_.cx, 0.0, 1.0);
+    state_.zoom = std::clamp(state_.zoom, minZoom_, kMaxZoom);
+    // Globe (slice S1): panning across the antimeridian keeps going round, as in iOS (sim run 49892838630 pan rotates
+    // the globe). The flat map already clamps tile indices, so wrapping changes nothing there.
+    state_.cx -= std::floor(state_.cx);
     state_.cy = std::clamp(state_.cy, 0.0, 1.0);
 }
 
@@ -53,7 +62,7 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
             const double d0 = spread(previous_), d1 = spread(now);
             const double wx = state_.cx + (c0x - state_.widthPx / 2) / s0, wy = state_.cy + (c0y - state_.heightPx / 2) / s0;
             if (d0 > 1 && d1 > 1) state_.zoom += std::log2(d1 / d0);
-            state_.zoom = std::clamp(state_.zoom, kMinZoom, kMaxZoom);
+            state_.zoom = std::clamp(state_.zoom, minZoom_, kMaxZoom);
             const double s1 = state_.pixelsPerWorld();
             state_.cx = wx - (c1x - state_.widthPx / 2) / s1;
             state_.cy = wy - (c1y - state_.heightPx / 2) / s1;

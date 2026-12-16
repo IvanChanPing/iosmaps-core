@@ -5,6 +5,7 @@
 #include "camera.hpp"
 #include "coverage_plan.hpp"
 #include "diag.hpp"
+#include "globe.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
 #include "net.hpp"
@@ -791,7 +792,7 @@ std::vector<TileKey> sourceKeys(const apple::Tileset& set,std::uint8_t layer,con
 // Verification: captured-manifest/upload regression, stationary coverage and Actions UI tour.
 void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& renderer,const apple::Manifest& svc,
                    std::uint64_t revision,const std::vector<CoverageSource>& retained,std::vector<CoverageSource>& selected,
-                   std::vector<VkRenderer::DrawItem>& items,Coverage& cov) {
+                   std::vector<VkRenderer::DrawItem>& items,Coverage& cov,bool globe) {
     std::array<std::vector<TileKey>,coverageLayers> wanted;
     for(std::uint8_t layer=0;layer<kMeshLayers;++layer)wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
     CoverageMask required;required.set(0);required.set(1);
@@ -802,8 +803,11 @@ void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& r
         const TileId id{p.source.layer,p.source.key,revision};
         VkRenderer::DrawItem item{};item.id=id;item.family=p.family;item.region=p.region;
         tileTransform(cam,id.key,item.transform);tileScreenRect(cam,p.region,item.rect);
+        // Globe (S1): flat screen rectangles do not apply; the item covers the screen and is drawn unclipped (OURS: a
+        // coarse stand-in is drawn whole under its children; iOS cuts it with subtileClipMask, GLOBE_SPEC 20:45 answer 2).
+        if(globe){item.rect[0]=0;item.rect[1]=cam.groundTop();item.rect[2]=cam.widthPx;item.rect[3]=cam.heightPx-cam.groundTop();}
         if(item.rect[0]>=item.rect[2]||item.rect[1]>=item.rect[3])continue;
-        item.clip=true;items.push_back(item);
+        item.clip=!globe;items.push_back(item);
         const auto& demand=wanted[id.layer];
         if(std::find(demand.begin(),demand.end(),id.key)!=demand.end())++cov.exact;
         else if(id.key.z>key.z)++cov.descendants;else++cov.ancestorRegions;
@@ -814,9 +818,10 @@ void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& r
 // Purpose: measure actual presented-source coverage, rather than counting a resident prefetched tile as displayed.
 // Invocation: joint scene and drop/timing observations. Contract: disjoint logical rectangles, view-clipped demand.
 // Verification: Actions exact/fallback/partial coverage and phone wanted-to-present decomposition.
-Cover tileCoverage(const TileId& id,const CameraState& cam,const std::vector<VkRenderer::DrawItem>& items) {
+Cover tileCoverage(const TileId& id,const CameraState& cam,const std::vector<VkRenderer::DrawItem>& items,bool globe) {
     float r[4];tileScreenRect(cam,id.key,r);r[0]=std::max(r[0],0.f);r[1]=std::max(r[1],cam.groundTop());
     r[2]=std::min(r[2],cam.widthPx);r[3]=std::min(r[3],cam.heightPx-cam.groundTop());
+    if(globe){r[0]=0;r[1]=cam.groundTop();r[2]=cam.widthPx;r[3]=cam.heightPx-cam.groundTop();}   // items are full-screen on the globe
     const double area=std::max(0.f,r[2]-r[0])*double(std::max(0.f,r[3]-r[1]));double covered=0,exact=0;
     for(const auto& item:items)if(item.id.layer==id.layer){
         const double overlap=std::max(0.f,std::min(r[2],item.rect[2])-std::max(r[0],item.rect[0]))*
@@ -826,6 +831,17 @@ Cover tileCoverage(const TileId& id,const CameraState& cam,const std::vector<VkR
     if(area>0&&exact>=area-0.5)return Cover::Exact;
     if(area>0&&covered>=area-0.5)return Cover::Fallback;
     return covered>0?Cover::Partial:Cover::Blank;
+}
+// Purpose: data tiles for the globe. The 512-unit data tile is the parent of each 256-unit selector tile
+// (GLOBE_SPEC 20:45 answer 2); selector order (centre first) is kept and duplicates dropped.
+// Invocation: planned frames in globe mode. Verification: globe_check selection gate + "globe mode" log line.
+std::vector<TileKey> globeDataTiles(const globe::View& view) {
+    std::vector<TileKey> out;
+    for (const auto& k : globe::selectTiles(view, 25)) {
+        const TileKey p = k.z > 0 ? k.parent() : k;
+        if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+    }
+    return out;
 }
 
 // ---- process diagnostics (once a second / every 5 s on the render thread) -------------------------------------------
@@ -1080,8 +1096,22 @@ void renderLoop() {
             redraw = true;
         }
         camera.setViewport(renderer->logicalWidth(), renderer->logicalHeight(), density);
+        camera.setMinZoom(globe::minOurZoom(renderer->logicalWidth(), density));   // traced iOS zoom-out stop
         const CameraState cam = camera.snapshot();
         const int targetZoom = styleZoom(cam.zoom);
+        // Purpose: the zoomed-out globe (owner 2026-12-16 "Mak it zoom out to the glob", GLOBE_SPEC slice S1).
+        // Invocation: every frame, before both draw paths. Contract: iOS Standard type-2 camera (globe.cpp makeView);
+        // globe drawing while the iOS centre zoom is <= 13 (daVinciGlobeSplinedMaxZoom), flat path above. OURS: the 3D
+        // (oblique) mode stays flat. Verification: CI globe_check gate, emulator zoom-out screenshots, log line below.
+        const globe::View globeView = globe::makeView(cam.cx, cam.cy, cam.zoom, cam.widthPx, cam.heightPx, cam.density);
+        const bool globeOn = !cam.oblique && globe::splined(globeView);
+        renderer->setGlobe(globeOn ? &globeView : nullptr);
+        static bool globeLogged = false;   // render thread only
+        if (globeOn != globeLogged) {
+            globeLogged = globeOn;
+            diag::log("globe mode %s zoom=%.3f centreZoomIos=%.3f distanceKm=%.0f", globeOn ? "on" : "off", cam.zoom,
+                      globeView.centreZoomIos, globeView.distanceM / 1000);
+        }
         // Purpose: animate retained display state without tile selection/queues/geometry/coverage allocations.
         // Invocation: only a fade requested this frame. Contract: normal arrivals/touches still wake dirty; only
         // successful presentation acknowledges Android redraw. Verification: idle/fade/gesture/recreate tour gates.
@@ -1095,7 +1125,7 @@ void renderLoop() {
             else {std::lock_guard<std::mutex> lock(mutex);if(frameGeneration==surfaceGeneration&&!goneRequested)completeSurfaceRedrawLocked(frameRedrawTicket,"presented");}
             continue;
         }
-        const auto data = dataTiles(cam);
+        const auto data = globeOn ? globeDataTiles(globeView) : dataTiles(cam);
         std::shared_ptr<const apple::Manifest> svc;
         std::uint64_t revision;
         { std::lock_guard<std::mutex> l(mutex); svc = service; revision = serviceRevision; }
@@ -1106,6 +1136,7 @@ void renderLoop() {
         // Current viewport wins over the previous scheduling rank after a fast camera move. Obsolete artifacts remain
         // on disk; source-generation mismatch is rejected even when XYZ happens to match a new resource.
         const auto visibleNow = [&](const TileId& id) {
+            if (globeOn) return true;   // globe: flat rectangles do not apply; demand comes from the globe selector
             float rect[4]; tileScreenRect(cam, id.key, rect);
             return rect[0] < cam.widthPx && rect[1] < cam.heightPx-cam.groundTop() && rect[2] > 0 && rect[3] > cam.groundTop();
         };
@@ -1185,10 +1216,10 @@ void renderLoop() {
         std::vector<CoverageSource> selectedPlaces;
         Coverage cov;
         std::map<TileId, Cover> nowCover;
-        if(svc)for(const auto& key:data)addPlaceItems(key,cam,*renderer,*svc,revision,committedPlaces,selectedPlaces,fallback,cov);
+        if(svc)for(const auto& key:data)addPlaceItems(key,cam,*renderer,*svc,revision,committedPlaces,selectedPlaces,fallback,cov,globeOn);
         for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer)
             for (const auto& key : wanted[layer]){
-                const TileId id{layer,key,revision};const auto cover=tileCoverage(id,cam,fallback);nowCover[id]=cover;
+                const TileId id{layer,key,revision};const auto cover=tileCoverage(id,cam,fallback,globeOn);nowCover[id]=cover;
                 if((cover==Cover::Blank||cover==Cover::Partial)&&cov.blankNames.size()<3)cov.blankNames.push_back(tileName(id));
             }
         const std::size_t fallbackCount = cov.descendants + cov.ancestorRegions;

@@ -6,6 +6,7 @@
 // image extent swapped for 90/270), minImageCount + 1 images. Everything else is new and minimal.
 // Threading: every method is called on the core's render thread only.
 #include "camera.hpp"
+#include "globe.hpp"
 #include "mesh.hpp"
 #include "scene.hpp"
 #include "label_gpu.hpp"
@@ -40,6 +41,11 @@ public:
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
     void setCamera(const CameraState& camera) { camera_=camera; }
+    // Purpose: the zoomed-out globe (owner 2026-12-16). Invocation: core, every drawn frame, before drawTiles: the frame's
+    // geocentric view while the iOS spline gate is open (adjusted centre zoom <= 13), nullptr for the flat map.
+    // Contract: globe frames draw layers 0/1 through map_globe.vert with one storage-buffer record per drawn tile, black space
+    // behind, no screen-rect clips, no labels yet (S4). Verification: Actions globe_check + emulator globe screenshots.
+    void setGlobe(const globe::View* view) { globeOn_ = view != nullptr; if (view) globeView_ = *view; }
     enum class Result { Presented, Retry, Recreate, Failed };
     const std::string& describe() const { return description_; }
     void setDensity(float density) { density_ = density > 0 ? density : 1.f; }   // pixels per point (Android dpi / 160)
@@ -119,6 +125,7 @@ private:
     bool createSwapchain(std::string& error);
     void destroySwapchain();
     bool createPipelines(std::string& error);
+    bool createGlobeResources(std::string& error);
     std::uint32_t memoryType(std::uint32_t bits, VkMemoryPropertyFlags flags) const;
     void retire(VkBuffer buffer, VkDeviceMemory memory, std::uint64_t lastFrame);
     void destroyRetired(bool all);
@@ -169,6 +176,20 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline stencilPipe_ = VK_NULL_HANDLE, coverPipe_ = VK_NULL_HANDLE, linePipe_ = VK_NULL_HANDLE,
                lineMaskPipe_ = VK_NULL_HANDLE,solidPipe_ = VK_NULL_HANDLE,fadeSurfacePipe_ = VK_NULL_HANDLE;
+    // Globe path (see setGlobe): own pipeline layout = map push block + one read-only storage buffer of tile records,
+    // the four map pipelines with map_globe.vert, and one persistently mapped record buffer per frame in flight.
+    static constexpr std::size_t kGlobeRecords = 1024;   // OURS: records per frame (384 B each); overflow is logged and skipped
+    static constexpr std::size_t kGlobeHeaderBytes = 16;  // map_globe.vert Records: vec4 horizon, then records (std430 offset 16)
+    bool globeOn_ = false, layoutGlobe_ = false;          // layoutGlobe_: globe state of the last label layout
+    globe::View globeView_{};
+    VkDescriptorSetLayout globeSetLayout_ = VK_NULL_HANDLE;
+    VkPipelineLayout globeLayout_ = VK_NULL_HANDLE;
+    VkPipeline globeStencilPipe_ = VK_NULL_HANDLE, globeCoverPipe_ = VK_NULL_HANDLE, globeLinePipe_ = VK_NULL_HANDLE,
+               globeLineMaskPipe_ = VK_NULL_HANDLE;
+    VkDescriptorPool globePool_ = VK_NULL_HANDLE;
+    struct GlobeFrame { VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; void* mapped = nullptr; VkDescriptorSet set = VK_NULL_HANDLE; };
+    GlobeFrame globeFrames_[2];
+    std::size_t globeOverflowLogged_ = 0;
     std::unique_ptr<VkLabels> labels_;
     struct Frame { VkCommandPool pool = VK_NULL_HANDLE; VkCommandBuffer cmd = VK_NULL_HANDLE; VkSemaphore acquired = VK_NULL_HANDLE; VkFence fence = VK_NULL_HANDLE; };
     Frame frames_[2];

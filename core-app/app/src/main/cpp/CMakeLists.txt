@@ -93,6 +93,14 @@ foreach(program map label solid)
   list(APPEND IOSMAPS_SHADERS "${output}")
  endforeach()
 endforeach()
+# Globe variant of the map vertex stage (bends tiles onto the WGS84 globe; shares map.frag).
+set(output "${IOSMAPS_SHADER_OUT}/map_globe.vert.inc")
+add_custom_command(OUTPUT "${output}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${IOSMAPS_SHADER_OUT}"
+    COMMAND "${IOSMAPS_GLSLC}" --target-env=vulkan1.1 -Werror -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/map_globe.vert" -o "${output}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/map_globe.vert"
+    VERBATIM)
+list(APPEND IOSMAPS_SHADERS "${output}")
 add_custom_target(iosmaps_core_shaders DEPENDS ${IOSMAPS_SHADERS})
 
 # --- the app library --------------------------------------------------------------------------------------------------
@@ -101,7 +109,7 @@ add_custom_target(iosmaps_core_shaders DEPENDS ${IOSMAPS_SHADERS})
 # Verification: detail_check uses these same sources before the Android build.
 set(IOSMAPS_RENDERER "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../renderer-core")
 add_library(iosmapscore SHARED
-    core_jni.cpp core.cpp camera.cpp diag.cpp net.cpp vmp4.cpp scene.cpp mesh.cpp solid_mesh.cpp vk_renderer.cpp vertex_pool.cpp apple_tiles.cpp style.cpp text_engine.cpp label_gpu.cpp
+    core_jni.cpp core.cpp camera.cpp globe.cpp diag.cpp net.cpp vmp4.cpp scene.cpp mesh.cpp solid_mesh.cpp vk_renderer.cpp vertex_pool.cpp apple_tiles.cpp style.cpp text_engine.cpp label_gpu.cpp
     third_party/libtess2/Source/bucketalloc.c third_party/libtess2/Source/dict.c third_party/libtess2/Source/geom.c
     third_party/libtess2/Source/mesh.c third_party/libtess2/Source/priorityq.c third_party/libtess2/Source/sweep.c third_party/libtess2/Source/tess.c
     third_party/volk/volk.c third_party/meshoptimizer/indexgenerator.cpp third_party/meshoptimizer/allocator.cpp

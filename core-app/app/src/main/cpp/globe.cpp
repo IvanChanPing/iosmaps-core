@@ -1,0 +1,320 @@
+// See globe.hpp. No renderer state, shared mutable caches or platform dependencies.
+#include "globe.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <unordered_set>
+
+namespace iosmaps::core::globe {
+namespace {
+constexpr double pi = 3.14159265358979323846;
+constexpr double a = 6378137.0, e2 = 0.0066943799901413165;
+constexpr double circumference = 40075017.0;
+constexpr double maxLat = 85 * pi / 180;
+constexpr double tileSize = 256;
+using V = std::array<double, 3>;
+V read3(const double* p) { return {p[0], p[1], p[2]}; }
+V operator+(V x, V y) { return {x[0]+y[0], x[1]+y[1], x[2]+y[2]}; }
+V operator-(V x, V y) { return {x[0]-y[0], x[1]-y[1], x[2]-y[2]}; }
+V operator*(V x, double s) { return {x[0]*s, x[1]*s, x[2]*s}; }
+double dot(V x, V y) { return x[0]*y[0] + x[1]*y[1] + x[2]*y[2]; }
+V cross(V x, V y) {
+    return {x[1]*y[2]-x[2]*y[1], x[2]*y[0]-x[0]*y[2], x[0]*y[1]-x[1]*y[0]};
+}
+V unit(V x) { return x * (1 / std::sqrt(dot(x, x))); }
+
+double wrap(double x) { return x - std::floor(x); }
+double longitude(double x) { return 2*pi*wrap(x) - pi; }
+double latitude(double north) { return 2*std::atan(std::exp(2*pi*north - pi)) - pi/2; }
+double mercator(double lat) { return std::log(std::tan(pi/4 + lat/2)) / (2*pi); }
+double scale(double lat) {
+    const double degree = 111132.92 - 559.82*std::cos(2*lat) + 1.175*std::cos(4*lat)
+                          - 0.0023*std::cos(6*lat);
+    return std::abs(mercator(lat+pi/360) - mercator(lat-pi/360)) / degree;
+}
+
+V ecef(double lat, double lon, double height = 0) {
+    const double s = std::sin(lat), n = a / std::sqrt(1-e2*s*s);
+    const double r = (n+height)*std::cos(lat);
+    return {r*std::cos(lon), r*std::sin(lon), (n*(1-e2)+height)*s};
+}
+double latOf(V p) { // zero-height inverse
+    return std::atan2(p[2], (1-e2)*std::hypot(p[0], p[1]));
+}
+double rowDot(const double* m, int i, V p) {
+    return m[i]*p[0] + m[i+4]*p[1] + m[i+8]*p[2];
+}
+double tanHalfV() { return std::tan(pi/12); }
+double zoomOffset(float width, float density) {
+    return std::log2(double(width) / density / tileSize);
+}
+
+// OURS: pull back the six Vulkan clip inequalities into ECEF metres.
+void extractPlanes(View& v) {
+    const double* m = v.viewProj;
+    for (int k = 0; k < 6; ++k) {
+        double* p = v.planes[k];
+        for (int i = 0; i < 16; i += 4)
+            p[i/4] = (k == 4 ? 0.0 : m[i+3]) + (k%2 ? -1 : 1)*m[i+k/2];
+        const double length = std::sqrt(dot(read3(p), read3(p)));
+        for (int j = 0; j < 4; ++j) p[j] /= length;
+    }
+}
+
+// 0x1b6664d68. Express the midpoint rotation as east, north and geodetic up.
+// Geometry uses [0,0] metres. The selector's fallback range is [0,300].
+struct Frame {
+    double n, west, south;
+    V origin, axes[3], lo{}, hi{};
+
+    V local(V p) const {
+        const V d = p-origin;
+        return {dot(d, axes[0]), dot(d, axes[1]), dot(d, axes[2])};
+    }
+    V world(V q) const { return origin + axes[0]*q[0] + axes[1]*q[1] + axes[2]*q[2]; }
+
+    Frame(const TileKey& tile, double top) {
+        n = std::ldexp(1.0, tile.z);
+        west = tile.x/n;
+        south = (n-1-tile.y)/n;
+        const double lon = longitude(west+0.5/n), lat = latitude(south+0.5/n);
+        origin = ecef(lat, lon);
+        axes[0] = {-std::sin(lon), std::cos(lon), 0};
+        axes[2] = {std::cos(lat)*std::cos(lon), std::cos(lat)*std::sin(lon), std::sin(lat)};
+        axes[1] = cross(axes[2], axes[0]);
+        for (int j = 0; j < 3; ++j) {
+            const double phi = latitude(south+0.5*j/n);
+            for (int i = 0; i < 3; ++i) {
+                const double lambda = longitude(west+0.5*i/n);
+                for (double h : {0.0, top}) {
+                    const V p = local(ecef(phi, lambda, h));
+                    for (int k = 0; k < 3; ++k) {
+                        lo[k] = std::min(lo[k], p[k]);
+                        hi[k] = std::max(hi[k], p[k]);
+                    }
+                    if (top == 0) break; // duplicate sample
+                }
+            }
+        }
+    }
+
+    bool admitted(const View& view, int level) const {
+        // 0x1b66082d0. A box straddling the limb can have a rear-facing centre.
+        const V half = (hi-lo)*0.5;
+        if (level <= 4 && dot(unit(read3(view.eye)), unit(world(lo+half))) <=
+                          (lo[2]-hi[2])/half[0]) return false;
+        // 0x1b66096f0. Test the positive support corner against each local plane.
+        for (const auto& plane : view.planes) {
+            const V normal = read3(plane);
+            float support = float(dot(normal, origin) + plane[3]);
+            for (int i = 0; i < 3; ++i) {
+                const float c = float(dot(normal, axes[i]));
+                support += c * float(c < 0 ? lo[i] : hi[i]);
+            }
+            if (support < 0) return false;
+        }
+        return true;
+    }
+};
+
+// 0x1b6c4b98c. Eight normalized latitude samples, column-normalized least
+// squares and a Cholesky solve. The design matrix uses double i/7 whereas
+// the latitude sampler and its normalized result pass through float.
+void fitLatitude(const Frame& f, float out[4]) {
+    const double low = latitude(f.south), high = latitude(f.south+1/f.n);
+    double gram[4][4]{}, rhs[4]{}, norm[4]{};
+    for (int i = 0; i < 8; ++i) {
+        const double t = i/7.0, powers[] = {1, t, t*t, t*t*t};
+        const double phi = std::clamp(latitude(f.south+double(float(i)/7)/f.n), low, high);
+        const float y = high == low ? 0.f : float((phi-low)/(high-low));
+        for (int j = 0; j < 4; ++j) {
+            rhs[j] += powers[j]*y;
+            for (int k = 0; k <= j; ++k) gram[j][k] += powers[j]*powers[k];
+        }
+    }
+    for (int j = 0; j < 4; ++j) norm[j] = std::sqrt(gram[j][j]);
+    for (int i = 0; i < 4; ++i) {
+        rhs[i] /= norm[i];
+        for (int j = 0; j <= i; ++j) {
+            double q = gram[i][j]/(norm[i]*norm[j]);
+            for (int k = 0; k < j; ++k) q -= gram[i][k]*gram[j][k];
+            gram[i][j] = i == j ? std::sqrt(std::max(q, 1e-9)) : q/gram[j][j];
+        }
+        for (int j = 0; j < i; ++j) rhs[i] -= gram[i][j]*rhs[j];
+        rhs[i] /= gram[i][i];
+    }
+    for (int i = 3; i >= 0; --i) {
+        for (int j = i+1; j < 4; ++j) rhs[i] -= gram[j][i]*rhs[j];
+        rhs[i] /= gram[i][i];
+    }
+    out[0] = 0;
+    out[1] = float(rhs[1]/norm[1]);
+    out[2] = float(rhs[2]/norm[2]);
+    out[3] = 1.f-out[1]-out[2];
+}
+
+// 0x1b665d890. Invert the Bernstein rows at 1/3 and 2/3 with endpoints
+// fixed. OURS: separable inversion gives the same tensor-product solve as
+// the edge then interior system, with double arithmetic before packing.
+void solveThirds(V p0, V& p1, V& p2, V p3) {
+    const V r = p1*27 - p0*8 - p3, s = p2*27 - p0 - p3*8;
+    p1 = (r*2-s)*(1.0/18);
+    p2 = (s*2-r)*(1.0/18);
+}
+
+void patch(const Frame& f, TileRecord& record) {
+    const V extent = f.hi-f.lo;
+    const double low = latitude(f.south), high = latitude(f.south+1/f.n);
+    V samples[4][4];
+    for (int j = 0; j < 4; ++j) {
+        double phi = j == 0 ? low : high;
+        if (j == 1 || j == 2) {
+            const float third = float(low) + (float(high)-float(low))*(float(j)/3);
+            const float fraction = float((0.5-f.south+mercator(third))*f.n);
+            phi = latitude(f.south+fraction/f.n);
+        }
+        for (int i = 0; i < 4; ++i) {
+            const V q = f.local(ecef(phi, longitude(f.west+i/(3*f.n)))) - f.lo;
+            for (int k = 0; k < 3; ++k) samples[i][j][k] = q[k]/extent[k];
+        }
+        solveThirds(samples[0][j], samples[1][j], samples[2][j], samples[3][j]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        auto& row = samples[i];
+        solveThirds(row[0], row[1], row[2], row[3]);
+        for (int j = 0; j < 4; ++j) {
+            float* dst = record.controls[4*i+j];
+            for (int k = 0; k < 3; ++k) dst[k] = float(row[j][k]);
+            dst[3] = 1;
+        }
+    }
+}
+} // namespace
+
+void ecefFromLatLon(double lat, double lon, double h, double out[3]) {
+    const V p = ecef(lat, lon, h);
+    std::copy(p.begin(), p.end(), out);
+}
+
+double minOurZoom(float widthPx, float density) {
+    // Standard map configuration, VectorKit 24B156 (GLOBE_SPEC 20:45).
+    constexpr double worldTileSize = 512; // World styles 1/20, 0x1b69b388c
+    constexpr double layerMinimum = 1;    // TileSelectionLogic, 0x1b6753a54
+    if (!(widthPx > 0 && density > 0)) return 1;
+    const double widthPt = double(widthPx)/density;
+    const double z = std::clamp(layerMinimum + std::log2(worldTileSize/widthPt), 1.0, 25.0);
+    return z + zoomOffset(widthPx, density);
+}
+
+bool splined(const View& v) {
+    // 0x1b6533610. OURS: S1 has no additional frame +0x27c zoom bias.
+    return v.distanceM > 0 && std::max(1.0, v.centreZoomIos) <= 13;
+}
+
+View makeView(double cx, double cy, double ourZoom, float widthPx, float heightPx, float density) {
+    View v{};
+    if (!(widthPx > 0 && heightPx > 0 && density > 0) ||
+        !std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(ourZoom)) return v;
+    v.widthPx = widthPx;
+    v.heightPx = heightPx;
+    v.density = density;
+    const double lat = latitude(1-std::clamp(cy, 0.0, 1.0)), lon = longitude(cx);
+    // 0x1b65a3898 and 0x1b65ebc64. Landscape stores the wider horizontal FOV.
+    const double ty = tanHalfV(), tx = ty*widthPx/heightPx;
+    const double s = scale(std::clamp(lat, -maxLat, maxLat));
+    v.centreZoomIos = std::clamp(ourZoom-zoomOffset(widthPx, density), 1.0, 25.0);
+    v.distanceM = std::exp2(-v.centreZoomIos)/(2*tx*s);
+    const V target = ecef(lat, lon), up = unit(target);
+    const V eye = target + up*v.distanceM;
+    std::copy(target.begin(), target.end(), v.target);
+    std::copy(eye.begin(), eye.end(), v.eye);
+
+    // 0x1b65eb924, zero pitch/yaw/roll. Camera up is radial, distinct from
+    // geodetic up in the tile frame. Orthogonalize the longitude chord.
+    const V north = unit(cross(up, ecef(lat, lon+1e-5)-target));
+    const V east = unit(cross(north, up));
+    const double raw = scale(lat);
+    const double q = v.distanceM*raw;
+    const double nearM = std::max(5/circumference, double(0.15f)*q)/raw;
+    const double farM = std::max(600/circumference, double(2.3f)*q)/raw;
+    const double depth = farM/(farM-nearM);
+    const V rows[] = {east*(1/tx), north*(-1/ty), up*(-depth), up*(-1)};
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 3; ++j) v.viewProj[4*j+i] = rows[i][j];
+        v.viewProj[12+i] = -dot(rows[i], eye);
+    }
+    v.viewProj[14] -= nearM*depth;
+    extractPlanes(v);
+    return v;
+}
+
+TileRecord tileRecord(const TileKey& tile, const View& v) {
+    TileRecord r{};
+    // 0x1b6600e80 and 0x1b67dbc14, ground at zero height, default D off.
+    const Frame f(tile, 0);
+    const V extent = f.hi-f.lo, base = f.world(f.lo), centre = f.local({0,0,0})-f.lo;
+    const float s = float(f.n/circumference);
+    for (int col = 0; col < 3; ++col) {
+        r.earthCentreLocal[col] = float(centre[col]/extent[col]);
+        r.boundsScale[col] = float(extent[col]*s);
+        for (int row = 0; row < 4; ++row)
+            r.mvp[4*col+row] = float(rowDot(v.viewProj, row, f.axes[col])*extent[col]);
+    }
+    r.earthCentreLocal[3] = 1;
+    for (int i = 0; i < 4; ++i) r.mvp[12+i] = float(rowDot(v.viewProj, i, base)+v.viewProj[12+i]);
+    r.scaleCoeffs[0] = 1;
+    fitLatitude(f, r.latCoeffs);
+    patch(f, r);
+    return r;
+}
+
+std::vector<TileKey> selectTiles(const View& v, int maxLevel) {
+    std::vector<TileKey> tiles;
+    if (!(v.distanceM > 0 && v.heightPx > 0 && v.density > 0)) return tiles;
+    const V target = read3(v.target);
+    const double lat = latOf(target);
+    // 0x1b660665c. Ordinary pass, bias zero, argument 1, latitude bias enabled.
+    const double k = 2*tileSize*tanHalfV()*v.density/(v.heightPx*std::cos(lat));
+    const double d = v.distanceM/circumference;
+    const int z = std::max(2, int(std::clamp(-0.5*std::log2(d*d*k*k), 0.0,
+                                             double(std::clamp(maxLevel, 0, 25)))));
+    const auto n = std::uint32_t(1) << z;
+    const double x = wrap(0.5+std::atan2(target[1], target[0])/(2*pi));
+    const double y = 0.5-mercator(std::clamp(lat, -maxLat, maxLat));
+    std::vector<TileKey> queue;
+    std::unordered_set<std::uint64_t> seen;
+    auto enqueue = [&](std::uint32_t col, std::uint32_t row) {
+        col &= n-1;
+        row &= n-1;
+        if (seen.insert(std::uint64_t(row)*n+col).second) queue.push_back({z, col, row});
+    };
+    enqueue(std::uint32_t(x*n), std::uint32_t(y*n));
+    for (std::size_t next = 0; next < queue.size(); ++next) {
+        const TileKey tile = queue[next];
+        if (!Frame(tile, 300).admitted(v, z)) continue;
+        tiles.push_back(tile);
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx)
+                if (dx || dy) enqueue(tile.x+dx, tile.y+dy);
+    }
+    return tiles;
+}
+
+void project(const View& v, double lat, double lon, double h, float& px, float& py, bool& visible) {
+    px = py = 0;
+    visible = false;
+    const V p = ecef(lat, lon, h);
+    const double w = rowDot(v.viewProj, 3, p)+v.viewProj[15];
+    if (!(w > 0)) return;
+    px = float((1+(rowDot(v.viewProj, 0, p)+v.viewProj[12])/w)*v.widthPx/2);
+    py = float((1+(rowDot(v.viewProj, 1, p)+v.viewProj[13])/w)*v.heightPx/2);
+    for (const auto& plane : v.planes)
+        if (dot(read3(plane), p)+plane[3] < 0) return;
+    // OURS: closest point of the eye-to-anchor segment in unit-sphere space.
+    // Elevated anchors can remain visible past the ground tangent.
+    const auto scaled = [](V x) { return V{x[0]/a, x[1]/a, x[2]/(a*std::sqrt(1-e2))}; };
+    const V origin = scaled(read3(v.eye)), ray = scaled(p)-origin;
+    const V nearest = origin + ray*std::clamp(-dot(origin, ray)/dot(ray, ray), 0.0, 1.0);
+    visible = dot(nearest, nearest) >= 1-1e-12;
+}
+} // namespace iosmaps::core::globe

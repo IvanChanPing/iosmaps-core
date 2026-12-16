@@ -5,7 +5,8 @@
 // Facts (JOURNAL "SLICE 3 FACTS", VectorKit 24B156 REA): FlatTileSelector keeps a 256-unit tile at level L once its projected
 // area <= exp2(1.98 - 2 bias) * 256^2 -> top-down L = ceil(Z - 0.99 + bias); data tiles are 512 px (manifest size 2), so the
 // data tile is the selector tile's parent (adjustTileForSize, log2(256/512) = -1); style zoom = Z - 1 (currentStyleZoomLevel).
-// OURS (labelled): bias0, zoom clamp3..20.99, no antimeridian wrap/bearing/fling; optional45degree orthographic pitch
+// OURS (labelled): bias0, zoom clamp minZoom..20.99 (minZoom = traced iOS zoom-out stop, set by core), x wraps at the
+// antimeridian, no bearing/fling; optional45degree orthographic pitch
 // is app policy, not established iOS intrinsics. Kotlin forwards raw pointers; Camera applies the one view inverse.
 // Thread safety: Camera has its own mutex; touch() runs on the UI thread, snapshot() on the render thread.
 #include <cstdint>
@@ -41,6 +42,8 @@ public:
     Camera(double cx, double cy, double zoom);
     void setViewport(float widthPx, float heightPx, float density);
     bool setOblique(bool enabled);
+    // Lowest zoom (the zoom-out stop). core passes globe::minOurZoom(width, density) each frame; default 3 = old flat limit.
+    void setMinZoom(double zoom);
     // MotionEvent: action = getActionMasked(); the arrays hold the pointers that are DOWN after this event (Java leaves out
     // the pointer lifted by ACTION_POINTER_UP; ACTION_UP / ACTION_CANCEL send none). Returns true when the camera moved.
     bool touch(int action, int count, const int* ids, const float* xs, const float* ys);
@@ -51,6 +54,7 @@ private:
     mutable std::mutex mutex_;
     CameraState state_;
     std::vector<Pointer> previous_;
+    double minZoom_ = 3.0;
     void clamp();
 };
 

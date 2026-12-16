@@ -22,6 +22,10 @@ const std::uint32_t kSolidVertexShader[] =
 const std::uint32_t kSolidFragmentShader[] =
 #include "solid.frag.inc"
 ;
+const std::uint32_t kGlobeVertexShader[] =
+#include "map_globe.vert.inc"
+;
+static_assert(sizeof(globe::TileRecord) == 384, "map_globe.vert std430 TileRecord stride");
 // Purpose: share one96-byte orthographic view ABI across flat and solid pipelines, below Vulkan's128-byte floor.
 // Invocation: demanded frame only. Contract: view={cosPitch,sinPitch,heightPixelScale,inverseDepthRange}.
 // Verification: Actions shader compile, fixed vertex formats and actual 2D/3D capture phases.
@@ -85,8 +89,16 @@ VkRenderer::~VkRenderer() {
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
         tiles_.clear();
         destroyRetired(true);   // after vkDeviceWaitIdle: nothing is in flight
-        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, lineMaskPipe_,solidPipe_,fadeSurfacePipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
+        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, lineMaskPipe_,solidPipe_,fadeSurfacePipe_,
+                             globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
         if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
+        if (globeLayout_) vkDestroyPipelineLayout(device_, globeLayout_, nullptr);
+        if (globeSetLayout_) vkDestroyDescriptorSetLayout(device_, globeSetLayout_, nullptr);
+        if (globePool_) vkDestroyDescriptorPool(device_, globePool_, nullptr);   // frees the sets
+        for (auto& g : globeFrames_) {
+            if (g.buffer) vkDestroyBuffer(device_, g.buffer, nullptr);
+            if (g.memory) vkFreeMemory(device_, g.memory, nullptr);   // unmapped implicitly
+        }
         if (renderPass_) vkDestroyRenderPass(device_, renderPass_, nullptr);
         for (auto& f : frames_) {
             if (f.fence) vkDestroyFence(device_, f.fence, nullptr);
@@ -180,7 +192,7 @@ bool VkRenderer::init(std::string& error) {
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         if ((r = vkCreateFence(device_, &fi, nullptr, &f.fence)) != VK_SUCCESS) { error = vkError("vkCreateFence", r); return false; }
     }
-    if (!createSwapchain(error) || !createPipelines(error)) return false;
+    if (!createSwapchain(error) || !createPipelines(error) || !createGlobeResources(error)) return false;
     labels_=std::make_unique<VkLabels>(physical_,device_,renderPass_);
     if(!labels_->init(error))return false;
     description_ = std::string(chosen.deviceName) + " type=" + std::to_string(chosen.deviceType) + " api=" +
@@ -336,12 +348,13 @@ bool VkRenderer::attachSurface(ANativeWindow* window,std::string& error) {
 bool VkRenderer::createPipelines(std::string& error) {
     // Shader modules are local: destroyed on every exit path (the destructor does not own them).
     struct Modules {
-        VkDevice device; VkShaderModule m[4]{};
+        VkDevice device; VkShaderModule m[5]{};
         ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(device, x, nullptr); }
     } modules{device_};
-    const std::uint32_t* code[4] = {kVertexShader, kFragmentShader,kSolidVertexShader,kSolidFragmentShader};
-    const std::size_t sizes[4] = {sizeof kVertexShader, sizeof kFragmentShader,sizeof kSolidVertexShader,sizeof kSolidFragmentShader};
-    for (int i = 0; i < 4; ++i) {
+    const std::uint32_t* code[5] = {kVertexShader, kFragmentShader,kSolidVertexShader,kSolidFragmentShader,kGlobeVertexShader};
+    const std::size_t sizes[5] = {sizeof kVertexShader, sizeof kFragmentShader,sizeof kSolidVertexShader,sizeof kSolidFragmentShader,
+                                  sizeof kGlobeVertexShader};
+    for (int i = 0; i < 5; ++i) {
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; mi.codeSize = sizes[i]; mi.pCode = code[i];
         const VkResult r = vkCreateShaderModule(device_, &mi, nullptr, &modules.m[i]);
         if (r != VK_SUCCESS) { error = vkError("vkCreateShaderModule", r); return false; }
@@ -350,6 +363,19 @@ bool VkRenderer::createPipelines(std::string& error) {
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; li.pushConstantRangeCount = 1; li.pPushConstantRanges = &range;
     VkResult r = layout_?VK_SUCCESS:vkCreatePipelineLayout(device_, &li, nullptr, &layout_);
     if (r != VK_SUCCESS) { error = vkError("vkCreatePipelineLayout", r); return false; }
+    // Globe layout: the same push block plus set 0 binding 0 = read-only storage buffer of tile records (vertex stage).
+    if (!globeSetLayout_) {
+        VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; si.bindingCount = 1; si.pBindings = &b;
+        r = vkCreateDescriptorSetLayout(device_, &si, nullptr, &globeSetLayout_);
+        if (r != VK_SUCCESS) { error = vkError("vkCreateDescriptorSetLayout(globe)", r); return false; }
+    }
+    if (!globeLayout_) {
+        VkPipelineLayoutCreateInfo gi = li; gi.setLayoutCount = 1; gi.pSetLayouts = &globeSetLayout_;
+        r = vkCreatePipelineLayout(device_, &gi, nullptr, &globeLayout_);
+        if (r != VK_SUCCESS) { error = vkError("vkCreatePipelineLayout(globe)", r); return false; }
+    }
+    VkPipelineLayout pipeLayout = layout_;   // make() below uses this; switched to globeLayout_ for the globe pipelines
 
     VkPipelineShaderStageCreateInfo stages[2]{};
     for (int i = 0; i < 2; ++i) {
@@ -415,7 +441,7 @@ bool VkRenderer::createPipelines(std::string& error) {
         VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         pi.stageCount = 2; pi.pStages = stages; pi.pVertexInputState = &vin; pi.pInputAssemblyState = &ia; pi.pViewportState = &vp;
         pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pDepthStencilState = &dss; pi.pColorBlendState = &cb;
-        pi.pDynamicState = &ds; pi.layout = layout_; pi.renderPass = renderPass_; pi.subpass = 0;
+        pi.pDynamicState = &ds; pi.layout = pipeLayout; pi.renderPass = renderPass_; pi.subpass = 0;
         return vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, out);
     };
     r = make(0, &stencilPipe_);
@@ -423,6 +449,13 @@ bool VkRenderer::createPipelines(std::string& error) {
     if (r == VK_SUCCESS) r = make(2, &linePipe_);
     if (r == VK_SUCCESS) r = make(3, &lineMaskPipe_);
     if (r == VK_SUCCESS) r = make(5, &fadeSurfacePipe_);
+    // Globe variants: identical stencil/blend states, map_globe.vert + map.frag, globe layout (storage buffer of records).
+    stages[0].module = modules.m[4]; pipeLayout = globeLayout_;
+    if (r == VK_SUCCESS) r = make(0, &globeStencilPipe_);
+    if (r == VK_SUCCESS) r = make(1, &globeCoverPipe_);
+    if (r == VK_SUCCESS) r = make(2, &globeLinePipe_);
+    if (r == VK_SUCCESS) r = make(3, &globeLineMaskPipe_);
+    stages[0].module = modules.m[0]; pipeLayout = layout_;
     // Same attachment/layout ownership; only the immutable solid vertex domain and depth policy differ.
     binding.stride=sizeof(SolidVertex);
     VkVertexInputAttributeDescription solidAttrs[]={{0,0,VK_FORMAT_R16G16_SNORM,0},{1,0,VK_FORMAT_R16_SNORM,4},
@@ -431,6 +464,97 @@ bool VkRenderer::createPipelines(std::string& error) {
     stages[0].module=modules.m[2];stages[1].module=modules.m[3];
     if(r==VK_SUCCESS)r=make(4,&solidPipe_);
     if (r != VK_SUCCESS) { error = vkError("vkCreateGraphicsPipelines", r); return false; }
+    return true;
+}
+
+// 4x4 inverse of a column-major double matrix (Gauss-Jordan, partial pivot). Used once per frame for the globe horizon.
+static bool invert4(const double* m, double* inv) {
+    double a[4][8];
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) { a[r][c] = m[c * 4 + r]; a[r][c + 4] = r == c ? 1 : 0; }
+    for (int c = 0; c < 4; ++c) {
+        int p = c;
+        for (int r = c + 1; r < 4; ++r) if (std::abs(a[r][c]) > std::abs(a[p][c])) p = r;
+        if (!(std::abs(a[p][c]) > 1e-300)) return false;
+        if (p != c) for (int k = 0; k < 8; ++k) std::swap(a[p][k], a[c][k]);
+        const double d = a[c][c];
+        for (int k = 0; k < 8; ++k) a[c][k] /= d;
+        for (int r = 0; r < 4; ++r) if (r != c && a[r][c] != 0) { const double f = a[r][c]; for (int k = 0; k < 8; ++k) a[r][k] -= f * a[c][k]; }
+    }
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) inv[c * 4 + r] = a[r][c + 4];
+    return true;
+}
+
+// Purpose: the horizon plane in the 16-byte header of the globe record buffer (map_globe.vert "horizon").
+// OURS: iOS's own way of hiding the far side is not traced. Contract: exact WGS84 tangent test, a point P is in front of
+// the horizon iff (Px*Ex + Py*Ey)/a^2 + Pz*Ez/b^2 >= 1 (the same test as globe::project); pulled back to clip space
+// through inverse(viewProj), so dot(plane, clip) = test - 1 on every vertex, linear in clip space. Scaled by half of
+// w/(test-1) at the screen-centre ground point so clip.w - dot(plane, clip) stays in [0, w] on the visible cap.
+// Failure (singular matrix, camera inside the ellipsoid) leaves zeros: nothing is hidden, z = w.
+// Verification: CI shader compile; emulator screenshot of the zoomed-out globe shows no far-side map through the globe.
+static void globeHorizon(const globe::View& v, float out[4]) {
+    out[0] = out[1] = out[2] = out[3] = 0.f;
+    constexpr double a = 6378137.0, e2 = 0.0066943799901413165;
+    const double plane[4] = {v.eye[0] / (a * a), v.eye[1] / (a * a), v.eye[2] / (a * a * (1 - e2)), -1.0};
+    double inv[16];
+    if (!invert4(v.viewProj, inv)) return;
+    const double* t = v.target; const double* m = v.viewProj;
+    const double h0 = plane[0] * t[0] + plane[1] * t[1] + plane[2] * t[2] + plane[3];
+    const double w0 = m[3] * t[0] + m[7] * t[1] + m[11] * t[2] + m[15];
+    if (!(h0 > 0) || !(w0 > 0) || !std::isfinite(w0 / h0)) return;
+    const double s = 0.5 * w0 / h0;
+    for (int j = 0; j < 4; ++j) {
+        double sum = 0;
+        for (int i = 0; i < 4; ++i) sum += plane[i] * inv[j * 4 + i];
+        out[j] = static_cast<float>(s * sum);
+    }
+}
+
+// Purpose: on-screen pixels per tile unit of a globe tile, to turn road widths in points into tile units.
+// OURS: the less foreshortened of an east and a north step (1/64 tile) at the tile centre; a tile whose centre is not
+// visible uses the flat scale (fallback). iOS's RibbonStyle width source is not traced yet.
+static float globeTilePixels(const globe::View& v, const TileKey& key, float fallback) {
+    constexpr double pi = 3.14159265358979323846, step = 1.0 / 64;
+    const double n = std::exp2(key.z);
+    const auto lat = [&](double row) { return std::atan(std::sinh(pi * (1 - 2 * row / n))); };
+    const double lon = 2 * pi * (key.x + 0.5) / n - pi;
+    float x0, y0, x1, y1, x2, y2; bool v0, v1, v2;
+    globe::project(v, lat(key.y + 0.5), lon, 0, x0, y0, v0);
+    globe::project(v, lat(key.y + 0.5), lon + 2 * pi * step / n, 0, x1, y1, v1);
+    globe::project(v, lat(key.y + 0.5 - step), lon, 0, x2, y2, v2);
+    if (!(v0 && v1 && v2)) return fallback;
+    const float px = std::max(std::hypot(x1 - x0, y1 - y0), std::hypot(x2 - x0, y2 - y0)) * 64.f;
+    return px > 0 && std::isfinite(px) ? px : fallback;
+}
+
+// Purpose: per-frame tile records for the globe (map_globe.vert reads records[pc.view.x]).
+// Invocation: init, once per device. Contract: one host-visible coherent storage buffer per frame in flight (written only
+// after that frame's fence), persistently mapped, kGlobeRecords x 384 B; one descriptor set each. Verification: Actions run.
+bool VkRenderer::createGlobeResources(std::string& error) {
+    const VkDeviceSize bytes = kGlobeHeaderBytes + kGlobeRecords * sizeof(globe::TileRecord);
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; pi.maxSets = 2; pi.poolSizeCount = 1; pi.pPoolSizes = &size;
+    VkResult r = vkCreateDescriptorPool(device_, &pi, nullptr, &globePool_);
+    if (r != VK_SUCCESS) { error = vkError("vkCreateDescriptorPool(globe)", r); return false; }
+    for (auto& g : globeFrames_) {
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = bytes; bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if ((r = vkCreateBuffer(device_, &bi, nullptr, &g.buffer)) != VK_SUCCESS) { error = vkError("vkCreateBuffer(globe)", r); return false; }
+        VkMemoryRequirements req; vkGetBufferMemoryRequirements(device_, g.buffer, &req);
+        const auto type = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (type == UINT32_MAX) { error = "no host-visible coherent memory for globe records"; return false; }
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = req.size; ai.memoryTypeIndex = type;
+        if ((r = vkAllocateMemory(device_, &ai, nullptr, &g.memory)) != VK_SUCCESS) { error = vkError("vkAllocateMemory(globe)", r); return false; }
+        if ((r = vkBindBufferMemory(device_, g.buffer, g.memory, 0)) != VK_SUCCESS) { error = vkError("vkBindBufferMemory(globe)", r); return false; }
+        if ((r = vkMapMemory(device_, g.memory, 0, VK_WHOLE_SIZE, 0, &g.mapped)) != VK_SUCCESS) { error = vkError("vkMapMemory(globe)", r); return false; }
+        VkDescriptorSetAllocateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        si.descriptorPool = globePool_; si.descriptorSetCount = 1; si.pSetLayouts = &globeSetLayout_;
+        if ((r = vkAllocateDescriptorSets(device_, &si, &g.set)) != VK_SUCCESS) { error = vkError("vkAllocateDescriptorSets(globe)", r); return false; }
+        VkDescriptorBufferInfo info{g.buffer, 0, bytes};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w.dstSet = g.set; w.dstBinding = 0; w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w.pBufferInfo = &info;
+        vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
+    }
+    diag::log("vk globe resources records=%zu bytesPerFrame=%llu", kGlobeRecords, static_cast<unsigned long long>(bytes));
     return true;
 }
 
@@ -732,9 +856,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     }
     const bool cameraChanged=layoutCamera_.cx!=camera_.cx||layoutCamera_.cy!=camera_.cy||layoutCamera_.zoom!=camera_.zoom||
         layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||layoutCamera_.oblique!=camera_.oblique;
-    const bool layoutChanged=sceneChanged||selectionChanged||cameraChanged||labelRetry_;
+    const bool layoutChanged=sceneChanged||selectionChanged||cameraChanged||labelRetry_||globeOn_!=layoutGlobe_;
+    // Globe slice S1 (OURS): no labels on the globe yet (iOS anchors them in ECEF, StandardGlobeLabelMapTile = slice S4).
     if(layoutChanged){textTiles_.clear();textTiles_.reserve(items.size());
-        for(const auto& item:items){auto it=tiles_.find(item.id);if(it==tiles_.end()||!it->second.style->text)continue;
+        if(!globeOn_)for(const auto& item:items){auto it=tiles_.find(item.id);if(it==tiles_.end()||!it->second.style->text)continue;
             const auto& t=it->second;VkLabels::Tile text{t.style.get(),{t.quant[0],t.quant[1],t.quant[2],t.quant[3]},
                 {item.transform[0],item.transform[1],item.transform[2],item.transform[3]},
                 {0,0,static_cast<float>(logical_.width),static_cast<float>(logical_.height)}};
@@ -745,10 +870,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     finishRecordPart(0);
     if(!labels_->prepare(f.cmd,frame_,frameNumber_,textTiles_,camera_,clock_,fades_,layoutChanged,stats.labels,error))return Result::Failed;
     finishRecordPart(1);
-    labelRetry_=stats.labels.retry;layoutCamera_=camera_;
+    labelRetry_=stats.labels.retry;layoutCamera_=camera_;layoutGlobe_=globeOn_;
     std::array<std::size_t, 2> buildingWork{};
     VkClearValue clears[2]{};
     float bg[4]; colorOf(background, bg);
+    // Globe: space behind the globe is black (iOS sim run 49892838630; sky end colour black, GLOBE_SPEC 20:20).
+    if (globeOn_) { bg[0] = bg[1] = bg[2] = 0.f; bg[3] = 1.f; }
     std::memcpy(clears[0].color.float32, bg, sizeof bg);
     clears[1].depthStencil = {1.f, 0};
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -778,11 +905,26 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Each item uses its tile's batches for this style zoom, or the nearest style zoom it has (restyle still on its way):
         // a tile never disappears because its colours for the new zoom are not computed yet.
         auto& live=live_;live.clear();live.reserve(paintItems_.size());
+        // Globe (slice S1): each drawn tile gets one record (bending data, globe.cpp tileRecord) in this frame's storage
+        // buffer, after a 16-byte header holding the horizon plane (globeHorizon). Record index = index in `live`.
+        // OURS: detail streets (layer 2) and buildings (layer 3) stay off the globe; no flat screen-rectangle clip.
+        auto* globeBytes = static_cast<unsigned char*>(globeFrames_[frame_].mapped);
+        if (globeOn_) { float horizon[4]; globeHorizon(globeView_, horizon); std::memcpy(globeBytes, horizon, sizeof horizon); }
         for (const auto& item : paintItems_) {
+            if (globeOn_ && item.id.layer >= 2) continue;
             auto it = tiles_.find(item.id);
             if (it == tiles_.end() || !it->second.buffer || it->second.styled.empty()) continue;
             VkRect2D sc = full;
-            if (item.clip && !physicalScissor(item.rect, sc)) continue;
+            if (!globeOn_ && item.clip && !physicalScissor(item.rect, sc)) continue;
+            if (globeOn_) {
+                if (live.size() >= kGlobeRecords) {
+                    if (globeOverflowLogged_ < 8) { ++globeOverflowLogged_;
+                        diag::log("vk globe records full: %zu tiles, tile z=%d x=%u y=%u skipped", live.size(), item.id.key.z, item.id.key.x, item.id.key.y); }
+                    continue;
+                }
+                const globe::TileRecord record = globe::tileRecord(item.id.key, globeView_);
+                std::memcpy(globeBytes + kGlobeHeaderBytes + live.size() * sizeof record, &record, sizeof record);
+            }
             const auto& styled = it->second.styled;
             auto pick = styled.find(styleZoom);
             if (pick == styled.end()) {
@@ -794,7 +936,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             live.push_back({&it->second, &item, sc, &pick->second->batches, &pick->second->visibility});
             ++stats.tiles;
         }
+        if (globeOn_) vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, globeLayout_, 0, 1, &globeFrames_[frame_].set, 0, nullptr);
         const Live* current = nullptr;
+        float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
         const auto use = [&](const Live& l) {
             if (current == &l) return;
             current = &l;
@@ -802,14 +946,20 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             vkCmdBindVertexBuffers(f.cmd, 0, 1, &l.tile->buffer, &offset);
             vkCmdBindIndexBuffer(f.cmd, l.tile->buffer, l.tile->indexOffset, l.tile->indexType);
             setScissor(l.scissor);
+            const float* q = l.tile->quant;
+            if (globeOn_) {   // map_globe.vert: tile = q * transform.xy + transform.zw, record = view.x
+                std::copy(q, q + 4, push.transform);
+                push.view[0] = static_cast<float>(&l - live.data());
+                globeTilePx = globeTilePixels(globeView_, l.item->id.key, static_cast<float>(camera_.pixelsPerWorld() / std::exp2(l.item->id.key.z)));
+                return;
+            }
             // Mesh positions are q in [-1, 1] per axis: tile = q * quant.xy + quant.zw, clip = tile * t.xy + t.zw.
             const float* t = l.item->transform;
-            const float* q = l.tile->quant;
             push.transform[0] = t[0] * q[0]; push.transform[1] = t[1] * q[1];
             push.transform[2] = t[0] * q[2] + t[2]; push.transform[3] = t[1] * q[3] + t[3];
         };
         const auto drawBatch = [&](const DrawBatch& b,bool claim=false) {
-            if(b.bounded){
+            if(b.bounded&&!globeOn_){
                 // Reuse stencil-then-bounded-cover: avoid thousands of full-tile cover rasters and offscreen draws.
                 // Bounds include one packed-position quantum plus stroke/miter and pixel rounding, in logical pixels.
                 const auto* t=current->item->transform;
@@ -825,7 +975,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             const auto mode=b.kind==DrawBatch::Kind::Stencil?0:
                 b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::LineCover?1:b.kind==DrawBatch::Kind::LineMask?3:2;
             const VkPipeline direct[]={stencilPipe_,coverPipe_,linePipe_,lineMaskPipe_};
-            const VkPipeline pipe=claim?fadeSurfacePipe_:direct[mode];
+            const VkPipeline globeDirect[]={globeStencilPipe_,globeCoverPipe_,globeLinePipe_,globeLineMaskPipe_};
+            const VkPipeline pipe=globeOn_?globeDirect[mode]:claim?fadeSurfacePipe_:direct[mode];
             if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
             colorOf(b.argb, push.color);push.line[3]=current->item->opacity;
             const bool line = b.kind == DrawBatch::Kind::Line || b.kind == DrawBatch::Kind::LineMask || b.kind == DrawBatch::Kind::LineCover;
@@ -835,12 +986,15 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Visual: white/coloured lane markings and 1:1 crosswalk bars. Verification: detail fixture and CI screenshots.
             const float units = b.widthInTileUnits ? std::abs(current->item->transform[0]) * w / 2 : density_;
             push.line[2] = line ? b.halfWidthPt * units : 0.f;
+            // Globe: map_globe.vert widens in tile units before bending (ribbon_vertex order). OURS: point widths use
+            // this tile's on-screen pixels per tile unit; iOS's RibbonStyle width source is not traced yet.
+            if (globeOn_) push.line[2] = line ? (b.widthInTileUnits ? b.halfWidthPt : b.halfWidthPt * density_ / globeTilePx) : 0.f;
             const float* q = current->tile->quant;
             push.stripe[0] = b.stripe[0] * q[0]; push.stripe[1] = b.stripe[1] * q[1];
             push.stripe[2] = b.stripe[0] * q[2] + b.stripe[1] * q[3] + b.stripe[2];
             push.stripe[3] = b.kind == DrawBatch::Kind::LineMask || b.kind == DrawBatch::Kind::Stencil ? 0 : b.stripe[3];
             if (havePush && std::memcmp(&push, &pushed, sizeof push) == 0) ++stats.commandsSkipped;
-            else { vkCmdPushConstants(f.cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+            else { vkCmdPushConstants(f.cmd, globeOn_ ? globeLayout_ : layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
                    pushed = push; havePush = true; ++stats.pushes; }
             // Purpose: split a material range across immutable UInt16 domains without changing stencil/pass order.
             // Invocation: every indexed batch; contract: all chunks share one buffer and a per-draw vertex base.
@@ -941,8 +1095,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // contiguous opaque-material run topmost first. Preserve intrinsic translucency and
             // mask/cover order as boundaries. Reset stencil before returning to ordinary paint.
             // Visual: overlapping road beds retain their colour. Verification: Vulkan pixel check.
-            const auto fadingSurface=[&](const auto& entry){
-                return pass==3 && entry.first->item->opacity<1 && entry.second->kind==DrawBatch::Kind::Line &&
+            const auto fadingSurface=[&](const auto& entry){   // globe: no fade-claim pipeline, plain order
+                return !globeOn_ && pass==3 && entry.first->item->opacity<1 && entry.second->kind==DrawBatch::Kind::Line &&
                        (entry.second->argb>>24)==255;
             };
             for(auto it=run.begin();it!=run.end();){
@@ -956,7 +1110,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Purpose: draw whole border buildings once per retained source, after streets and before billboard names.
         // Invocation:3D frame. Contract: one existing tile buffer, depth-tested roofs/walls, no upload/style/tessellation;
         // source physical heights use this latitude's ground metre scale. Verification: actual presented triangle log/tour.
-        if(camera_.oblique) {
+        if(camera_.oblique&&!globeOn_) {
             auto& drawn=solidDrawn_;drawn.clear();double depthRange=std::max(w,h)*8.0;
             const auto pixelsPerMetre=[&](const TileId& id){const double n=std::exp2(id.key.z);
                 const double metres=40075016.686/n/std::cosh(3.141592653589793*(1-2*(id.key.y+0.5)/n));
@@ -981,7 +1135,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     }
     finishRecordPart(2);
     const VkRect2D textScissor{{0,0},extent_};vkCmdSetScissor(f.cmd,0,1,&textScissor);
-    float textRotation[4];rotationFor(transform_,textRotation);labels_->draw(f.cmd,frame_,textRotation,stats.labels);
+    float textRotation[4];rotationFor(transform_,textRotation);if(!globeOn_)labels_->draw(f.cmd,frame_,textRotation,stats.labels);
     vkCmdEndRenderPass(f.cmd);
     if ((r = vkEndCommandBuffer(f.cmd)) != VK_SUCCESS) { error = vkError("vkEndCommandBuffer", r); return Result::Failed; }
     finishRecordPart(3);

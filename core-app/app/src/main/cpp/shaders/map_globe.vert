@@ -1,0 +1,60 @@
+#version 450
+// map_globe.vert — the zoomed-out globe ("Mak it zoom out to the glob", owner 2026-12-16): the same tile meshes as map.vert,
+// bent onto the WGS84 globe exactly the way iOS VectorKit 24B156 does it in its ordinary map shaders.
+// Source (metallib IR, GLOBE_SPEC.md 18:10 + Codex 20:01): DaVinci::ground_base_vertex / ribbon_vertex with Tile::splineEnabled:
+//   v = dot(mercatorToLatCoeffs, (1, y, y^2, y^3)); u = x; P = sum_i Bu[i] * sum_j Bv[j] * splinePoints[4i+j] (cubic Bernstein);
+//   clip = Tile::View.modelViewProjectionMatrix * P. Roads are widened in tile space BEFORE the patch (ribbon_vertex order).
+// Per-tile data (CPU, globe.cpp tileRecord = getGlobeTransformConstantData + viewProj * tile frame) lives in one storage buffer,
+// one record per drawn tile; the push block keeps map.vert's layout so map.frag is shared unchanged.
+// OURS (labelled): line half width arrives already converted to tile units for this tile (pc.line.z); iOS gets its
+// width from RibbonStyle.widthMultiplier * halfWidthIncrease — the matching width source is not traced yet.
+// Verification: Actions shader compile + globe_check (same maths on the host) + emulator screenshots of the globe.
+layout(push_constant) uniform Push {
+    vec4 transform;   // globe mode: xy = mesh quantisation scale, zw = offset (tile = q * xy + zw, tile units 0..1, y up = north)
+    vec4 rotation;    // 2x2 Android surface pre-rotation applied to clip.xy
+    vec4 color;       // fragment colour (map.frag)
+    vec4 line;        // z = half line width in TILE units (0 for fills); w = family opacity (map.frag)
+    vec4 stripe;      // crosswalk stripe mapping (map.frag), same as map.vert
+    vec4 view;        // x = index of this tile's record in the storage buffer
+} pc;
+struct TileRecord {
+    mat4 mvp;                 // Tile::View.modelViewProjectionMatrix: normalized tile frame -> Vulkan clip
+    vec4 latCoeffs;           // Tile::Transform.mercatorToLatCoeffs (0, b, c, 1-b-c)
+    vec4 scaleCoeffs;         // Tile::Transform.mercatorScaleCoeffs (xyz)
+    vec4 controls[16];        // Tile::Transform.splinePoints (xyz, w = 1)
+    vec4 earthCentreLocal;    // Tile::Transform.earthCenterLocal
+    vec4 boundsScale;         // Tile::Transform.boundsScale
+};
+// horizon: scaled horizon plane of the WGS84 ellipsoid in clip space (vk_renderer.cpp globeHorizon). OURS (iOS's own way of
+// hiding the far side is not traced): dot(horizon, clip) < 0 behind the horizon; z is replaced by w - dot(horizon, clip),
+// so the far side lands beyond the far plane and is clipped exactly at the horizon (linear in clip space). These pipelines
+// do no depth test (only the 3D solid pipeline does), so z carries nothing else.
+layout(std430, set = 0, binding = 0) readonly buffer Records { vec4 horizon; TileRecord records[]; };
+layout(location = 0) in vec2 position;
+layout(location = 1) in vec2 normal;
+layout(location = 0) out float stripePhase;
+
+vec4 bernstein(float t) {
+    float s = 1.0 - t;
+    return vec4(s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t);
+}
+
+void main() {
+    stripePhase = dot(position, pc.stripe.xy) + pc.stripe.z;
+    TileRecord r = records[int(pc.view.x)];
+    // Tile-local position (north-positive), widened in tile space first (ribbon_vertex order). Normals are stored at half
+    // length (mesh.hpp miter <= 2), hence * 2 as in map.vert.
+    vec2 p = position * pc.transform.xy + pc.transform.zw + normal * 2.0 * pc.line.z;
+    float y = p.y;
+    float v = dot(r.latCoeffs, vec4(1.0, y, y * y, y * y * y));
+    vec4 bu = bernstein(p.x), bv = bernstein(v);
+    vec3 P = vec3(0.0);
+    for (int i = 0; i < 4; ++i) {
+        vec3 row = bv.x * r.controls[4 * i].xyz + bv.y * r.controls[4 * i + 1].xyz +
+                   bv.z * r.controls[4 * i + 2].xyz + bv.w * r.controls[4 * i + 3].xyz;
+        P += bu[i] * row;
+    }
+    vec4 clip = r.mvp * vec4(P, 1.0);
+    clip.z = clip.w - dot(horizon, clip);
+    gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
+}
