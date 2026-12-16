@@ -1,0 +1,107 @@
+# iOS Maps Core: builds the debug APK on every push to main (or by hand) with the app's FIXED debug key
+# (cert SHA-256 546d860d..., secret NATIVE_TEST_DEBUG_KEYSTORE_BASE64), so every build installs over the last one.
+# Each push build is published as its OWN release build-<run>-<sha7> (never replaced); its notes list only the
+# core-app/CHANGELOG.md lines added since the previous release. Emulator test suite: still in
+# IvanChanPing/iosmaps-native-test (.github/workflows/core-app.yml) until it is moved here.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # only the release step writes
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false   # every push keeps its own build and release
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NATIVE_TEST_DIAGNOSTIC_URL: ${{ secrets.NATIVE_TEST_DIAGNOSTIC_URL }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
+
+      - name: Install the Android toolchain
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.2" "build-tools;36.0.0" "cmake;3.22.1" "ndk;28.2.13676358"
+
+      - name: Prepare fixed signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.NATIVE_TEST_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/native-test-android"
+          echo "ANDROID_USER_HOME=$RUNNER_TEMP/native-test-android" >> "$GITHUB_ENV"
+          test -n "$KEYSTORE_BASE64" || { echo 'Missing NATIVE_TEST_DEBUG_KEYSTORE_BASE64 repository secret'; exit 1; }
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/native-test-android/debug.keystore"
+          chmod 600 "$RUNNER_TEMP/native-test-android/debug.keystore"
+          keytool -exportcert -alias androiddebugkey \
+            -keystore "$RUNNER_TEMP/native-test-android/debug.keystore" \
+            -storepass android > "$RUNNER_TEMP/native-test-cert.der"
+          echo "546d860da2ea86704965aedc65fdf95a2e5cdbf6c0ff8aa365a8cbd006910154  $RUNNER_TEMP/native-test-cert.der" | sha256sum --check -
+
+      - name: Build the app
+        run: |
+          set -euo pipefail
+          bash ./gradlew --no-daemon --max-workers=2 \
+            -Dorg.gradle.jvmargs=-Xmx4g \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            -PnativeAbis=arm64-v8a,x86_64 \
+            -p core-app :app:assembleDebug
+          cp core-app/app/build/outputs/apk/debug/app-debug.apk iosmaps-core-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs iosmaps-core-debug.apk | tee signature.txt
+          grep -q 'certificate SHA-256 digest: 546d860da2ea86704965aedc65fdf95a2e5cdbf6c0ff8aa365a8cbd006910154' signature.txt
+          sha256sum iosmaps-core-debug.apk > iosmaps-core-debug.apk.sha256
+          # Unstripped arm64 library so a phone crash (pc offsets + build id) can be symbolised; published with the release.
+          SYM=$(find core-app/app/build/intermediates -path '*merged_native_libs*' -path '*arm64-v8a/libiosmapscore.so' | head -1)
+          if [ -n "$SYM" ]; then cp "$SYM" iosmaps-core-arm64-symbols.so; fi
+
+      - name: Publish this build as its own release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PREV=$(gh release list -L 1 --json tagName -q '.[0].tagName' || true)
+          PREV_SHA=${PREV##*-}
+          if [ -n "$PREV" ] && git cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null; then
+            { echo "Changes since ${PREV}:"; echo; git diff "$PREV_SHA" HEAD -- core-app/CHANGELOG.md | grep -E '^\+- ' | sed 's/^+//' || true; } > notes.md
+            grep -q '^- ' notes.md || printf 'No app changes since %s (build or tooling only).\n' "$PREV" > notes.md
+          else
+            { echo "First build of iOS Maps Core in its own repo. Latest changes:"; echo; awk '/^## /{n++} n==1 && !/^## /' core-app/CHANGELOG.md; } > notes.md
+          fi
+          printf '\nDebug build %s (build %s). Install **iosmaps-core-debug.apk**; it installs over earlier iOS Maps Core builds (same key).\n' "${GITHUB_SHA::7}" "$GITHUB_RUN_NUMBER" >> notes.md
+          ASSETS=(iosmaps-core-debug.apk iosmaps-core-debug.apk.sha256)
+          if [ -f iosmaps-core-arm64-symbols.so ]; then ASSETS+=(iosmaps-core-arm64-symbols.so); fi
+          gh release create "build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" "${ASSETS[@]}" \
+            --title "iOS Maps Core build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" --notes-file notes.md --latest
+
+      - name: Keep the APK
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: iosmaps-core-${{ github.run_number }}
+          path: |
+            iosmaps-core-debug.apk
+            iosmaps-core-arm64-symbols.so
+          if-no-files-found: warn
+          retention-days: 7
