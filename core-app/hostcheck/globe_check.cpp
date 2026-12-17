@@ -742,6 +742,33 @@ void check() {
     coverage("pan",0.2563305,0.4725417,"after pan");
     coverage("review",0.5-60.0/360,mercY(50*pi/180),"at 50N 60W");
     checkGridFill();
+    // S2 sky at the zoom-out stop (iOS GlobeSkyRenderLayer::layout): outside branch, k = 1, ring to A + b, star alpha 1,
+    // stars around the camera (rotation only). The ring's outer edge on screen is compared with the iOS simulator frame
+    // (run 50109034027, 177 s): globe 478.5 px radius, ring black from +24 px (ratio 1.050) on a 1206 x 2622 @3 screen.
+    {
+        const auto v = globe::makeView(0.5, 0.5, globe::minOurZoom(width, density), width, height, density);
+        const auto s = globe::sky(v);
+        require(s.atmosphere && s.stars && s.starFade == 1.f && std::abs(s.colorMidPoint - 0.5f) < 1e-6f &&
+                std::abs(s.outerRadius - float(150000 + b)) < 1.f, "sky outside branch at the stop");
+        const auto screenX = [&](const float* m, double x, double y, double z) {
+            const double cx = m[0]*x + m[4]*y + m[8]*z + m[12], cw = m[3]*x + m[7]*y + m[11]*z + m[15];
+            return (1 + cx/cw) * width / 2;
+        };
+        // Rim vertex along +x through the vertex-shader bend: p = (R,0,0); p.z += R/hd; renormalise to R.
+        const double R = s.outerRadius, z = R / s.horizonDistance, n = R / std::hypot(R, z);
+        const double ringPx = screenX(s.atmosphereMvp, R*n, 0, z*n) - width/2;
+        double globePx = 0;
+        for (int i = 0; i <= 2000; ++i) {   // widest visible equator point
+            float px, py; bool visible;
+            globe::project(v, 0, -pi/2 + pi*i/2000.0 + lonAt(0.5), 0, px, py, visible);
+            if (visible) globePx = std::max(globePx, double(px) - width/2);
+        }
+        std::cout << "sky ring outer px=" << ringPx << " globe px=" << globePx << " ratio=" << ringPx/globePx
+                  << " (iOS frame 1.050) hd=" << s.horizonDistance << '\n';
+        require(ringPx/globePx > 1.0 && ringPx/globePx < 1.1, "sky ring outside the globe by a few percent");
+        const std::vector<unsigned char> none;
+        require(globe::starVertices(none.data(), 0).empty(), "empty star file");
+    }
     if (!failures.empty()) throw std::runtime_error("globe check failures:"+failures);
     std::cout << "PASS shader precision, stop rim, selection, antimeridian, area and ground coverage\n";
 }

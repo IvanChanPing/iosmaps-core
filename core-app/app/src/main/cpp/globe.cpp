@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <unordered_set>
 
 namespace iosmaps::core::globe {
@@ -244,8 +245,83 @@ View makeView(double cx, double cy, double ourZoom, float widthPx, float heightP
         v.viewProj[12+i] = -dot(rows[i], eye);
     }
     v.viewProj[14] -= nearM*depth;
+    // The same matrix split as proj * view (S2 sky): view rows east, north, up (camera looks along -up).
+    const V basis[] = {east, north, up};
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) v.view[4*j+i] = basis[i][j];
+        v.view[12+i] = -dot(basis[i], eye);
+    }
+    v.view[15] = 1;
+    v.proj[0] = 1/tx; v.proj[5] = -1/ty; v.proj[10] = -depth; v.proj[14] = -nearM*depth; v.proj[11] = -1;
     extractPlanes(v);
     return v;
+}
+
+namespace {
+void mul4(const double* x, const double* y, double* out) {   // out = x * y, column-major
+    for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) {
+        double s = 0;
+        for (int k = 0; k < 4; ++k) s += x[4*k+r] * y[4*c+k];
+        out[4*c+r] = s;
+    }
+}
+} // namespace
+
+Sky sky(const View& v) {
+    Sky s{};
+    if (!(v.distanceM > 0)) return s;
+    constexpr double b = 6356752.314245179, A = 150000, B = 0.5;   // daVinciAtmosphereMaxHeight / ColorMidpoint defaults
+    const V eye = read3(v.eye);
+    const double h = std::max(100.0, std::sqrt(dot(eye, eye)) - b);
+    if (h < A) return s;   // inside: sky band needs a visible horizon (pitch); stars only below zoom 4 (see globe.hpp)
+    const double k = std::clamp((h - A) / A, 0.0, 1.0);
+    s.horizonDistance = float(std::sqrt((h + 2*b) * h) / b);
+    const double r0 = h + b + s.horizonDistance * tanHalfV() * 1.1 * b;   // cam +0x1c8 = vertical FOV (tanHalfV = tan 15 deg)
+    s.outerRadius = float(r0 + (double(float(A + b)) - r0) * k);
+    s.colorMidPoint = float(1 - k * B);
+    s.starFade = float(k);
+    s.atmosphere = s.stars = true;
+    // earthCoronaModelview: rotation taking camera forward f onto a = camera -> Earth centre, axis expressed in view space.
+    const V f = unit(V{-v.view[2], -v.view[6], -v.view[10]});   // world direction of view -z
+    const V toCentre = unit(eye * -1.0);
+    double rot[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    const double c = dot(toCentre, f);
+    if (c < 0.9999999) {
+        const V w = cross(f, toCentre);
+        V axis = {v.view[0]*w[0] + v.view[4]*w[1] + v.view[8]*w[2], v.view[1]*w[0] + v.view[5]*w[1] + v.view[9]*w[2],
+                  v.view[2]*w[0] + v.view[6]*w[1] + v.view[10]*w[2]};
+        axis = unit(axis);
+        const double th = std::acos(std::clamp(c, -1.0, 1.0)), sn = std::sin(th/2);
+        const double X = axis[0]*sn, Y = axis[1]*sn, Z = axis[2]*sn, W = std::cos(th/2);
+        const double m[9] = {1-2*Y*Y-2*Z*Z, 2*X*Y+2*Z*W, 2*X*Z-2*Y*W,  2*X*Y-2*Z*W, 1-2*X*X-2*Z*Z, 2*Y*Z+2*X*W,
+                             2*X*Z+2*Y*W, 2*Y*Z-2*X*W, 1-2*X*X-2*Y*Y};
+        for (int col = 0; col < 3; ++col) for (int row = 0; row < 3; ++row) rot[4*col+row] = m[3*col+row];
+    }
+    rot[12] = v.view[12]; rot[13] = v.view[13]; rot[14] = v.view[14];   // Translate(V.col3): Earth centre in view space
+    double out[16];
+    mul4(v.proj, rot, out);
+    for (int i = 0; i < 16; ++i) s.atmosphereMvp[i] = float(out[i]);
+    double rotOnly[16] = {v.view[0], v.view[1], v.view[2], 0, v.view[4], v.view[5], v.view[6], 0,
+                          v.view[8], v.view[9], v.view[10], 0, 0, 0, 0, 1};
+    mul4(v.proj, rotOnly, out);
+    for (int i = 0; i < 16; ++i) s.starsMvp[i] = float(out[i]);
+    return s;
+}
+
+std::vector<float> starVertices(const unsigned char* data, std::size_t size) {
+    std::vector<float> out;
+    const std::size_t n = size / 12;
+    if (!data || n < 2 || size % 12) return out;
+    const auto at = [&](std::size_t i, int f) { float x; std::memcpy(&x, data + 12*i + 4*f, 4); return x; };
+    const float magFirst = at(0, 2), magLast = at(n - 1, 2);
+    if (!(magLast != magFirst)) return out;
+    out.reserve(4 * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const float a0 = at(i, 0), b0 = at(i, 1), m = at(i, 2);
+        out.insert(out.end(), {1e7f * std::cos(b0) * std::cos(a0), 1e7f * std::cos(b0) * std::sin(a0), 1e7f * std::sin(b0),
+                               (magLast - m) * 2.f / (magLast - magFirst)});
+    }
+    return out;
 }
 
 TileRecord tileRecord(const TileKey& tile, const View& v) {

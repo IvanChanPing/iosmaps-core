@@ -15,10 +15,31 @@ struct View {
     double eye[3]{}, target[3]{};
     double distanceM = 0, centreZoomIos = 0;
     double planes[6][4]{}; // inward unit normals, n dot world + w >= 0
+    // viewProj = proj * view (both column-major). view: ECEF metres -> camera space (x east, y north, z towards the
+    // camera); proj: Vulkan clip. Kept apart for the sky (S2), which, like iOS, uses only parts of the view matrix.
+    double view[16]{}, proj[16]{};
     float widthPx = 0, heightPx = 0;
     // OURS: retain the point-to-pixel ratio for the 256-point selector.
     float density = 1;
 };
+
+// Purpose: the globe sky (S2) = iOS md::GlobeSkyRenderLayer::layout (VectorKit 24B156 0x1b651acc0), distilled in
+// tmp/globe-c/SKY_LAYOUT_DISTILLED.md: the atmosphere disk (GlobeAtmosphere) and the stars (GlobeStars).
+// Contract: h = max(100, |eye| - b); above A = 150 km ("outside") the disk is drawn with k = clamp((h - A)/A, 0, 1),
+// colour midpoint 1 - 0.5k, outer radius lerp(R0, A + b, k), stars with fade k. Below A ("inside") iOS draws a sky band
+// only when the horizon is on screen (needs pitch, not in this app) and stars only below zoom 4: neither is drawn here.
+// atmosphereMvp = proj * Translate(view origin) * Rotate(forward -> Earth centre) (iOS earthCoronaModelview);
+// starsMvp = proj * view rotation only (the GlobeStars vertex shader drops the translation column, IR read 2026-12-17).
+struct Sky {
+    bool atmosphere = false, stars = false;
+    float atmosphereMvp[16]{}, starsMvp[16]{};
+    float outerRadius = 0, horizonDistance = 1, innerRadius = 6356752.5f, colorMidPoint = 1, starFade = 0;
+};
+Sky sky(const View&);
+// GlobeStars vertices from VectorKit's sky/stars.bin (N x {angle A, angle B, magnitude} float32, radians): xyz on a
+// 1e7 m sphere = 1e7 (cos B cos A, cos B sin A, sin B), w = (magLast - mag) * 2 / (magLast - magFirst) (loadStarsModel
+// 0x1b7193f28). Returns 4 floats per star; empty for a malformed file.
+std::vector<float> starVertices(const unsigned char* data, std::size_t size);
 
 View makeView(double cx, double cy, double ourZoom, float widthPx, float heightPx, float density);
 // Standard World minimum converted back to the app's 256-point zoom.

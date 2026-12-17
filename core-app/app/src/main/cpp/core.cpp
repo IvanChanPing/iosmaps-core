@@ -1138,6 +1138,26 @@ void renderLoop() {
                 diag::log("globe cap water style=%d zoom=%d argb=%08x", index, targetZoom, capArgb);
             }
             renderer->setGlobeCap(capArgb);
+            // Purpose: sky colours (S2) = iOS SkyLogic::runBeforeLayout (VectorKit 24B156 0x1b64ee6f8, GLOBE_SPEC 2026-12-16):
+            // style query {5:7} plus client attributes, PID 92 -> atmosphere midColor, PID 238 -> horizonColor, sampled at
+            // z = max(1, camera zoom) (OURS: integer floor; the accessibility variant 489 is not applied). Fallback: the
+            // renderer's kSkyDay defaults. Recomputed only when the sheet or zoom changes.
+            static std::shared_ptr<const style::Sheet> skySheet;   // render thread only
+            static int skyZoom = -1;
+            static std::uint32_t skyMid = 0xFFB5DEEDu, skyHorizon = 0xFFEDEDEDu;
+            const int zoomNow = std::clamp(static_cast<int>(std::floor(std::max(1.0, globeView.centreZoomIos))), 0, 23);
+            if (styleSheet && (styleSheet != skySheet || zoomNow != skyZoom)) {
+                skySheet = styleSheet; skyZoom = zoomNow; skyMid = 0xFFB5DEEDu; skyHorizon = 0xFFEDEDEDu;
+                const style::Attrs skyAttrs{{5, 7}, {65536, 0}, {65537, 0}, {65605, 2}, {65617, 0}};
+                const int index = styleSheet->match(skyAttrs);
+                if (index >= 0) {
+                    const auto values = styleSheet->resolve(index, skyAttrs, zoomNow);
+                    values.colour(92, skyMid);
+                    values.colour(238, skyHorizon);
+                }
+                diag::log("globe sky style=%d zoom=%d mid=%08x horizon=%08x", index, zoomNow, skyMid, skyHorizon);
+            }
+            renderer->setSkyColours(skyMid, skyHorizon);
         }
         static bool globeLogged = false;   // render thread only
         if (globeOn != globeLogged) {

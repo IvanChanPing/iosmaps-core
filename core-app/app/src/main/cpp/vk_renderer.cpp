@@ -31,6 +31,27 @@ const std::uint32_t kGlobeBaseVertexShader[] =
 const std::uint32_t kGlobeBaseFragmentShader[] =
 #include "globe_base.frag.inc"
 ;
+const std::uint32_t kSkyAtmoVertexShader[] =
+#include "sky_atmo.vert.inc"
+;
+const std::uint32_t kSkyAtmoFragmentShader[] =
+#include "sky_atmo.frag.inc"
+;
+const std::uint32_t kSkyStarsVertexShader[] =
+#include "sky_stars.vert.inc"
+;
+const std::uint32_t kSkyStarsFragmentShader[] =
+#include "sky_stars.frag.inc"
+;
+// VectorKit 24B156 sky/stars.bin (CMakeLists.txt embeds core-app/.../cpp/data/sky_stars.bin).
+const unsigned char kSkyStars[] = {
+#include "sky_stars.bin.inc"
+};
+// Sky push blocks (S2): sky_atmo.* = mvp, radii (outer, horizonDistance, inner, colorMidPoint), horizon, mid, rotation;
+// sky_stars.vert = mvp, rotation, params (fadein, point size). One 128-byte range serves both.
+struct SkyAtmoPush { float mvp[16], radii[4], horizon[4], mid[4], rotation[4]; };
+struct SkyStarsPush { float mvp[16], rotation[4], params[4]; };
+static_assert(sizeof(SkyAtmoPush) == 128 && sizeof(SkyStarsPush) == 96, "sky push blocks within 128 bytes");
 // globe_base push block (shaders/globe_base.vert): exactly Vulkan's guaranteed 128-byte push-constant minimum.
 struct GlobeBasePush { float unproject[16], eye[4], rotation[4], land[4], cap[4]; };
 static_assert(sizeof(GlobeBasePush) == 128, "globe_base push block must fit maxPushConstantsSize minimum");
@@ -99,7 +120,11 @@ VkRenderer::~VkRenderer() {
         tiles_.clear();
         destroyRetired(true);   // after vkDeviceWaitIdle: nothing is in flight
         for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, lineMaskPipe_,solidPipe_,fadeSurfacePipe_,
-                             globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeBasePipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
+                             globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeBasePipe_,
+                             skyAtmoPipe_, skyStarsPipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
+        if (skyLayout_) vkDestroyPipelineLayout(device_, skyLayout_, nullptr);
+        if (skyBuffer_) vkDestroyBuffer(device_, skyBuffer_, nullptr);
+        if (skyMemory_) vkFreeMemory(device_, skyMemory_, nullptr);
         if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
         if (globeBaseLayout_) vkDestroyPipelineLayout(device_, globeBaseLayout_, nullptr);
         if (globeLayout_) vkDestroyPipelineLayout(device_, globeLayout_, nullptr);
@@ -188,6 +213,13 @@ bool VkRenderer::init(std::string& error) {
     const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = deviceExtensions;
+    // Stars (S2) are points of contentScale pixels (iOS GlobeStars pointsize); Vulkan allows sizes other than 1.0 only with
+    // the largePoints feature, so it is enabled when the device has it (else the stars draw 1 pixel wide).
+    VkPhysicalDeviceFeatures supported{}, enabled{};
+    vkGetPhysicalDeviceFeatures(physical_, &supported);
+    enabled.largePoints = supported.largePoints;
+    largePoints_ = supported.largePoints == VK_TRUE;
+    di.pEnabledFeatures = &enabled;
     r = vkCreateDevice(physical_, &di, nullptr, &device_);
     if (r != VK_SUCCESS) { error = vkError("vkCreateDevice", r); return false; }
     volkLoadDevice(device_);
@@ -360,14 +392,17 @@ bool VkRenderer::attachSurface(ANativeWindow* window,std::string& error) {
 bool VkRenderer::createPipelines(std::string& error) {
     // Shader modules are local: destroyed on every exit path (the destructor does not own them).
     struct Modules {
-        VkDevice device; VkShaderModule m[7]{};
+        VkDevice device; VkShaderModule m[11]{};
         ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(device, x, nullptr); }
     } modules{device_};
-    const std::uint32_t* code[7] = {kVertexShader, kFragmentShader,kSolidVertexShader,kSolidFragmentShader,kGlobeVertexShader,
-                                    kGlobeBaseVertexShader, kGlobeBaseFragmentShader};
-    const std::size_t sizes[7] = {sizeof kVertexShader, sizeof kFragmentShader,sizeof kSolidVertexShader,sizeof kSolidFragmentShader,
-                                  sizeof kGlobeVertexShader, sizeof kGlobeBaseVertexShader, sizeof kGlobeBaseFragmentShader};
-    for (int i = 0; i < 7; ++i) {
+    const std::uint32_t* code[11] = {kVertexShader, kFragmentShader,kSolidVertexShader,kSolidFragmentShader,kGlobeVertexShader,
+                                    kGlobeBaseVertexShader, kGlobeBaseFragmentShader, kSkyAtmoVertexShader, kSkyAtmoFragmentShader,
+                                    kSkyStarsVertexShader, kSkyStarsFragmentShader};
+    const std::size_t sizes[11] = {sizeof kVertexShader, sizeof kFragmentShader,sizeof kSolidVertexShader,sizeof kSolidFragmentShader,
+                                  sizeof kGlobeVertexShader, sizeof kGlobeBaseVertexShader, sizeof kGlobeBaseFragmentShader,
+                                  sizeof kSkyAtmoVertexShader, sizeof kSkyAtmoFragmentShader, sizeof kSkyStarsVertexShader,
+                                  sizeof kSkyStarsFragmentShader};
+    for (int i = 0; i < 11; ++i) {
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; mi.codeSize = sizes[i]; mi.pCode = code[i];
         const VkResult r = vkCreateShaderModule(device_, &mi, nullptr, &modules.m[i]);
         if (r != VK_SUCCESS) { error = vkError("vkCreateShaderModule", r); return false; }
@@ -490,6 +525,42 @@ bool VkRenderer::createPipelines(std::string& error) {
         pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pDepthStencilState = &noTests; pi.pColorBlendState = &baseBlend;
         pi.pDynamicState = &ds; pi.layout = globeBaseLayout_; pi.renderPass = renderPass_; pi.subpass = 0;
         r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &globeBasePipe_);
+    }
+    // Purpose: the globe sky (S2): atmosphere ring (triangles, opaque, iOS blend state "off") and stars (points, source-
+    // alpha "over", iOS blend state on). Invocation: drawTiles, globe frames, before the globe ground, which paints the
+    // whole Earth disk over the ring's inner part and the stars behind the Earth. Contract: vec4 vertices (stride 16), no
+    // depth or stencil, push-only layout of 128 bytes. Verification: Actions shader compile + globe screenshots.
+    if (r == VK_SUCCESS) {
+        VkPushConstantRange skyRange{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyAtmoPush)};
+        VkPipelineLayoutCreateInfo sl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO}; sl.pushConstantRangeCount = 1; sl.pPushConstantRanges = &skyRange;
+        r = vkCreatePipelineLayout(device_, &sl, nullptr, &skyLayout_);
+    }
+    for (int sky = 0; sky < 2 && r == VK_SUCCESS; ++sky) {
+        VkPipelineShaderStageCreateInfo skyStages[2] = {stages[0], stages[1]};
+        skyStages[0].module = modules.m[sky ? 9 : 7]; skyStages[1].module = modules.m[sky ? 10 : 8];
+        VkVertexInputBindingDescription skyBinding{0, 16, VK_VERTEX_INPUT_RATE_VERTEX};
+        VkVertexInputAttributeDescription skyAttr{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+        VkPipelineVertexInputStateCreateInfo skyIn{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        skyIn.vertexBindingDescriptionCount = 1; skyIn.pVertexBindingDescriptions = &skyBinding;
+        skyIn.vertexAttributeDescriptionCount = 1; skyIn.pVertexAttributeDescriptions = &skyAttr;
+        VkPipelineInputAssemblyStateCreateInfo skyIa{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        skyIa.topology = sky ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineDepthStencilStateCreateInfo noTests{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkPipelineColorBlendAttachmentState blend{};
+        blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        if (sky) {
+            blend.blendEnable = VK_TRUE;
+            blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA; blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            blend.colorBlendOp = VK_BLEND_OP_ADD;
+            blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            blend.alphaBlendOp = VK_BLEND_OP_ADD;
+        }
+        VkPipelineColorBlendStateCreateInfo skyBlend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO}; skyBlend.attachmentCount = 1; skyBlend.pAttachments = &blend;
+        VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        pi.stageCount = 2; pi.pStages = skyStages; pi.pVertexInputState = &skyIn; pi.pInputAssemblyState = &skyIa; pi.pViewportState = &vp;
+        pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pDepthStencilState = &noTests; pi.pColorBlendState = &skyBlend;
+        pi.pDynamicState = &ds; pi.layout = skyLayout_; pi.renderPass = renderPass_; pi.subpass = 0;
+        r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, sky ? &skyStarsPipe_ : &skyAtmoPipe_);
     }
     // Same attachment/layout ownership; only the immutable solid vertex domain and depth policy differ.
     binding.stride=sizeof(SolidVertex);
@@ -641,7 +712,40 @@ bool VkRenderer::createGlobeResources(std::string& error) {
         std::memcpy(static_cast<unsigned char*>(mapped) + kGlobeGridIndexOffset, indices.data(), indices.size() * sizeof(std::uint16_t));
         vkUnmapMemory(device_, globeGridMemory_);
     }
-    diag::log("vk globe resources records=%zu bytesPerFrame=%llu grid=%u", kGlobeRecords, static_cast<unsigned long long>(bytes), kGlobeGrid);
+    // Purpose: sky geometry (S2), written once: iOS buildAtmosphereModel (200 rim vertices (cos, sin, 0) + centre, triangles
+    // (200, i, i + 1), last (200, 199, 0)) and loadStarsModel (globe::starVertices). Contract: layout as vk_renderer.hpp.
+    {
+        std::vector<float> data;
+        data.reserve(kSkyRimVertices * 4);
+        for (std::uint32_t i = 0; i < 200; ++i) {
+            const double t = i * 2 * 3.14159265358979323846 / 200;
+            data.insert(data.end(), {static_cast<float>(std::cos(t)), static_cast<float>(std::sin(t)), 0.f, 0.f});
+        }
+        data.insert(data.end(), {0.f, 0.f, 0.f, 0.f});
+        std::vector<std::uint16_t> indices;
+        for (std::uint16_t i = 0; i < 199; ++i) indices.insert(indices.end(), {200, i, static_cast<std::uint16_t>(i + 1)});
+        indices.insert(indices.end(), {200, 199, 0});
+        const std::vector<float> stars = globe::starVertices(kSkyStars, sizeof kSkyStars);
+        skyStarCount_ = static_cast<std::uint32_t>(stars.size() / 4);
+        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = kSkyStarOffset + stars.size() * sizeof(float);
+        bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if ((r = vkCreateBuffer(device_, &bi, nullptr, &skyBuffer_)) != VK_SUCCESS) { error = vkError("vkCreateBuffer(sky)", r); return false; }
+        VkMemoryRequirements req; vkGetBufferMemoryRequirements(device_, skyBuffer_, &req);
+        const auto type = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (type == UINT32_MAX) { error = "no host-visible coherent memory for the sky"; return false; }
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = req.size; ai.memoryTypeIndex = type;
+        if ((r = vkAllocateMemory(device_, &ai, nullptr, &skyMemory_)) != VK_SUCCESS) { error = vkError("vkAllocateMemory(sky)", r); return false; }
+        if ((r = vkBindBufferMemory(device_, skyBuffer_, skyMemory_, 0)) != VK_SUCCESS) { error = vkError("vkBindBufferMemory(sky)", r); return false; }
+        void* mapped = nullptr;
+        if ((r = vkMapMemory(device_, skyMemory_, 0, VK_WHOLE_SIZE, 0, &mapped)) != VK_SUCCESS) { error = vkError("vkMapMemory(sky)", r); return false; }
+        auto* base = static_cast<unsigned char*>(mapped);
+        std::memcpy(base, data.data(), data.size() * sizeof(float));
+        std::memcpy(base + kSkyIndexOffset, indices.data(), indices.size() * sizeof(std::uint16_t));
+        if (!stars.empty()) std::memcpy(base + kSkyStarOffset, stars.data(), stars.size() * sizeof(float));
+        vkUnmapMemory(device_, skyMemory_);
+    }
+    diag::log("vk globe resources records=%zu bytesPerFrame=%llu grid=%u skyStars=%u largePoints=%d", kGlobeRecords,
+              static_cast<unsigned long long>(bytes), kGlobeGrid, skyStarCount_, largePoints_ ? 1 : 0);
     return true;
 }
 
@@ -980,6 +1084,36 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         push.view[0]=camera_.groundCos();push.view[1]=camera_.oblique?0.7071067811865475f:0.f;
         // Globe ground (F2): the background colour on the ellipsoid before any tile draws, so land without a polygon is
         // not the black space clear (phone build 2). One full-screen triangle; the map draws below re-push their own state.
+        // Globe sky (S2): atmosphere ring then stars, before the ground (iOS pushes the atmosphere item, then stars).
+        if (globeOn_) {
+            const globe::Sky skyNow = globe::sky(globeView_);
+            const VkDeviceSize zero = 0, starOffset = kSkyStarOffset;
+            if (skyNow.atmosphere) {
+                SkyAtmoPush ap{};
+                std::copy(skyNow.atmosphereMvp, skyNow.atmosphereMvp + 16, ap.mvp);
+                ap.radii[0] = skyNow.outerRadius; ap.radii[1] = skyNow.horizonDistance;
+                ap.radii[2] = skyNow.innerRadius; ap.radii[3] = skyNow.colorMidPoint;
+                colorOf(skyHorizonArgb_, ap.horizon); colorOf(skyMidArgb_, ap.mid);
+                std::copy(push.rotation, push.rotation + 4, ap.rotation);
+                vkCmdSetScissor(f.cmd, 0, 1, &full);
+                vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyAtmoPipe_);
+                vkCmdPushConstants(f.cmd, skyLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ap, &ap);
+                vkCmdBindVertexBuffers(f.cmd, 0, 1, &skyBuffer_, &zero);
+                vkCmdBindIndexBuffer(f.cmd, skyBuffer_, kSkyIndexOffset, VK_INDEX_TYPE_UINT16);
+                vkCmdDrawIndexed(f.cmd, kSkyIndices, 1, 0, 0, 0);
+            }
+            if (skyNow.stars && skyStarCount_) {
+                SkyStarsPush sp{};
+                std::copy(skyNow.starsMvp, skyNow.starsMvp + 16, sp.mvp);
+                std::copy(push.rotation, push.rotation + 4, sp.rotation);
+                sp.params[0] = skyNow.starFade; sp.params[1] = largePoints_ ? density_ : 1.f;
+                vkCmdSetScissor(f.cmd, 0, 1, &full);
+                vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyStarsPipe_);
+                vkCmdPushConstants(f.cmd, skyLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof sp, &sp);
+                vkCmdBindVertexBuffers(f.cmd, 0, 1, &skyBuffer_, &starOffset);
+                vkCmdDraw(f.cmd, skyStarCount_, 1, 0, 0);
+            }
+        }
         if (globeOn_) {
             GlobeBasePush base{};
             if (globeBase(globeView_, base.unproject, base.eye)) {

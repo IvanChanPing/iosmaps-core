@@ -47,6 +47,8 @@ public:
     // behind, no screen-rect clips, no labels yet (S4). Verification: Actions globe_check + emulator globe screenshots.
     void setGlobe(const globe::View* view) { globeOn_ = view != nullptr; if (view) globeView_ = *view; }
     void setGlobeCap(std::uint32_t argb) { globeCapArgb_ = argb; }   // north polar cap of the globe ground (styled water)
+    // Sky (S2) colours from the style query {5:7}: mid = PID 92 (sky fill), horizon = PID 238 (iOS SkyLogic).
+    void setSkyColours(std::uint32_t midArgb, std::uint32_t horizonArgb) { skyMidArgb_ = midArgb; skyHorizonArgb_ = horizonArgb; }
     enum class Result { Presented, Retry, Recreate, Failed };
     const std::string& describe() const { return description_; }
     void setDensity(float density) { density_ = density > 0 ? density : 1.f; }   // pixels per point (Android dpi / 160)
@@ -191,6 +193,18 @@ private:
     VkPipelineLayout globeBaseLayout_ = VK_NULL_HANDLE;
     VkPipeline globeBasePipe_ = VK_NULL_HANDLE;
     std::uint32_t globeCapArgb_ = 0xFF8DD5F6u;
+    // Globe sky (S2, shaders/sky_atmo.* + sky_stars.*, globe::sky): atmosphere ring (201 vec4 + 600 UInt16, iOS
+    // buildAtmosphereModel) and 10000 stars (vec4) in one host-visible buffer, drawn before the globe ground.
+    // Fallback colours = iOS kSkyDayDefaultFillColor (0.71, 0.87, 0.93) / kSkyDayDefaultHorizonColor (0.93) as sRGB bytes.
+    static constexpr std::uint32_t kSkyRimVertices = 201, kSkyIndices = 600;
+    static constexpr VkDeviceSize kSkyIndexOffset = kSkyRimVertices * 16, kSkyStarOffset = kSkyIndexOffset + kSkyIndices * 2;
+    VkPipelineLayout skyLayout_ = VK_NULL_HANDLE;
+    VkPipeline skyAtmoPipe_ = VK_NULL_HANDLE, skyStarsPipe_ = VK_NULL_HANDLE;
+    VkBuffer skyBuffer_ = VK_NULL_HANDLE;
+    VkDeviceMemory skyMemory_ = VK_NULL_HANDLE;
+    std::uint32_t skyStarCount_ = 0;
+    bool largePoints_ = false;   // VkPhysicalDeviceFeatures::largePoints enabled: stars use the density as point size
+    std::uint32_t skyMidArgb_ = 0xFFB5DEEDu, skyHorizonArgb_ = 0xFFEDEDEDu;
     // Globe ground grid (F2b): one shared kGlobeGrid x kGlobeGrid cell mesh over the unit tile (MeshVertex, UInt16 indices),
     // drawn under every globe tile with that tile's record, so the background follows the same bent surface as its areas.
     static constexpr std::uint32_t kGlobeGrid = 64;

@@ -82,7 +82,7 @@ unset(CMAKE_VISIBILITY_INLINES_HIDDEN)
 # --- shaders (offline SPIR-V, embedded as C words) -------------------------------------------------------------------
 find_program(IOSMAPS_GLSLC NAMES glslc HINTS "${CMAKE_ANDROID_NDK}/shader-tools/linux-x86_64" REQUIRED)
 set(IOSMAPS_SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-foreach(program map label solid globe_base)
+foreach(program map label solid globe_base sky_atmo sky_stars)
  foreach(stage vert frag)
   set(output "${IOSMAPS_SHADER_OUT}/${program}.${stage}.inc")
   add_custom_command(OUTPUT "${output}"
@@ -102,6 +102,12 @@ add_custom_command(OUTPUT "${output}"
     VERBATIM)
 list(APPEND IOSMAPS_SHADERS "${output}")
 add_custom_target(iosmaps_core_shaders DEPENDS ${IOSMAPS_SHADERS})
+# Star catalogue for the globe sky (S2): VectorKit 24B156's embedded sky/stars.bin (10000 x 3 float32, extracted
+# 2026-12-17, sha256 ccbd07a8...), embedded as C bytes for globe::starVertices (vk_renderer.cpp kSkyStars).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/sky_stars.bin")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/sky_stars.bin" IOSMAPS_STARS_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," IOSMAPS_STARS_BYTES "${IOSMAPS_STARS_HEX}")
+file(WRITE "${IOSMAPS_SHADER_OUT}/sky_stars.bin.inc" "${IOSMAPS_STARS_BYTES}")
 
 # --- the app library --------------------------------------------------------------------------------------------------
 # Reuse the retained Apple-specific decoders and pinned MIT meshoptimizer 1.3 indexing only; no Java wire, no new decoder.
