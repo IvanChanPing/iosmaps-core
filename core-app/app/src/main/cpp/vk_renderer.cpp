@@ -1086,9 +1086,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 {item.transform[0],item.transform[1],item.transform[2],item.transform[3]},
                 {0,0,static_cast<float>(logical_.width),static_cast<float>(logical_.height)}};
             text.transform[1]*=camera_.groundCos();text.transform[3]*=camera_.groundCos();
+            // The tile key must be set before the globe branch: label_gpu turns tile points into latitude/longitude with
+            // source z/x/y. Owner build-12 screenshot 2026-12-17: without it every globe label used tile 0/0/0, which put
+            // North Atlantic/Pacific Ocean on Antarctica (74S/79S) and Europe in the southern ocean (57S).
+            text.family=item.family;text.source=item.id.key;text.revision=item.id.revision;
             if(globeOn_){text.globe=&globeView_;textTiles_.push_back(text);continue;}   // full-screen clip, sphere anchors
             if(item.clip){std::copy(item.rect,item.rect+4,text.clip.begin());text.clip[1]=(text.clip[1]-logical_.height/2.f)*camera_.groundCos()+logical_.height/2.f;
-                text.clip[3]=(text.clip[3]-logical_.height/2.f)*camera_.groundCos()+logical_.height/2.f;}text.family=item.family;text.source=item.id.key;text.revision=item.id.revision;textTiles_.push_back(text);}}
+                text.clip[3]=(text.clip[3]-logical_.height/2.f)*camera_.groundCos()+logical_.height/2.f;}textTiles_.push_back(text);}}
     for(auto& text:textTiles_)text.opacity=tileFades_.opacity(text.family,text.revision);
     finishRecordPart(0);
     labels_->setGlobe(globeOn_?&globeView_:nullptr);   // globe labels re-project every frame (label_gpu.cpp draw)
