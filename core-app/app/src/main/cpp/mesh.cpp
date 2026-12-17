@@ -300,12 +300,16 @@ namespace {
 // globe's horizon cut sliced a fan triangle, and long ring edges stayed straight chords across the curved surface.
 // iOS VectorKit 24B156 fills areas with indexed ear-clipped triangles (addFillForSection 0x1b75c7254 ->
 // md::Triangulator<float>::triangulate 0x1b733721c -> geo::Triangulator::earclipPolygon 0x1b6b666d8), no stencil fans.
-// OURS: the feature's rings are first cut on a kFillGrid x kFillGrid tile grid (Sutherland-Hodgman; one crossing point is
+// OURS: the feature's rings are first cut on a fillGrid(z) x fillGrid(z) tile grid (Sutherland-Hodgman; one crossing point is
 // computed per edge and given to both sides, so neighbouring cells share vertices), then each cell is triangulated with
 // libtess2 NONZERO (the old fill rule). Host replay on the phone's real z1 tiles: this "Pre64" removes the wedges, the
 // South America leak and the equator seam. Invocation: buildAreaMesh per feature. Contract: appends vertices (zero
 // normals) and indices to m; flat and globe draw the same triangles. Verification: Codex real-tile gate, phone captures.
-constexpr int kFillGrid = 64;
+// Grid size per tile level (item 10 "grid cost", 2026-12-17): MapLibre's globe fill granularity, read from
+// maplibre-gl-js main src/geo/projection/vertical_perspective_projection.ts (fill = SubdivisionGranularityExpression(128, 2))
+// and subdivision_granularity_settings.ts getGranularityForZoomLevel = max(floor(128 / 2^z), 2, 1): z1 keeps the
+// verified 64 cells, deeper tiles (small on the globe, flat on the map) get 32, 16, ... down to 2 instead of 64 each.
+int fillGrid(int tileZ) { return std::max(128 >> std::clamp(tileZ, 0, 7), 2); }
 using FillRing = std::vector<float>;   // x,y pairs, tile units
 void clipRing(const FillRing& in, int axis, float v, FillRing& lo, FillRing& hi) {
     lo.clear(); hi.clear();
@@ -329,7 +333,7 @@ void clipRing(const FillRing& in, int axis, float v, FillRing& lo, FillRing& hi)
 }
 // Cells [cx0,cx1) x [cy0,cy1) in grid units; halves along the longer side until one cell, then triangulates.
 void fillCells(TileMesh& m, std::vector<FillRing>& rings, int cx0, int cy0, int cx1, int cy1,
-               std::vector<float>& xy, std::vector<std::uint32_t>& tri) {
+               std::vector<float>& xy, std::vector<std::uint32_t>& tri, int grid) {
     if (rings.empty()) return;
     if (cx1 - cx0 <= 1 && cy1 - cy0 <= 1) {
         tessellateNonzero(rings, xy, tri);
@@ -340,7 +344,7 @@ void fillCells(TileMesh& m, std::vector<FillRing>& rings, int cx0, int cy0, int 
     }
     const int axis = (cx1 - cx0) >= (cy1 - cy0) ? 0 : 1;
     const int mid = axis == 0 ? cx0 + (cx1 - cx0) / 2 : cy0 + (cy1 - cy0) / 2;
-    const float v = static_cast<float>(mid) / kFillGrid;
+    const float v = static_cast<float>(mid) / grid;
     std::vector<FillRing> lo, hi;
     FillRing a, b;
     for (const auto& r : rings) {
@@ -350,21 +354,21 @@ void fillCells(TileMesh& m, std::vector<FillRing>& rings, int cx0, int cy0, int 
     }
     rings.clear();
     rings.shrink_to_fit();
-    if (axis == 0) { fillCells(m, lo, cx0, cy0, mid, cy1, xy, tri); fillCells(m, hi, mid, cy0, cx1, cy1, xy, tri); }
-    else { fillCells(m, lo, cx0, cy0, cx1, mid, xy, tri); fillCells(m, hi, cx0, mid, cx1, cy1, xy, tri); }
+    if (axis == 0) { fillCells(m, lo, cx0, cy0, mid, cy1, xy, tri, grid); fillCells(m, hi, mid, cy0, cx1, cy1, xy, tri, grid); }
+    else { fillCells(m, lo, cx0, cy0, cx1, mid, xy, tri, grid); fillCells(m, hi, cx0, mid, cx1, cy1, xy, tri, grid); }
 }
-void appendGridFill(TileMesh& m, std::vector<FillRing> rings) {
+void appendGridFill(TileMesh& m, std::vector<FillRing> rings, int grid) {
     if (rings.empty()) return;
     float minX = rings[0][0], maxX = minX, minY = rings[0][1], maxY = minY;
     for (const auto& r : rings) for (std::size_t i = 0; i + 1 < r.size(); i += 2) {
         minX = std::min(minX, r[i]); maxX = std::max(maxX, r[i]); minY = std::min(minY, r[i + 1]); maxY = std::max(maxY, r[i + 1]);
     }
-    const int cx0 = static_cast<int>(std::floor(minX * kFillGrid)), cy0 = static_cast<int>(std::floor(minY * kFillGrid));
-    const int cx1 = std::max(cx0 + 1, static_cast<int>(std::ceil(maxX * kFillGrid)));
-    const int cy1 = std::max(cy0 + 1, static_cast<int>(std::ceil(maxY * kFillGrid)));
+    const int cx0 = static_cast<int>(std::floor(minX * grid)), cy0 = static_cast<int>(std::floor(minY * grid));
+    const int cx1 = std::max(cx0 + 1, static_cast<int>(std::ceil(maxX * grid)));
+    const int cy1 = std::max(cy0 + 1, static_cast<int>(std::ceil(maxY * grid)));
     std::vector<float> xy;
     std::vector<std::uint32_t> tri;
-    fillCells(m, rings, cx0, cy0, cx1, cy1, xy, tri);
+    fillCells(m, rings, cx0, cy0, cx1, cy1, xy, tri, grid);
 }
 }  // namespace
 
@@ -399,7 +403,7 @@ TileMesh buildAreaMesh(const VectorTile& base, std::shared_ptr<const style::Shee
             if (ring.size() >= 6) rings.push_back(std::move(ring));
             ++f.rings; ++m.rings;
         }
-        appendGridFill(m, std::move(rings));
+        appendGridFill(m, std::move(rings), fillGrid(orderZoom));
         f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
         if (f.indexCount) st->features.push_back(f);
     }
