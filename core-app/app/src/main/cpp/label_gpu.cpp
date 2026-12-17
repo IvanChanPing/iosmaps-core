@@ -186,7 +186,8 @@ bool VkLabels::upload(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,cons
 // baseline-.5*lineHeight. Every supported device uses actual glyph IDs, including colour glyphs.
 // Verification: Actions production glyph/coverage/platform fixtures and actual tour screenshots/counters.
 bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,const std::vector<Tile>& tiles,const CameraState& camera,FrameClock& clock,FadeTotals& totals,bool layoutChanged,Stats& stats,std::string& error){
-    const float cameraZoom=float(camera.zoom),density=camera.density;
+    // zoomShift: on the globe the distance-equivalent zoom (camera.hpp), so label zoom cut-offs do not change mid-pan.
+    const float cameraZoom=float(camera.zoom+camera.zoomShift),density=camera.density;
     const auto width=unsigned(camera.widthPx),height=unsigned(camera.heightPx);
     camera_=camera;clock_=&clock;totals_=&totals;completedShowMs_=completedHideMs_=-1;
     for(auto& b:staging_[slot])release(b);staging_[slot].clear();receipts_.clear();retirementPending_=false;
@@ -261,9 +262,22 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
         path.clear();letters.clear();quads.clear();held.clear();regions.clear();
         if(float(zoom)<std::max(float(source.minZoom),ready.minZoom)||float(zoom)>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;
         path.reserve(source.path.count);
+        bool hidden=false;
         for(unsigned j=0;j<source.path.count;++j){const auto p=t.style->labelPoints[source.path.start+j];
+            if(t.globe){
+                // Globe (GLOBE_SPEC L239, VectorKit 0x1b70ca0e4): tile point (tile units, y up = north) -> Mercator ->
+                // longitude / inverse-Mercator latitude -> WGS84 ECEF at height 0 -> screen. A point behind the
+                // horizon hides the whole label (OURS; iOS evaluateWorldPoint 0x1b67bc2d8 also fades near the limb).
+                const double n=std::ldexp(1.0,t.source.z),pi=3.14159265358979323846;
+                const double u=p.x/32767.0*t.quant[0]+t.quant[2],v=p.y/32767.0*t.quant[1]+t.quant[3];
+                const double X=(t.source.x+u)/n,Y=(t.source.y+1-v)/n;
+                float px=0,py=0;bool visible=false;
+                globe::project(*t.globe,2*std::atan(std::exp(pi*(1-2*Y)))-pi/2,2*pi*X-pi,0,px,py,visible);
+                if(!visible){hidden=true;break;}
+                path.push_back({px,py});continue;}
             path.push_back({((p.x/32767.f*t.quant[0]+t.quant[2])*t.transform[0]+t.transform[2]+1)*width/2,
                             ((p.y/32767.f*t.quant[1]+t.quant[3])*t.transform[1]+t.transform[3]+1)*height/2});}
+        if(hidden||path.empty())continue;
         TextLook look;std::shared_ptr<const Word> lowerRun,upperRun;const Word* run=nullptr;
         if(ready.looks){look=(*ready.looks)[zoom];look.height+=((*ready.looks)[std::min(23,zoom+1)].height-look.height)*zoomFraction;
             const int lower=source.isShield?12:std::clamp(int(std::floor(look.height)),7,23);
@@ -401,7 +415,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
         if(source.isShield)++stats.shields;else if(t.style->kind==4)++stats.pois;else if(source.point)++stats.places;else ++stats.roads;
     }
     for(auto it=units_.begin();it!=units_.end();){auto& unit=it->second;
-        if(!unit.wanted){unit.fade.target(false,float(unit.camera.zoom),clock.now,totals);unit.fade.advance(0,cameraZoom,totals);}
+        if(!unit.wanted){unit.fade.target(false,float(unit.camera.zoom+unit.camera.zoomShift),clock.now,totals);unit.fade.advance(0,cameraZoom,totals);}
         if(unit.fade.state==LabelFade::State::Hidden){for(auto q:unit.quads)quads_[q].used=false;it=units_.erase(it);}else ++it;
     }
     } // Layout is event-driven; alpha-only frames never enter candidate placement.

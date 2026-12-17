@@ -12,6 +12,7 @@
 #include "label_slots.hpp"
 #include "fade_state.hpp"
 #include "camera.hpp"
+#include "globe.hpp"
 #include <volk.h>
 #include <unordered_map>
 #include <map>
@@ -19,7 +20,10 @@
 namespace iosmaps::core {
 class VkLabels {
 public:
-    struct Tile { const MeshStyle* style;std::array<float,4> quant,transform,clip;TileKey family,source;std::uint64_t revision=0;float opacity=1; };
+    // globe: set while the globe is drawn (slice S4, owner 2026-12-17 "continent + ocean labels"): anchors are projected
+    // through the globe view (tile point -> latitude/longitude -> WGS84 at height 0, GLOBE_SPEC L239) instead of transform.
+    struct Tile { const MeshStyle* style;std::array<float,4> quant,transform,clip;TileKey family,source;std::uint64_t revision=0;float opacity=1;
+                  const globe::View* globe=nullptr; };
     struct Stats { std::size_t roads=0,places=0,pois=0,shields=0,pending=0,quads=0,atlasBytes=0,gpuBytes=0,uploadedBytes=0,
         glyphs=0,evictions=0,rasters=0,glyphBytes=0,drawCalls=0,submittedQuads=0,descriptorBinds=0,pushes=0,commandsSkipped=0;bool retry=false; };
     VkLabels(VkPhysicalDevice physical,VkDevice device,VkRenderPass pass):physical_(physical),device_(device),pass_(pass),lastRasterCount_(glyphRasterCount()){}

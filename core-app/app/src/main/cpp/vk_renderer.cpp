@@ -1048,13 +1048,17 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     const bool cameraChanged=layoutCamera_.cx!=camera_.cx||layoutCamera_.cy!=camera_.cy||layoutCamera_.zoom!=camera_.zoom||
         layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||layoutCamera_.oblique!=camera_.oblique;
     const bool layoutChanged=sceneChanged||selectionChanged||cameraChanged||labelRetry_||globeOn_!=layoutGlobe_;
-    // Globe slice S1 (OURS): no labels on the globe yet (iOS anchors them in ECEF, StandardGlobeLabelMapTile = slice S4).
+    // Globe slice S4 (owner 2026-12-17 "continent + ocean labels"): labels of the tiles drawn on the globe (base and roads
+    // layers) are anchored through the globe view (label_gpu.cpp, Tile::globe), upright on screen like iOS; POI / detail
+    // labels stay off the globe because their layers are not drawn there.
     if(layoutChanged){textTiles_.clear();textTiles_.reserve(items.size());
-        if(!globeOn_)for(const auto& item:items){auto it=tiles_.find(item.id);if(it==tiles_.end()||!it->second.style->text)continue;
+        for(const auto& item:items){if(globeOn_&&item.id.layer>=2)continue;
+            auto it=tiles_.find(item.id);if(it==tiles_.end()||!it->second.style->text)continue;
             const auto& t=it->second;VkLabels::Tile text{t.style.get(),{t.quant[0],t.quant[1],t.quant[2],t.quant[3]},
                 {item.transform[0],item.transform[1],item.transform[2],item.transform[3]},
                 {0,0,static_cast<float>(logical_.width),static_cast<float>(logical_.height)}};
             text.transform[1]*=camera_.groundCos();text.transform[3]*=camera_.groundCos();
+            if(globeOn_){text.globe=&globeView_;textTiles_.push_back(text);continue;}   // full-screen clip, sphere anchors
             if(item.clip){std::copy(item.rect,item.rect+4,text.clip.begin());text.clip[1]=(text.clip[1]-logical_.height/2.f)*camera_.groundCos()+logical_.height/2.f;
                 text.clip[3]=(text.clip[3]-logical_.height/2.f)*camera_.groundCos()+logical_.height/2.f;}text.family=item.family;text.source=item.id.key;text.revision=item.id.revision;textTiles_.push_back(text);}}
     for(auto& text:textTiles_)text.opacity=tileFades_.opacity(text.family,text.revision);
@@ -1406,7 +1410,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     }
     finishRecordPart(2);
     const VkRect2D textScissor{{0,0},extent_};vkCmdSetScissor(f.cmd,0,1,&textScissor);
-    float textRotation[4];rotationFor(transform_,textRotation);if(!globeOn_)labels_->draw(f.cmd,frame_,textRotation,stats.labels);
+    float textRotation[4];rotationFor(transform_,textRotation);labels_->draw(f.cmd,frame_,textRotation,stats.labels);
     vkCmdEndRenderPass(f.cmd);
     if ((r = vkEndCommandBuffer(f.cmd)) != VK_SUCCESS) { error = vkError("vkEndCommandBuffer", r); return Result::Failed; }
     finishRecordPart(3);
