@@ -1106,6 +1106,25 @@ void renderLoop() {
         const globe::View globeView = globe::makeView(cam.cx, cam.cy, cam.zoom, cam.widthPx, cam.heightPx, cam.density);
         const bool globeOn = !cam.oblique && globe::splined(globeView);
         renderer->setGlobe(globeOn ? &globeView : nullptr);
+        // Purpose: north polar cap colour of the globe ground (F2) = Apple's water fill. VectorKit 24B156
+        // waterFeatureAttributes 0x1b6ca6e80 = {3,18},{5,2} plus client attributes; PID 92 resolved at the style zoom
+        // (GLOBE_SPEC 23:50: style index 3278 on three Apple sheets, 0xFF8DD5F6 z0-3 / 0xFF88D9F6 z4 / 0xFF8DDCF7 z5+).
+        // Invocation: globe frames; recomputed only when the sheet or style zoom changes. Fallback: the z0-3 value.
+        if (globeOn) {
+            static std::shared_ptr<const style::Sheet> capSheet;   // render thread only
+            static int capZoom = -1;
+            static std::uint32_t capArgb = 0xFF8DD5F6u;
+            std::shared_ptr<const style::Sheet> styleSheet;
+            { std::lock_guard<std::mutex> l(mutex); styleSheet = sheet; }
+            if (styleSheet && (styleSheet != capSheet || targetZoom != capZoom)) {
+                capSheet = styleSheet; capZoom = targetZoom; capArgb = 0xFF8DD5F6u;
+                const style::Attrs water{{3, 18}, {5, 2}, {65536, 0}, {65537, 0}, {65605, 2}, {65617, 0}};
+                const int index = styleSheet->match(water);
+                if (index >= 0) styleSheet->resolve(index, water, targetZoom).colour(style::kFillColour, capArgb);
+                diag::log("globe cap water style=%d zoom=%d argb=%08x", index, targetZoom, capArgb);
+            }
+            renderer->setGlobeCap(capArgb);
+        }
         static bool globeLogged = false;   // render thread only
         if (globeOn != globeLogged) {
             globeLogged = globeOn;

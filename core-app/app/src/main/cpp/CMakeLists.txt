@@ -82,7 +82,7 @@ unset(CMAKE_VISIBILITY_INLINES_HIDDEN)
 # --- shaders (offline SPIR-V, embedded as C words) -------------------------------------------------------------------
 find_program(IOSMAPS_GLSLC NAMES glslc HINTS "${CMAKE_ANDROID_NDK}/shader-tools/linux-x86_64" REQUIRED)
 set(IOSMAPS_SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-foreach(program map label solid)
+foreach(program map label solid globe_base)
  foreach(stage vert frag)
   set(output "${IOSMAPS_SHADER_OUT}/${program}.${stage}.inc")
   add_custom_command(OUTPUT "${output}"

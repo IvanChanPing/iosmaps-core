@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-16 23:55 — The zoomed-out globe now shows its land and water fully: areas no longer break into straight-edged wedges, land is no longer black, and the far north is no longer a black hole.
 - 2026-12-16 21:10 — Zooming far out now turns the map into a globe, like iOS: below about zoom 13 the map is drawn on a round Earth (bent the same way iOS bends it), with black space around it. You can zoom out until the whole Earth fits the screen, and dragging spins it round, including across the date line. For now the globe has no place or street names, no detailed street paint or buildings, and no stars or glowing edge yet; those come next. Android build and emulator check pending.
 - 2026-12-16 04:12 — Fixed a crash while zooming and panning: the app no longer throws away its own copy of each letter after putting it on the graphics chip, because a letter could be needed again after its slot was reused (this undoes one of yesterday's memory savings, about 4.7 MB).
 - 2026-12-15 18:51 — Fixed a crash in the automatic test: the threads that prepare map names now connect to Android's Java side once and stay connected, instead of connecting and disconnecting for every tile. Disconnecting while Android was recording a performance profile crashed the app.

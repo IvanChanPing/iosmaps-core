@@ -56,4 +56,16 @@ SceneGeometry buildStyledScene(const VectorTile& base, const VectorTile& roads, 
 // (style 1 has no z13: a z13 view draws the z12 base tile and z13 road tiles). Same rules as buildStyledScene's halves.
 SceneGeometry buildAreaTile(const VectorTile& base, const style::Sheet& sheet, int zoom, SceneStats& stats);
 SceneGeometry buildRoadTile(const VectorTile& roads, const style::Sheet& sheet, int zoom, SceneStats& stats);
+// Purpose: the globe cover for one area (F1, GLOBE_SPEC.md "21:40 phone build 2 diagnosis"). On the globe only the tile
+// quad's four corners bend, so the flat quad (vertices 0..5) misses most stenciled samples (host: 81-93 % of a z1 tile)
+// and leaves stencil behind for the next fill. OURS: cover with the paired Stencil's own triangles instead; each sample
+// is painted once and reset by the first passing triangle (cover pipeline: NOT_EQUAL 0, pass ZERO).
+// Invocation: vk_renderer layer-0 pass-0 loop, globe mode, a Cover directly after its Stencil. Contract: kind, colour,
+// order and every other field stay the cover's. Verification: hostcheck/globe_check.cpp cover gate (zero missed pixels).
+inline DrawBatch globeAreaCover(const DrawBatch& stencil, const DrawBatch& cover) {
+    DrawBatch out = cover;
+    out.first = stencil.first;
+    out.count = stencil.count;
+    return out;
+}
 }  // namespace iosmaps::core

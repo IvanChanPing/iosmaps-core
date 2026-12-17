@@ -1,10 +1,11 @@
-// Purpose: gate map_globe.vert evaluation, the Standard zoom stop and tile selection.
+// Purpose: gate map_globe.vert evaluation, area and globe_base.frag coverage, the Standard stop and selection.
 // Invocation: g++ -std=c++20 -O1 -ffp-contract=off -Icore-app/app/src/main/cpp core-app/hostcheck/globe_check.cpp
 //   core-app/app/src/main/cpp/{globe,camera}.cpp -o globe_check && ./globe_check
 // Contract: WGS84 approximation and the z13 flat switch are informational.
 // Verification: compare the packed polynomial in two precisions and reproduce
 // the rim at the fitted centre of frame 026 (GLOBE_SPEC.md 20:45).
 #include "globe.hpp"
+#include "scene.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -168,6 +169,346 @@ double switchError(const CameraState& cam, const globe::View& v, const std::vect
     return worst;
 }
 
+// OURS: reproduce af2e138's area cover on the 1080x2376 phone surface.
+// Invoke from check() with the logged Mercator centres and the review camera.
+// Measure the screen-space union of a dense ground patch, not a histogram of
+// Mercator samples or a claim that every decoded ring fills its whole tile.
+struct ScreenVertex { double x, y, horizon; };
+constexpr int phoneWidth = 1080, phoneHeight = 2376;
+
+// Pull the tangent plane back through the orthogonal x,y,w rows of viewProj.
+// Equivalent to globeHorizon before float packing. Interpolate h/w on screen
+// because map_globe.vert replaces z by w-h. The stop has positive w everywhere.
+struct Horizon {
+    double x, y, w, offset;
+
+    explicit Horizon(const globe::View& v) {
+        const auto& m = v.viewProj;
+        const Point normal{v.eye[0]/(a*a),v.eye[1]/(a*a),v.eye[2]/(b*b)};
+        auto component = [&](int row) {
+            double dot = 0, norm = 0;
+            for (int i = 0; i < 3; ++i) {
+                dot += normal[i]*m[4*i+row];
+                norm += m[4*i+row]*m[4*i+row];
+            }
+            return dot/norm;
+        };
+        double centre = -1;
+        for (int i = 0; i < 3; ++i) centre += normal[i]*v.target[i];
+        const double scale = 0.5*v.distanceM/centre;
+        x = scale*component(0);
+        y = scale*component(1);
+        w = scale*component(3);
+        offset = -scale-x*m[12]-y*m[13]-w*m[15];
+    }
+
+    ScreenVertex project(const Clip& q) const {
+        if (!(q[3] > 0)) throw std::runtime_error("invalid stop projection");
+        const double u = double(q[0])/q[3], v = double(q[1])/q[3];
+        return {(1+u)*phoneWidth/2,(1+v)*phoneHeight/2,x*u+y*v+w+offset/q[3]};
+    }
+};
+
+// One bit per footprint. Count each pixel centre once, even at shared edges.
+// No face culling. Test both z clip inequalities on the interpolated triangle.
+void markTriangle(std::vector<unsigned char>& pixels, unsigned char bit,
+                  ScreenVertex p, ScreenVertex q, ScreenVertex r) {
+    if (std::max({p.horizon,q.horizon,r.horizon}) < 0) return;
+    const double area = (q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
+    if (area == 0) return;
+    const int x0 = std::max(0,int(std::ceil(std::min({p.x,q.x,r.x})-0.5)));
+    const int x1 = std::min(phoneWidth-1,int(std::floor(std::max({p.x,q.x,r.x})-0.5)));
+    const int y0 = std::max(0,int(std::ceil(std::min({p.y,q.y,r.y})-0.5)));
+    const int y1 = std::min(phoneHeight-1,int(std::floor(std::max({p.y,q.y,r.y})-0.5)));
+    for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x) {
+        const double dx = x+0.5-p.x, dy = y+0.5-p.y;
+        const double u = (dx*(r.y-p.y)-dy*(r.x-p.x))/area;
+        const double v = (dy*(q.x-p.x)-dx*(q.y-p.y))/area;
+        if (u < 0 || v < 0 || u+v > 1) continue;
+        const double h = (1-u-v)*p.horizon+u*q.horizon+v*r.horizon;
+        if (h >= 0 && h <= 1) pixels[y*phoneWidth+x] |= bit;
+    }
+}
+
+// Use the renderer owner's shared range decision when present. Build 2 has
+// no such function and submits the mesh's original {0,6} cover unchanged.
+// Keep this fallback red so removing the shared policy cannot silently pass.
+template<class Batch>
+DrawBatch areaDraw(const Batch& stencil, const Batch& cover) {
+    if constexpr (requires { globeAreaCover(stencil,cover); })
+        return globeAreaCover(stencil,cover);
+    return cover;
+}
+
+// OURS: mirror vk_renderer.cpp globeBase and globe_base.frag on the host.
+// Input is the logical phone viewport (identity rotation in both captures).
+// Use the renderer's double pivot order before rounding the push data to float.
+struct BaseShader {
+    float matrix[16];
+    Clip eye;
+
+    explicit BaseShader(const globe::View& v) {
+        double rows[4][8]{};
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 4; ++j) rows[i][j] = v.viewProj[4*j+i];
+            rows[i][4+i] = 1;
+        }
+        for (int j = 0; j < 4; ++j) {
+            int pivot = j;
+            for (int i = j+1; i < 4; ++i)
+                if (std::abs(rows[i][j]) > std::abs(rows[pivot][j])) pivot = i;
+            if (!(std::abs(rows[pivot][j]) > 1e-300)) throw std::runtime_error("singular base view");
+            if (pivot != j) std::swap(rows[j],rows[pivot]);
+            const double divisor = rows[j][j];
+            for (double& value : rows[j]) value /= divisor;
+            for (int i = 0; i < 4; ++i) if (i != j) {
+                const double factor = rows[i][j];
+                for (int k = 0; k < 8; ++k) rows[i][k] -= factor*rows[j][k];
+            }
+        }
+        const double ratio = std::sqrt(1-0.0066943799901413165);
+        const double scale[] = {1/a,1/a,1/(a*ratio),1};
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            matrix[4*j+i] = float(scale[i]*rows[i][4+j]);
+        for (int i = 0; i < 3; ++i) eye[i] = float(v.eye[i]*scale[i]);
+        eye[3] = float(std::tan(85.0511287798*pi/180)*ratio);
+    }
+
+    // Pixel centres, Vulkan depth 0..1. Keep the two homogeneous points so
+    // the direction is defined even for a far point at infinity.
+    enum class Hit { Space, Land, North };
+    Hit at(int x, int y) const {
+        const float u = 2*(x+0.5f)/phoneWidth-1, v = 2*(y+0.5f)/phoneHeight-1;
+        Clip nearP{}, farP{};
+        for (int i = 0; i < 4; ++i) {
+            const float xy = matrix[i]*u+matrix[4+i]*v;
+            nearP[i] = xy+matrix[12+i];
+            farP[i] = xy+matrix[8+i]+matrix[12+i];
+        }
+        auto dot3 = [](const Clip& p, const Clip& q) {
+            return p[0]*q[0]+p[1]*q[1]+p[2]*q[2];
+        };
+        Clip d{};
+        for (int i = 0; i < 3; ++i) d[i] = nearP[3]*farP[i]-farP[3]*nearP[i];
+        const float invLength = 1/std::sqrt(dot3(d,d));
+        for (int i = 0; i < 3; ++i) d[i] *= invLength;
+        const float along = dot3(eye,d);
+        const float disc = along*along-(dot3(eye,eye)-1);
+        if (!std::isfinite(disc)) throw std::runtime_error("nonfinite base discriminant");
+        if (disc < 0) return Hit::Space;
+        const float t = -along-std::sqrt(disc);
+        if (t <= 0) return Hit::Space;
+        const float hx = eye[0]+t*d[0], hy = eye[1]+t*d[1], hz = eye[2]+t*d[2];
+        return hz > eye[3]*std::sqrt(hx*hx+hy*hy) ? Hit::North : Hit::Land;
+    }
+};
+
+// OURS: independent double reference for distance to the true WGS84 limb.
+// In a radial view the projected polar axis is the ellipse's minor axis.
+// In camera coordinates the shape matrix is Q = a² I + (b²-a²) pole pole^T.
+// For either screen axis i the extreme slopes s solve the tangent condition
+// (D²-Qzz)s² + 2 Qiz s - Qii = 0, where D is eye-to-earth-centre distance.
+struct Limb {
+    double nx, ny, centre, major, minor;
+
+    explicit Limb(const globe::View& v) {
+        const auto& m = v.viewProj;
+        const double sx = std::hypot(m[0],m[4],m[8]), sy = std::hypot(m[1],m[5],m[9]);
+        const double focal = phoneWidth*0.5*sx;
+        const double px = m[8]/sx, py = m[9]/sy, pz = m[11];
+        const double polar = std::hypot(px,py);
+        nx = polar > 0 ? px/polar : 0;
+        ny = polar > 0 ? py/polar : 1;
+        const double distance = length({v.eye[0],v.eye[1],v.eye[2]});
+        const double delta = b*b-a*a, denom = distance*distance-a*a-delta*pz*pz;
+        const double offset = -delta*polar*pz/denom;
+        centre = focal*offset;
+        major = focal*a/std::sqrt(denom);
+        minor = focal*std::sqrt((a*a+delta*polar*polar)/denom+offset*offset);
+    }
+
+    double distancePx(int x, int y) const {
+        const double dx = x+0.5-phoneWidth/2, dy = y+0.5-phoneHeight/2;
+        const double u = std::abs(dx*ny-dy*nx), v = std::abs(dx*nx+dy*ny-centre);
+        // Reflect to one quadrant and bisect the distance derivative. Each
+        // halving narrows the closest point's angular interval on the ellipse.
+        double lo = 0, hi = pi/2;
+        for (int i = 0; i < 36; ++i) {
+            const double mid = (lo+hi)/2, c = std::cos(mid), s = std::sin(mid);
+            if (major*u*s-minor*v*c < (major*major-minor*minor)*s*c) lo = mid;
+            else hi = mid;
+        }
+        const double angle = (lo+hi)/2;
+        return std::hypot(u-major*std::cos(angle),v-minor*std::sin(angle));
+    }
+};
+
+// OURS: mirror createGlobeResources and the layer-0 background draw at the
+// three stops. Reconstruct the packed R16G16_SNORM positions before applying
+// push.transform. Zero normals and width leave the unit-tile position intact.
+void markGroundGrid(std::vector<unsigned char>& grid, const Horizon& horizon,
+                    const globe::TileRecord& record) {
+    constexpr unsigned cells = 64, side = cells+1;
+    std::array<float,side> coord{};
+    for (unsigned i = 0; i < side; ++i) {
+        const auto packed = static_cast<std::int16_t>(std::lround((2.0*i/cells-1.0)*32767.0));
+        const float q = std::clamp(float(packed)/32767.f,-1.f,1.f);
+        coord[i] = q*0.5f+0.5f;
+    }
+    std::vector<ScreenVertex> vertices;
+    vertices.reserve(side*side);
+    for (float y : coord) for (float x : coord)
+        vertices.push_back(horizon.project(shader(record,x,y)));
+    for (unsigned j = 0; j < cells; ++j) for (unsigned i = 0; i < cells; ++i) {
+        const unsigned k = j*side+i, t = k+side;
+        markTriangle(grid,1,vertices[k],vertices[k+1],vertices[t+1]);
+        markTriangle(grid,1,vertices[k],vertices[t+1],vertices[t]);
+    }
+}
+
+// Keep the dense bent mask independent of the renderer's quantized grid.
+// OURS: compare 256-cell reference and 64-cell ground at pixel centres.
+// An uncovered sample must touch the actual grid or analytic base along
+// an edge. Diagonal contact and other tolerated misses do not qualify.
+// Report raw misses and maximum four-neighbour distance for each camera.
+bool checkBase(const char* name, const globe::View& view, const std::vector<unsigned char>& bent) {
+    const BaseShader base(view);
+    const Limb limb(view);
+    const Horizon horizon(view);
+    // As in core.cpp globeDataTiles, assume the selected parents are loaded.
+    std::set<TileKey> drawn;
+    for (const auto& key : globe::selectTiles(view,25))
+        if (key.z == 2) drawn.insert(key.parent());
+    std::vector<unsigned char> grid(bent.size());
+    for (const auto& key : drawn) markGroundGrid(grid,horizon,globe::tileRecord(key,view));
+    constexpr int unreachable = phoneWidth+phoneHeight;
+    std::vector<int> toGround(bent.size(),unreachable);
+    int uncovered = 0, firstX = -1, firstY = -1;
+    int bentOnly = 0, baseOnly = 0, both = 0, beyond = 0, north = 0;
+    double peak = 0;
+    int peakX = -1, peakY = -1;
+    for (int y = 0; y < phoneHeight; ++y) for (int x = 0; x < phoneWidth; ++x) {
+        const auto hit = base.at(x,y);
+        const auto pixel = y*phoneWidth+x;
+        const bool tile = bent[pixel] != 0;
+        const bool ground = hit != BaseShader::Hit::Space || grid[pixel] != 0;
+        // Forward half of the Manhattan distance transform, seeded only
+        // by covered pixels. Bounds checks prevent wrapping between rows.
+        int& d = toGround[pixel];
+        if (ground) d = 0;
+        if (x > 0) d = std::min(d,toGround[pixel-1]+1);
+        if (y > 0) d = std::min(d,toGround[pixel-phoneWidth]+1);
+        if (tile && !ground) {
+            if (uncovered == 0) { firstX = x; firstY = y; }
+            ++uncovered;
+        }
+        if (hit != BaseShader::Hit::Space) {
+            if (hit == BaseShader::Hit::North) ++north;
+            if (tile) ++both;
+            else ++baseOnly;
+        } else if (tile) {
+            ++bentOnly;
+            const double distance = limb.distancePx(x,y);
+            if (distance > peak) { peak = distance; peakX = x; peakY = y; }
+            if (distance > 2.0) ++beyond;
+        }
+    }
+    // Complete the distance from the right and below. Distance > 1 is
+    // exactly the set of misses without any covered cardinal neighbour.
+    int noNeighbour = 0, maxDistance = 0, interior = 0;
+    for (int y = phoneHeight-1; y >= 0; --y) for (int x = phoneWidth-1; x >= 0; --x) {
+        const int pixel = y*phoneWidth+x;
+        int& d = toGround[pixel];
+        if (x+1 < phoneWidth) d = std::min(d,toGround[pixel+1]+1);
+        if (y+1 < phoneHeight) d = std::min(d,toGround[pixel+phoneWidth]+1);
+        if (!bent[pixel] || d == 0) continue;
+        maxDistance = std::max(maxDistance,d);
+        if (d > 1) ++noNeighbour;
+        if (x > 0 && x+1 < phoneWidth && y > 0 && y+1 < phoneHeight &&
+            bent[pixel-1] && bent[pixel+1] && bent[pixel-phoneWidth] && bent[pixel+phoneWidth])
+            ++interior;
+    }
+    std::cout << "base " << name << " both=" << both << " bent_only=" << bentOnly
+              << " hit_only=" << baseOnly << " north=" << north
+              << " bent_only_beyond_2px=" << beyond << " peak_px=" << peak
+              << " pixel=" << peakX << ',' << peakY << '\n';
+    std::cout << "ground " << name << " grids=" << drawn.size()
+              << " grid_rescued=" << bentOnly-uncovered << " uncovered=" << uncovered
+              << " no_covered_4_neighbour=" << noNeighbour << " interior=" << interior
+              << " max_ground_distance_px=";
+    if (maxDistance == unreachable) std::cout << "inf";
+    else std::cout << maxDistance;
+    if (uncovered) std::cout << " first_uncovered=" << firstX << ',' << firstY;
+    std::cout << '\n';
+    return noNeighbour == 0;
+}
+
+bool checkCover(const char* name, double cx, double cy, bool& baseOk) {
+    const auto view = globe::makeView(cx,cy,2,phoneWidth,phoneHeight,3);
+    const Horizon horizon(view);
+    constexpr unsigned steps = 256;
+    std::vector<unsigned char> pixels(phoneWidth*phoneHeight), bentUnion(pixels.size());
+    bool ok = true;
+    for (int z : {1,2}) {
+        int total = 0, lost = 0, remaining = 0;
+        const unsigned n = 1u << z;
+        for (unsigned y = 0; y < n; ++y) for (unsigned x = 0; x < n; ++x) {
+            const auto record = globe::tileRecord({z,x,y},view);
+            std::fill(pixels.begin(),pixels.end(),0);
+            // mesh.cpp buildAreaMesh starts with the shared quad 012,023.
+            // Append a curved reference surface as the paired stencil range.
+            std::vector<ScreenVertex> vertices;
+            vertices.reserve((steps+1)*(steps+1));
+            for (unsigned j = 0; j <= steps; ++j) for (unsigned i = 0; i <= steps; ++i)
+                vertices.push_back(horizon.project(shader(record,float(i)/steps,float(j)/steps)));
+            const unsigned last = unsigned(vertices.size()-1);
+            std::vector<unsigned> indices{0,steps,last,0,last,last-steps};
+            indices.reserve(6+6*steps*steps);
+            for (unsigned j = 0; j < steps; ++j) for (unsigned i = 0; i < steps; ++i) {
+                const unsigned k = j*(steps+1)+i, t = k+steps+1;
+                indices.insert(indices.end(),{k,k+1,t+1,k,t+1,t});
+            }
+            const auto draw = [&](DrawBatch batch, unsigned char bit) {
+                if (batch.first > indices.size() || batch.count > indices.size()-batch.first ||
+                    batch.count%3) throw std::runtime_error("invalid globe area draw range");
+                for (unsigned i = batch.first; i < batch.first+batch.count; i += 3)
+                    markTriangle(pixels,bit,vertices[indices[i]],vertices[indices[i+1]],vertices[indices[i+2]]);
+            };
+            const DrawBatch stencil{DrawBatch::Kind::Stencil,6,6*steps*steps,0,0,0,0};
+            const DrawBatch quad{DrawBatch::Kind::Cover,0,6,0xfff9f5ed,0,0,0};
+            const auto cover = areaDraw(stencil,quad);
+            draw(stencil,1);
+            draw(quad,2);
+            draw(cover,4);
+            ok &= cover.kind == quad.kind && cover.argb == quad.argb &&
+                  cover.first == stencil.first && cover.count == stencil.count;
+            if (z == 1) for (std::size_t i = 0; i < pixels.size(); ++i) bentUnion[i] |= pixels[i]&1;
+            int bent = 0, chord = 0, miss = 0;
+            for (const auto bits : pixels) {
+                if (bits & 2) ++chord;
+                if (!(bits & 1)) continue;
+                ++bent;
+                if (!(bits & 2)) ++miss;
+                if (!(bits & 4)) ++remaining;
+            }
+            total += bent;
+            lost += miss;
+            std::cout << "cover " << name << ' ' << z << '/' << x << '/' << y
+                      << " bent=" << bent << " chord=" << chord << " missed=" << miss << " fraction=";
+            if (bent) std::cout << double(miss)/bent;
+            else std::cout << "n/a";
+            std::cout << '\n';
+        }
+        // Negative control: these views must expose the quad defect. The
+        // actual cover must leave no marked pixel without a colour/reset draw.
+        std::cout << "coverage " << name << " z=" << z << " bent=" << total
+                  << " quad_missed=" << lost << " active_missed=" << remaining << '\n';
+        ok &= total > 0 && lost > 0 && remaining == 0;
+    }
+    baseOk = checkBase(name,view,bentUnion);
+    return ok;
+}
+
 void check() {
     std::string failures;
     auto require = [&](bool ok, const std::string& message) {
@@ -262,8 +603,17 @@ void check() {
     require(worst <= 0.05, "shader precision exceeds 0.05 px");
     require(!globe::splined(globe::makeView(0.5,0.5,zoomAt(13)+0.01,width,height,density)),
             "spline gate above 13");
+    // af2e138 CPH2583 gesture-end centres before and after the one-finger pan.
+    const auto coverage = [&](const char* name, double cx, double cy, const std::string& where) {
+        bool baseOk = false;
+        require(checkCover(name,cx,cy,baseOk), "area cover misses stencil "+where);
+        require(baseOk, "bent z1 sample has no covered four-neighbour "+where);
+    };
+    coverage("pinch",0.3519624,0.4767680,"at phone stop");
+    coverage("pan",0.2563305,0.4725417,"after pan");
+    coverage("review",0.5-60.0/360,mercY(50*pi/180),"at 50N 60W");
     if (!failures.empty()) throw std::runtime_error("globe check failures:"+failures);
-    std::cout << "PASS shader precision, stop rim, selection and antimeridian coverage\n";
+    std::cout << "PASS shader precision, stop rim, selection, antimeridian, area and ground coverage\n";
 }
 } // namespace
 

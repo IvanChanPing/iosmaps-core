@@ -46,6 +46,7 @@ public:
     // Contract: globe frames draw layers 0/1 through map_globe.vert with one storage-buffer record per drawn tile, black space
     // behind, no screen-rect clips, no labels yet (S4). Verification: Actions globe_check + emulator globe screenshots.
     void setGlobe(const globe::View* view) { globeOn_ = view != nullptr; if (view) globeView_ = *view; }
+    void setGlobeCap(std::uint32_t argb) { globeCapArgb_ = argb; }   // north polar cap of the globe ground (styled water)
     enum class Result { Presented, Retry, Recreate, Failed };
     const std::string& describe() const { return description_; }
     void setDensity(float density) { density_ = density > 0 ? density : 1.f; }   // pixels per point (Android dpi / 160)
@@ -186,6 +187,17 @@ private:
     VkPipelineLayout globeLayout_ = VK_NULL_HANDLE;
     VkPipeline globeStencilPipe_ = VK_NULL_HANDLE, globeCoverPipe_ = VK_NULL_HANDLE, globeLinePipe_ = VK_NULL_HANDLE,
                globeLineMaskPipe_ = VK_NULL_HANDLE;
+    // Globe ground (F2, shaders/globe_base.*): full-screen ellipsoid hit, own push-only layout.
+    VkPipelineLayout globeBaseLayout_ = VK_NULL_HANDLE;
+    VkPipeline globeBasePipe_ = VK_NULL_HANDLE;
+    std::uint32_t globeCapArgb_ = 0xFF8DD5F6u;
+    // Globe ground grid (F2b): one shared kGlobeGrid x kGlobeGrid cell mesh over the unit tile (MeshVertex, UInt16 indices),
+    // drawn under every globe tile with that tile's record, so the background follows the same bent surface as its areas.
+    static constexpr std::uint32_t kGlobeGrid = 64;
+    static constexpr std::uint32_t kGlobeGridIndices = kGlobeGrid * kGlobeGrid * 6;
+    static constexpr VkDeviceSize kGlobeGridIndexOffset = (kGlobeGrid + 1) * (kGlobeGrid + 1) * 8;   // sizeof(MeshVertex)
+    VkBuffer globeGridBuffer_ = VK_NULL_HANDLE;
+    VkDeviceMemory globeGridMemory_ = VK_NULL_HANDLE;
     VkDescriptorPool globePool_ = VK_NULL_HANDLE;
     struct GlobeFrame { VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; void* mapped = nullptr; VkDescriptorSet set = VK_NULL_HANDLE; };
     GlobeFrame globeFrames_[2];
