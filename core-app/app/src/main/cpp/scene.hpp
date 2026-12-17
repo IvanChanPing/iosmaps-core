@@ -34,6 +34,9 @@ struct DrawBatch {
     // Verification: Actions courtyard/cache bounds plus full-content software-Vulkan tour.
     std::array<float,4> bounds{};
     bool bounded = false;
+    // Line / LineCover: dash period in points (PID 300 equal on/off, mesh.cpp styleMesh); 0 = solid. The renderer turns it
+    // into the map.frag stripe along tile x (exact for east-west lines such as the globe latitude lines; OURS).
+    float dashPeriodPt = 0;
 };
 struct SceneGeometry {
     std::vector<float> vertices;

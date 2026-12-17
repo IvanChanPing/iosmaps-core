@@ -44,6 +44,9 @@ struct Manifest {
     Tileset detail;
     Tileset buildings; // optional style73 BUILDINGS_V2; retain its own coverage/version/auth
     Tileset pois; // optional Apple style13 point features, independently versioned/covered like other sources
+    // Optional style 66 (DaVinci centre-line roads, VectorKit World 0x1b688ab64): only its GeographicLineType (161)
+    // latitude lines are used, on the globe (mesh.cpp buildGeoLineMesh). Absent = no latitude lines.
+    Tileset geolines;
     std::size_t tokenBytes = 0;
     // Standard-map stylesheet (resource type 0, "default-<n>.styl", scale 1): <resource base>stylesheet/<name>, unsigned GET,
     // body must match the manifest SHA-1. Verified live 2026-12-10 (JOURNAL "SLICE 2 FACTS").

@@ -32,8 +32,8 @@
 
 namespace iosmaps::core {
 struct LabelData;
-inline constexpr std::size_t kMeshLayers = 5;
-inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois"};
+inline constexpr std::size_t kMeshLayers = 6;   // 5 = geolines: globe latitude lines (style 66), globe only
+inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines"};
 struct MeshVertex { std::int16_t x, y, nx, ny; };
 static_assert(sizeof(MeshVertex) == 8, "8-byte vertex");
 
@@ -135,6 +135,8 @@ inline bool buildingSliver(bool anyZ,double outerAreaTiles){return !anyZ&&outerA
 // merge into one draw (the tile's own z). Throws style::StyleError like the stylesheet does.
 TileMesh buildAreaMesh(const VectorTile& base, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
 TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
+// Style-66 GeographicLineType (161) lines only, matched with client GroundMode 1 (mesh.cpp).
+TileMesh buildGeoLineMesh(const VectorTile& lines, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
 // Purpose: retain source13 point anchors/attrs/names once, including unnamed POIs, without a per-tile GPU allocation.
 // Invocation: local worker/cache; contract:4-byte XY and shared source metadata, colored artwork is a shared atlas.
 // Verification: Actions real source13/cache fixture and actual POI submission counters/screenshots.

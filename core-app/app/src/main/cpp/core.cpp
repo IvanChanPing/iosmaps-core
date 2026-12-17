@@ -66,7 +66,7 @@ constexpr std::size_t kRawStoreLimit = 512;
 constexpr int kLocalThreads = 2;
 constexpr std::uint64_t kDiskBudget = 256ull << 20;
 constexpr double kUploadBudgetMs = 6.0;
-constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20}; // base,roads,detail,buildings,points; shared artwork lives in text budget
+constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20, 4u << 20}; // base,roads,detail,buildings,points,geolines (OURS: 4 MB); shared artwork lives in text budget
 
 using Clock = std::chrono::steady_clock;
 double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -269,7 +269,8 @@ const char* layerName(std::uint8_t layer) { return kMeshLayerNames[layer]; }
 // Invocation: workers, meshPath and render demand. Contract: layer IDs are the fixed MeshStyle kinds; optional detail
 // has empty coverage when absent. Verification: Actions requests, per-layer disk reuse and detail tour counters.
 const apple::Tileset& tilesetFor(const apple::Manifest& svc, std::uint8_t layer) {
-    return layer == 0 ? svc.base : layer == 1 ? svc.roads : layer == 2 ? svc.detail : layer == 3 ? svc.buildings : svc.pois;
+    return layer == 0 ? svc.base : layer == 1 ? svc.roads : layer == 2 ? svc.detail : layer == 3 ? svc.buildings :
+           layer == 4 ? svc.pois : svc.geolines;
 }
 std::string tileName(const TileId& id) {
     char t[64];
@@ -285,7 +286,7 @@ bool sameContent(const apple::Manifest& a, const apple::Manifest& b) {
     const auto same = [](const apple::Tileset& x, const apple::Tileset& y) {
         return x.style == y.style && x.version == y.version && x.endpoint == y.endpoint && x.query == y.query;
     };
-    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && a.stylesheetSha1 == b.stylesheetSha1;
+    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && a.stylesheetSha1 == b.stylesheetSha1;
 }
 
 // Fetches the manifest (and the stylesheet when its digest changed) and publishes them; load thread only.
@@ -367,6 +368,7 @@ std::string meshPath(const TileId& id, const apple::Manifest& svc) {
     // v4 (2026-12-14): zero-height real buildings are kept (buildingSliver), so cached v3 tiles that dropped them rebuild.
     if (id.layer == 3) key += ":buildings-v4-solid";
     if (id.layer == 4) key += ":poi-points-v1";
+    if (id.layer == 5) key += ":geolines-v1";
     char name[128];
     std::snprintf(name, sizeof name, "/%s-%d-%u-%u-%016llx.imc", layerName(id.layer), id.key.z, id.key.x, id.key.y,
                   static_cast<unsigned long long>(fnv1a(key)));
@@ -468,7 +470,8 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
               decodeMs, name.c_str(), tile.lines.shapes.size(), tile.lines.xy.size() / 2, tile.lines.attrs.size() - 1,
               tile.polygons.shapes.size(), tile.polygons.xy.size() / 2, tile.polygons.attrs.size() - 1);
     const auto s0 = Clock::now();
-    auto mesh = std::make_shared<TileMesh>(id.layer == 0 ? buildAreaMesh(tile, styles, id.key.z) : buildRoadMesh(tile, styles, id.key.z));
+    auto mesh = std::make_shared<TileMesh>(id.layer == 0 ? buildAreaMesh(tile, styles, id.key.z) :
+                                           id.layer == 5 ? buildGeoLineMesh(tile, styles, id.key.z) : buildRoadMesh(tile, styles, id.key.z));
     // Purpose: expose retained source-content counts through the existing bounded auto-uploader once per build.
     // Invocation: local tile worker, never per frame. Contract: no label text/user data and no new upload channel.
     // Verification: Actions tile logs distinguish road/place references from retained packed labels.
@@ -794,7 +797,8 @@ void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& r
                    std::uint64_t revision,const std::vector<CoverageSource>& retained,std::vector<CoverageSource>& selected,
                    std::vector<VkRenderer::DrawItem>& items,Coverage& cov,bool globe) {
     std::array<std::vector<TileKey>,coverageLayers> wanted;
-    for(std::uint8_t layer=0;layer<kMeshLayers;++layer)wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
+    // Layer 5 (globe latitude lines) is wanted only while the globe is drawn.
+    for(std::uint8_t layer=0;layer<kMeshLayers;++layer)if(layer!=5||globe)wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
     CoverageMask required;required.set(0);required.set(1);
     const auto plan=planCoverage(key,wanted,required,[&](const CoverageSource& source){
         return renderer.hasTile({source.layer,source.key,revision});},retained);
@@ -1258,6 +1262,7 @@ void renderLoop() {
         std::vector<TileKey> wanted[kMeshLayers];
         if (svc) {
             for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer) {
+                if (layer == 5 && !globeOn) continue;   // globe latitude lines: requested only while the globe is drawn
                 const apple::Tileset& set = tilesetFor(*svc, layer);
                 for (const auto& k : data) {
                     for(const auto& r:sourceKeys(set,layer,k,cam))

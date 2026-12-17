@@ -1146,7 +1146,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         auto* globeBytes = static_cast<unsigned char*>(globeFrames_[frame_].mapped);
         if (globeOn_) { float horizon[4]; globeHorizon(globeView_, horizon); std::memcpy(globeBytes, horizon, sizeof horizon); }
         for (const auto& item : paintItems_) {
-            if (globeOn_ && item.id.layer >= 2) continue;
+            // Layer 5 (globe latitude lines) draws only on the globe; the flat map never shows it.
+            if (globeOn_ ? (item.id.layer >= 2 && item.id.layer != 5) : item.id.layer == 5) continue;
             auto it = tiles_.find(item.id);
             if (it == tiles_.end() || !it->second.buffer || it->second.styled.empty()) continue;
             VkRect2D sc = full;
@@ -1228,6 +1229,14 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             push.stripe[0] = b.stripe[0] * q[0]; push.stripe[1] = b.stripe[1] * q[1];
             push.stripe[2] = b.stripe[0] * q[2] + b.stripe[1] * q[3] + b.stripe[2];
             push.stripe[3] = b.kind == DrawBatch::Kind::LineMask || b.kind == DrawBatch::Kind::Stencil ? 0 : b.stripe[3];
+            // Dashed line (PID 300, scene.hpp dashPeriodPt): one stripe period per dash period in points, measured along
+            // tile x with this tile's on-screen pixels per tile unit (globe: globeTilePx; flat: transform). OURS: exact for
+            // east-west lines (the globe latitude lines); phase starts at the tile's west edge.
+            if (line && b.dashPeriodPt > 0 && b.kind != DrawBatch::Kind::LineMask) {
+                const float tilePx = globeOn_ ? globeTilePx : std::abs(current->item->transform[0]) * w / 2;
+                const float k = tilePx / (b.dashPeriodPt * density_);
+                push.stripe[0] = k * q[0]; push.stripe[1] = 0.f; push.stripe[2] = k * q[2]; push.stripe[3] = 1.f;
+            }
             if (havePush && std::memcmp(&push, &pushed, sizeof push) == 0) ++stats.commandsSkipped;
             else { vkCmdPushConstants(f.cmd, globeOn_ ? globeLayout_ : layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
                    pushed = push; havePush = true; ++stats.pushes; }

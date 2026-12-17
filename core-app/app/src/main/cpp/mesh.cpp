@@ -19,10 +19,13 @@ namespace {
 constexpr std::pair<std::uint32_t, std::uint32_t> kClient[] = {{65536, 0}, {65537, 0}, {65605, 2}, {65617, 0}};
 constexpr float kQ = 32767.f;
 
-style::Attrs withClient(const AttrList& feature) {
+// ground: client GroundMode 65617 (StyleLogic::setGroundMode 0x1b675cacc writes 0x10051: Cartographic 0, DaVinci 1).
+// Only the globe latitude lines (style 66, buildGeoLineMesh) use 1: their styles 6708/6712/6716 match only with ground 1.
+style::Attrs withClient(const AttrList& feature, std::uint32_t ground = 0) {
     style::Attrs out(feature.begin(), feature.end());
     // Client state overrides an identically numbered tile attribute; Sheet requires unique sorted keys.
-    for (const auto& kv : kClient) {
+    for (auto kv : kClient) {
+        if (kv.first == 65617) kv.second = ground;
         const auto i = std::lower_bound(out.begin(), out.end(), kv.first, [](const auto& a, auto key) { return a.first < key; });
         if (i != out.end() && i->first == kv.first) i->second = kv.second;
         else out.insert(i, kv);
@@ -83,12 +86,16 @@ struct Interner {
 // next to each other in the index list.
 struct Candidate { std::uint32_t order; int style; std::uint32_t attrs; std::uint32_t feature; };
 std::vector<Candidate> candidates(const ShapeLayer& layer, const std::vector<std::vector<std::uint32_t>>& shapes,
-                                  const style::Sheet& sheet, int orderZoom, Interner& interner, TileMesh& m) {
+                                  const style::Sheet& sheet, int orderZoom, Interner& interner, TileMesh& m,
+                                  std::uint32_t ground = 0, std::uint32_t requireKey = 0) {
     std::vector<Candidate> out;
     std::map<std::pair<int, std::uint32_t>, std::uint32_t> orderCache;
     for (std::uint32_t f = 1; f < layer.attrs.size(); ++f) {
+        // requireKey: keep only features carrying this attribute (style-66 GeographicLineType 161; its borders are not used).
+        if (requireKey && std::none_of(layer.attrs[f].begin(), layer.attrs[f].end(),
+                                       [&](const auto& kv) { return kv.first == requireKey; })) continue;
         ++m.featuresIn;
-        auto attrs = withClient(layer.attrs[f]);
+        auto attrs = withClient(layer.attrs[f], ground);
         const int s = sheet.match(attrs);
         if (s < 0) { ++m.unmatched; m.unmatchedAttrs.push_back(attrText(layer.attrs[f])); continue; }
         if (shapes[f].empty()) continue;   // matched but no geometry: nothing to draw at any zoom
@@ -112,7 +119,8 @@ std::shared_ptr<MeshStyle> newStyle(std::uint8_t kind, std::shared_ptr<const sty
 }
 
 void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, const style::Sheet& sheet,
-                        int orderZoom, Interner& interner, TileMesh& evidence);
+                        int orderZoom, Interner& interner, TileMesh& evidence,
+                        std::uint32_t ground = 0, std::uint32_t requireKey = 0);
 
 // Purpose: port NativeMapGeometry::roadAnchor's longest source path into compact retained label data.
 // Invocation: base/road builders before finishMesh; same worker and same attribute interner as geometry.
@@ -412,10 +420,11 @@ namespace {
 // casing/fill reuse the same topology, zero-length points and miter rules are unchanged. No uploads or zoom rebuilds.
 // Verification: mesh_check compares immutable triangles and mixed-kind disk reloads on Actions.
 void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, const style::Sheet& sheet,
-                        int orderZoom, Interner& interner, TileMesh& evidence) {
+                        int orderZoom, Interner& interner, TileMesh& evidence,
+                        std::uint32_t ground, std::uint32_t requireKey) {
     const auto shapes = shapesByFeature(layer);
     std::vector<float> pts, nrm;
-    for (const auto& c : candidates(layer, shapes, sheet, orderZoom, interner, evidence)) {
+    for (const auto& c : candidates(layer, shapes, sheet, orderZoom, interner, evidence, ground, requireKey)) {
         MeshFeature f;
         f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
         f.style = c.style; f.attrs = c.attrs; f.source = c.feature;
@@ -472,6 +481,21 @@ TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::She
     Interner interner;
     appendRoadGeometry(m, *st, roads.lines, *sheet, orderZoom, interner, m);
     appendLabels(m, *st, roads.lines, roads.roadLabels, false, interner);
+    finishMesh(m, std::move(st), interner);
+    return m;
+}
+
+// Globe latitude lines (owner 2026-12-17 open list item 7; iOS stop frame shows a solid Equator and dashed tropic / polar
+// circles). Source = Apple style-66 tiles (DaVinci centre-line roads, World 0x1b688ab64 style 66 -> resource 0x1e),
+// chapter 31 features {5:1, 161:GeographicLineType} (2 PolarCircle, 3 TropicCircle, 4 Equator; gss::to_string 0x1b761a350).
+// Their styles (6708/6712/6716) match only with client GroundMode 1 (DaVinci), so they are matched with ground 1; the
+// tile's other lines (borders, key 2) are dropped: style 20 already draws borders. Same stroke geometry as roads.
+TileMesh buildGeoLineMesh(const VectorTile& lines, std::shared_ptr<const style::Sheet> sheet, int orderZoom) {
+    TileMesh m;
+    auto st = newStyle(1, sheet);
+    setQuant(m, lines.lines.xy);
+    Interner interner;
+    appendRoadGeometry(m, *st, lines.lines, *sheet, orderZoom, interner, m, 1, 161);
     finishMesh(m, std::move(st), interner);
     return m;
 }
@@ -725,7 +749,21 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
         std::stable_sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.order < b.order; });
         for (const auto& a : areas) out.batches.push_back({DrawBatch::Kind::Fill, a.first, a.count, a.argb, 0, a.order, 0});
     }
-    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; };
+    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; float dash; };
+    // PID 300 dash pattern: uint16 little-endian lengths in points with two fraction bits (VectorKit dash decoder
+    // 0x1b69167fc: [4,0] -> [1,0] solid, [12,12,12,12] -> 3 pt on / 3 pt off). The shader stripe (map.frag) draws a
+    // 50 % duty pattern, so only equal on/off lengths become a dash (period = on + off); anything else stays solid (OURS).
+    const auto dashPeriod = [](const style::Sheet::Values& v) {
+        for (const auto& [pid, bytes] : v.raw) {
+            if (pid != 300 || bytes.size() < 4 || bytes.size() % 4) continue;
+            const auto at = [&](std::size_t i) { return (bytes[2 * i] | bytes[2 * i + 1] << 8) / 4.f; };
+            const float on = at(0);
+            if (!(on > 0)) return 0.f;
+            for (std::size_t i = 0; i < bytes.size() / 2; ++i) if (at(i) != on) return 0.f;
+            return 2 * on;
+        }
+        return 0.f;
+    };
     std::vector<Road> list;
     std::map<std::uint32_t, std::map<std::pair<std::uint32_t, std::uint32_t>, std::size_t>> classes;
     std::map<std::pair<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>>, const MeshFeature*> example;
@@ -753,7 +791,7 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
             continue;
         }
         list.push_back({v.integer(style::kOrder), hasFill ? fill : 0u, hasCasing ? casing : 0u, width / 2, casingWidth / 2,
-                        f.firstIndex, f.indexCount});
+                        f.firstIndex, f.indexCount, dashPeriod(v)});
         if (const std::uint32_t cls = mesh.roadClass[f.attrs]) {
             const std::pair<std::uint32_t, std::uint32_t> look{hasFill ? fill : 0u, hasCasing ? casing : 0u};
             ++classes[cls][look];
@@ -769,14 +807,16 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
             std::size_t j = i + 1;
             const bool opaque = (colour(list[i]) >> 24) == 255;
             while (opaque && j < list.size() && colour(list[j]) == colour(list[i]) && half(list[j]) == half(list[i]) &&
-                   list[j].order == list[i].order &&
+                   list[j].order == list[i].order && list[j].dash == list[i].dash &&
                    list[j].first == list[j - 1].first + list[j - 1].count) ++j;   // merge only adjacent index ranges
             const std::uint32_t first = list[i].first, count = list[j - 1].first + list[j - 1].count - first;
             if (visible(colour(list[i])) && half(list[i]) > 0 && count) {
                 const std::uint8_t pass = casingPass ? 1 : 2;
                 if (!opaque) out.batches.push_back({DrawBatch::Kind::LineMask, first, count, 0, half(list[i]), list[i].order, pass});
-                out.batches.push_back({opaque ? DrawBatch::Kind::Line : DrawBatch::Kind::LineCover,
-                                       first, count, colour(list[i]), half(list[i]), list[i].order, pass});
+                DrawBatch paint{opaque ? DrawBatch::Kind::Line : DrawBatch::Kind::LineCover,
+                                first, count, colour(list[i]), half(list[i]), list[i].order, pass};
+                paint.dashPeriodPt = list[i].dash;
+                out.batches.push_back(paint);
             }
             i = j;
         }

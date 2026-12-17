@@ -25,7 +25,7 @@ struct Process { std::vector<Upload> uploads; std::vector<Eviction> evictions; s
 double area(TileKey key) { return std::ldexp(1.0, -2 * key.z); }
 std::array<std::vector<TileKey>,coverageLayers> demands(const apple::Manifest& manifest, TileKey region) {
     std::array<std::vector<TileKey>,coverageLayers> out;
-    const apple::Tileset* sets[]={&manifest.base,&manifest.roads,&manifest.detail,&manifest.buildings,&manifest.pois};
+    const apple::Tileset* sets[]={&manifest.base,&manifest.roads,&manifest.detail,&manifest.buildings,&manifest.pois,&manifest.geolines};
     for (std::size_t layer=0;layer<coverageLayers;++layer) {
         int z;std::uint32_t x,y;
         if (apple::resourceTile(*sets[layer],region.z,region.x,region.y,z,x,y)) out[layer].push_back({z,x,y});
@@ -41,9 +41,9 @@ int main(int argc,char** argv) {
         require(!bytes.empty(),"captured manifest absent");
         const auto manifest=apple::readManifest(bytes.data(),bytes.size());
         std::ifstream log(argv[2]);require(bool(log),"real tour log absent");
-        const std::map<std::string,std::uint8_t> layers={{"base",0},{"roads",1},{"detail",2},{"buildings",3},{"pois",4}};
+        const std::map<std::string,std::uint8_t> layers={{"base",0},{"roads",1},{"detail",2},{"buildings",3},{"pois",4},{"geolines",5}};
         const std::regex prefix(R"(^\S+\s+\S+\s+(\d+)\s+\d+\s+\S+\s+iosmapscore\s*:\s*(.*)$)");
-        const std::regex upload(R"(vk upload tile (\d+)/(\d+)/(\d+) (base|roads|detail|buildings|pois) .*revision=(\d+))");
+        const std::regex upload(R"(vk upload tile (\d+)/(\d+)/(\d+) (base|roads|detail|buildings|pois|geolines) .*revision=(\d+))");
         const std::regex text(R"(text tile id=(\d+)/(\d+)/(\d+) (base|roads|detail|buildings|pois) kind=)");
         const std::regex evicted(R"(evicted=([1-9][0-9]*))");
         const std::regex evictTile(R"(vk evict tile (\d+)/(\d+)/(\d+) (base|roads|detail|buildings|pois) revision=(\d+) bytes=\d+ reason=(far|budget|trim))");

@@ -265,6 +265,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
     m.stylesheetUrl = check.endpoint;
 
     bool haveBase = false, haveRoads = false, haveDetail = false, haveBuildings = false, havePois = false, havePoisV1 = false;
+    bool haveGeo = false;
     Tileset poisV1;
     for (const Field& field : records) {
         const Record rec = readRecord(field);
@@ -281,6 +282,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
         // Our choice (not from iOS): fall back to style 13 only when a manifest has no style-68 record.
         else if (!havePois && rec.style == 68) { m.pois = tilesetFrom(rec, 68, token); havePois = true; }
         else if (!havePoisV1 && rec.style == 13) { poisV1 = tilesetFrom(rec, 13, token); havePoisV1 = true; }
+        else if (!haveGeo && rec.style == 66) { m.geolines = tilesetFrom(rec, 66, token); haveGeo = true; }
     }
     if (!havePois && havePoisV1) m.pois = poisV1;
     if (!haveBase) throw ServiceError("manifest: no style-1 base tileset");
