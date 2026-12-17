@@ -1,7 +1,7 @@
 // ground.cpp — see ground.hpp (DvMt materials -> iOS globe ground palette + water ramp). Claude 2026-12-17.
 #include "ground.hpp"
-#include "dv3d.hpp"
-#include "tmesh.hpp"
+#include "../../../../../renderer-core/dv3d.hpp"
+#include "../../../../../renderer-core/tmesh.hpp"
 #include "vmp4.hpp"
 #include <algorithm>
 #include <cmath>
