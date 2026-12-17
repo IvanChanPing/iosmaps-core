@@ -47,6 +47,13 @@ public:
     // MotionEvent: action = getActionMasked(); the arrays hold the pointers that are DOWN after this event (Java leaves out
     // the pointer lifted by ACTION_POINTER_UP; ACTION_UP / ACTION_CANCEL send none). Returns true when the camera moved.
     bool touch(int action, int count, const int* ids, const float* xs, const float* ys);
+    // Fling (2026-12-17, owner "Sling velocit"): after a one-finger pan lifts, the map keeps sliding and slows down with
+    // the published UIScrollView deceleration model (d = 0.998 per ms, ends 0.1 pt from the end; camera.cpp). fling() starts it from the platform release speed (px/s,
+    // Android VelocityTracker); step() advances it on the render thread and returns true while it moved; any new
+    // touch-down stops it. Thread safety: same mutex as touch()/snapshot().
+    void fling(float vxPxPerS, float vyPxPerS, double nowS);
+    bool step(double nowS);
+    bool flinging() const;
     CameraState snapshot() const;
 
 private:
@@ -55,6 +62,8 @@ private:
     CameraState state_;
     std::vector<Pointer> previous_;
     double minZoom_ = 3.0;
+    double flingVx_ = 0, flingVy_ = 0, flingLast_ = 0;   // points per ms, seconds
+    bool flingActive_ = false;
     void clamp();
 };
 

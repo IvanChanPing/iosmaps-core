@@ -38,4 +38,6 @@ void setMarkingsVisible(bool visible);
 void setOblique(bool enabled);
 // Slice 3a: map-surface touches (MotionEvent action masked; pointers still down after the event). Moves the camera.
 void touch(int action, int count, const int* ids, const float* xs, const float* ys);
+// One-finger pan lifted with this release speed (px/s, Android VelocityTracker): the camera slides on (Camera::fling).
+void fling(float vxPxPerS, float vyPxPerS);
 }

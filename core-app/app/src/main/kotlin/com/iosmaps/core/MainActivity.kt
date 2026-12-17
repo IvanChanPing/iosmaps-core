@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.widget.Switch
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -172,6 +173,32 @@ private fun forwardTouch(event: MotionEvent) {
         ids[n] = event.getPointerId(i); xs[n] = event.getX(i); ys[n] = event.getY(i); n++
     }
     NativeCore.touch(action, ids, xs, ys)
+    trackFling(event)
+}
+
+// Fling release speed (owner 2026-12-17 "Sling velocit"): the platform VelocityTracker smooths the last touch samples
+// (Android docs: addMovement each event, computeCurrentVelocity(1000) = px/s). Only a gesture that stayed one finger
+// flings (OURS until the iOS capture shows otherwise); a new touch-down stops the slide natively. UI thread only.
+private var velocityTracker: VelocityTracker? = null
+private var gestureMaxPointers = 0
+private fun trackFling(event: MotionEvent) {
+    when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> { velocityTracker?.recycle(); velocityTracker = VelocityTracker.obtain(); gestureMaxPointers = 1 }
+        MotionEvent.ACTION_POINTER_DOWN -> gestureMaxPointers = maxOf(gestureMaxPointers, event.pointerCount)
+    }
+    val tracker = velocityTracker ?: return
+    tracker.addMovement(event)
+    when (event.actionMasked) {
+        MotionEvent.ACTION_UP -> {
+            if (gestureMaxPointers == 1) {
+                val id = event.getPointerId(0)
+                tracker.computeCurrentVelocity(1000)
+                NativeCore.fling(tracker.getXVelocity(id), tracker.getYVelocity(id))
+            }
+            tracker.recycle(); velocityTracker = null
+        }
+        MotionEvent.ACTION_CANCEL -> { tracker.recycle(); velocityTracker = null }
+    }
 }
 
 @Composable

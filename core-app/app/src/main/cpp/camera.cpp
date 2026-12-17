@@ -10,6 +10,15 @@ namespace {
 constexpr double kMaxZoom = 20.99;
 // MotionEvent.getActionMasked values (android.view.MotionEvent).
 constexpr int kDown = 0, kUp = 1, kMove = 2, kCancel = 3, kPointerDown = 5, kPointerUp = 6;
+// Fling (owner 2026-12-17: "make up ur own flin from something created by ppl"): the published UIScrollView deceleration
+// model, super-ultra/ScrollTimingParameters (ScrollTimingParameters.swift): v(t) = v0 d^(1000 t), x(t) = x0 + (d^(1000 t) - 1)
+// / (1000 ln d) v0, ends when the distance still to go is below a threshold. d = UIScrollView.DecelerationRate.normal
+// = 0.998 per ms (Apple SDK value); threshold 0.1 pt (the article's suggested epsilon). NOT iOS Maps' own numbers: the
+// 24B156 dyld cache has no caller of VectorKit _dynamicValueAnimation (adrjmp/GOT scan, JOURNAL 2026-12-17 19:30).
+// The minimum lift speed is OURS.
+constexpr double kDecelerationRate = 0.998;
+constexpr double kFlingThresholdPt = 0.1;
+constexpr double kFlingMinPtPerS = 100;
 }  // namespace
 
 double CameraState::pixelsPerWorld() const { return 256.0 * std::exp2(zoom) * density; }
@@ -33,6 +42,16 @@ void Camera::clamp() {
     // the globe). The flat map already clamps tile indices, so wrapping changes nothing there.
     state_.cx -= std::floor(state_.cx);
     state_.cy = std::clamp(state_.cy, 0.0, 1.0);
+    // iOS -[VKCamera setPosition:] 0x1b6a7d9d4 (VectorKit 24B156, REA cl-pan-vkcam-setpos): y = min(max(y, z*t), 1 - z*t)
+    // with z = Mercator camera height, t = tanHalfVerticalFOV (+0x80, cl-cam-tanv); a pan keeps z (updatePan delta z = 0).
+    // z*t = half the view height in world units, so the top and bottom view edges never leave the Mercator square.
+    // Owner bug 2026-12-17 "drag down on the globe zooms in": without this a drag carried the centre to the pole and
+    // globe.cpp makeView (distance ~ cos(lat)) moved the camera in. At the globe stop (zoom 2) this limits the centre to
+    // about +-25.5 deg on a 402 x 874 pt screen.
+    if (state_.heightPx > 0 && state_.density > 0) {
+        const double half = state_.heightPx / (2.0 * state_.pixelsPerWorld());
+        state_.cy = std::min(std::max(state_.cy, half), 1.0 - half);
+    }
 }
 
 bool Camera::setOblique(bool enabled) {
@@ -42,6 +61,7 @@ bool Camera::setOblique(bool enabled) {
 
 bool Camera::touch(int action, int count, const int* ids, const float* xs, const float* ys) {
     std::lock_guard<std::mutex> l(mutex_);
+    if (action == kDown || action == kPointerDown) flingActive_ = false;   // a new touch catches the sliding map
     std::vector<Pointer> now;
     for (int i = 0; i < count; ++i) now.push_back({ids[i], xs[i], (ys[i]-state_.heightPx/2)/state_.groundCos()+state_.heightPx/2});
     std::sort(now.begin(), now.end(), [](const Pointer& a, const Pointer& b) { return a.id < b.id; });
@@ -75,6 +95,33 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
     (void)kDown; (void)kPointerDown; (void)kPointerUp;
     return moved;
 }
+
+void Camera::fling(float vxPxPerS, float vyPxPerS, double nowS) {
+    std::lock_guard<std::mutex> l(mutex_);
+    const double vx = vxPxPerS / state_.density, vy = vyPxPerS / state_.density;   // points per second
+    flingActive_ = std::isfinite(vx) && std::isfinite(vy) && std::hypot(vx, vy) >= kFlingMinPtPerS;
+    flingVx_ = vx * 0.001; flingVy_ = vy * 0.001;
+    flingLast_ = nowS;
+}
+
+bool Camera::step(double nowS) {
+    std::lock_guard<std::mutex> l(mutex_);
+    if (!flingActive_ || !(state_.widthPx > 0)) return false;
+    const double dt = std::clamp(nowS - flingLast_, 0.0, 0.1);   // OURS: a stalled frame never jumps further than 100 ms
+    flingLast_ = nowS;
+    // Distance this tick = v (d^(1000 dt) - 1) / ln d with v in points per ms (integral of v d^t over dt*1000 ms).
+    const double lnd = std::log(kDecelerationRate), f = std::pow(kDecelerationRate, 1000.0 * dt), k = (f - 1.0) / lnd;
+    // Same direction as a finger pan (touch()): content follows the velocity; screen y is ground y / groundCos.
+    const double s0 = state_.pixelsPerWorld();
+    state_.cx -= flingVx_ * k * state_.density / s0;
+    state_.cy -= flingVy_ * k * state_.density / state_.groundCos() / s0;
+    clamp();
+    flingVx_ *= f; flingVy_ *= f;
+    if (std::hypot(flingVx_, flingVy_) / -lnd < kFlingThresholdPt) flingActive_ = false;   // distance still to go < 0.1 pt
+    return true;
+}
+
+bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_; }
 
 CameraState Camera::snapshot() const { std::lock_guard<std::mutex> l(mutex_); return state_; }
 

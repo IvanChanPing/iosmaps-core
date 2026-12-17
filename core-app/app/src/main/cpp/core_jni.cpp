@@ -79,6 +79,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_touch(JNIEnv*
     iosmaps::core::touch(action, count, id, x, y);
 }
 
+// fling(vx, vy): release speed in px/s of a one-finger pan (MainActivity VelocityTracker).
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_fling(JNIEnv*, jobject, jfloat vx, jfloat vy) {
+    iosmaps::core::fling(vx, vy);
+}
+
 // log(line): one line into the uploaded log (crash reports read by MainActivity on the next launch).
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_log(JNIEnv* env, jobject, jstring line) {
     iosmaps::core::diag::log("%s", text(env, line).c_str());

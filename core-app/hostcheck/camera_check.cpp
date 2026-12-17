@@ -18,5 +18,25 @@ int main(){try{
     if(camera.snapshot().cy!=after.cy)throw std::runtime_error("mode pointer anchor jumped");
     for(const auto& t:b){float r[4];tileScreenRect(before,t,r);const double area=(r[2]-r[0])*(r[3]-r[1])*before.groundCos()/(before.density*before.density);
         if(area>std::exp2(1.98)*256*256*4+1)throw std::runtime_error("tile bigger than iOS selector parent");}
-    std::cout<<"camera: oblique inverse, mode anchor, complete ground view and iOS small-tile limit passed\n";return 0;
+    // Owner bug 2026-12-17 "drag down on the globe zooms in": at the globe stop (zoom 2, iPhone 1206 x 2622 @3) a long drag
+    // down must stop where the view's top edge meets the world edge (iOS -[VKCamera setPosition:] 0x1b6a7d9d4), ~25.5 N.
+    {Camera g(0.5,0.5,3);g.setViewport(1206,2622,3);g.setMinZoom(2);   // constructor clamps to the default minimum 3
+     {const int ids[2]={1,2};float px[2]={300,900},py[2]={1300,1300};g.touch(0,1,ids,px,py);g.touch(5,2,ids,px,py);
+      px[0]=550;px[1]=650;g.touch(2,2,ids,px,py);g.touch(6,1,ids,px,py);g.touch(1,0,nullptr,nullptr,nullptr);}   // pinch out to the stop
+     if(g.snapshot().zoom!=2)throw std::runtime_error("pinch did not reach the globe stop");
+     const int gid=7;float gx=600,gy=500;
+     g.touch(0,1,&gid,&gx,&gy);for(int i=0;i<30;++i){gy+=100;g.touch(2,1,&gid,&gx,&gy);}g.touch(1,0,nullptr,nullptr,nullptr);
+     const auto s=g.snapshot();const double half=2622.0/(2*s.pixelsPerWorld());
+     const double lat=std::atan(std::sinh(3.141592653589793*(1-2*s.cy)))*180/3.141592653589793;
+     std::cout<<"globe drag down: zoom="<<s.zoom<<" cy="<<s.cy<<" half="<<half<<" lat="<<lat<<"\n";
+     if(std::abs(s.cy-half)>1e-12||s.zoom!=2||std::abs(lat-25.48)>0.1)throw std::runtime_error("globe drag down not held at the iOS edge limit");
+     gy=500;g.touch(0,1,&gid,&gx,&gy);for(int i=0;i<30;++i){gy-=100;g.touch(2,1,&gid,&gx,&gy);}
+     if(std::abs(g.snapshot().cy-(1-half))>1e-12)throw std::runtime_error("globe drag up not held at the iOS edge limit");}
+    // Fling = published UIScrollView model (super-ultra/ScrollTimingParameters): 1000 pt/s travels 1000/(1000 ln(1/0.998))
+    // = 499.5 pt (less < 0.1 pt left at the end) and lasts ln(0.1*1000 ln(1/0.998)/1000)/(1000 ln 0.998) = 4.25 s.
+    {Camera f(0.5,0.5,16);f.setViewport(1080,1920,3);f.fling(3000,0,0.0);const double s0=f.snapshot().pixelsPerWorld();
+     double t=0;int n=0;while(f.step(t+=1.0/120)&&n<6000)++n;const double movedPt=(0.5-f.snapshot().cx)*s0/3;
+     std::cout<<"fling 1000 pt/s: moved "<<movedPt<<" pt in "<<t<<" s, flinging="<<f.flinging()<<"\n";
+     if(f.flinging()||movedPt<499.4||movedPt>499.5+1e-9||std::abs(t-4.25)>0.02)throw std::runtime_error("fling does not match the published model");}
+    std::cout<<"camera: oblique inverse, mode anchor, complete ground view, iOS small-tile limit, iOS edge limit and fling passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

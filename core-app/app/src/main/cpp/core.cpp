@@ -1097,6 +1097,20 @@ void renderLoop() {
         }
         camera.setViewport(renderer->logicalWidth(), renderer->logicalHeight(), density);
         camera.setMinZoom(globe::minOurZoom(renderer->logicalWidth(), density));   // traced iOS zoom-out stop
+        // Fling (Camera::fling): advance the sliding camera once per frame and ask for the next frame while it moves.
+        // Logged once when it stops (uploaded diag log) so phone runs show distance/duration without the owner.
+        {
+            static bool wasFlinging = false;
+            const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            camera.step(nowS);
+            const bool still = camera.flinging();
+            if (still) { std::lock_guard<std::mutex> l(mutex); dirty = true; }
+            if (wasFlinging && !still) {
+                const CameraState e = camera.snapshot();
+                diag::log("fling end camera zoom=%.3f centre=%.7f,%.7f", e.zoom, e.cx, e.cy);
+            }
+            wasFlinging = still;
+        }
         const CameraState cam = camera.snapshot();
         const int targetZoom = styleZoom(cam.zoom);
         // Purpose: the zoomed-out globe (owner 2026-12-16 "Mak it zoom out to the glob", GLOBE_SPEC slice S1).
@@ -1714,6 +1728,18 @@ void touch(int action, int count, const int* ids, const float* xs, const float* 
         const CameraState c = camera.snapshot();
         diag::log("gesture end events=%d pointers max=%d camera zoom=%.3f centre=%.7f,%.7f data z=%d", events, maxPointers, c.zoom,
                   c.cx, c.cy, selectorLevel(c.zoom) - 1);
+    }
+}
+
+// Release speed from MainActivity's VelocityTracker (UI thread) after a one-finger pan; the render thread animates it.
+void fling(float vxPxPerS, float vyPxPerS) {
+    const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    camera.fling(vxPxPerS, vyPxPerS, nowS);
+    const bool started = camera.flinging();
+    diag::log("fling %s v=%.0f,%.0f px/s", started ? "start" : "skip (slow)", vxPxPerS, vyPxPerS);
+    if (started) {
+        { std::lock_guard<std::mutex> l(mutex); dirty = true; }
+        changed.notify_all();
     }
 }
 

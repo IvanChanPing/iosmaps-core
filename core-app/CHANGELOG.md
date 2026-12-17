@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-17 18:40 — Dragging up or down on the zoomed-out globe no longer zooms it in: like iOS, the globe can only be moved so far north or south (the edge of the view stays on the map, about 25 degrees from the equator at the furthest zoom-out), and its size stays the same.
+- 2026-12-17 17:00 — Flick the map and it keeps sliding, then slows to a stop (using the same slow-down as iPhone scrolling lists, UIScrollView's normal rate); touching the map again catches it.
 - 2026-12-17 01:40 — Land and water on the globe are now drawn the way iOS draws them, as solid shapes: no more blue patches on land (South America), no beige wedges or thin beige lines in the ocean, and no ring round the North Pole. Map tiles take a little longer to prepare the first time and are saved again once.
 - 2026-12-16 23:55 — The zoomed-out globe now shows its land and water fully: areas no longer break into straight-edged wedges, land is no longer black, and the far north is no longer a black hole.
 - 2026-12-16 21:10 — Zooming far out now turns the map into a globe, like iOS: below about zoom 13 the map is drawn on a round Earth (bent the same way iOS bends it), with black space around it. You can zoom out until the whole Earth fits the screen, and dragging spins it round, including across the date line. For now the globe has no place or street names, no detailed street paint or buildings, and no stars or glowing edge yet; those come next. Android build and emulator check pending.
