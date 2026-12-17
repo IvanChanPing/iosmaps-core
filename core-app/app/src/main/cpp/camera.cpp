@@ -36,8 +36,34 @@ void Camera::setMinZoom(double zoom) {
     minZoom_ = zoom; clamp();
 }
 
+void Camera::setGlobe(double maxZoom, double (*scale)(double)) {
+    std::lock_guard<std::mutex> l(mutex_);
+    globeMaxZoom_ = maxZoom; globeScale_ = scale;
+}
+
+bool Camera::globeActive() const { return globeScale_ && !state_.oblique && state_.zoom <= globeMaxZoom_; }
+
+// Globe: the stop keeps the equator globe size at every latitude (distance ~ 2^-zoom / scale(cy) fixed).
+double Camera::minZoomHere() const {
+    if (!globeActive()) return minZoom_;
+    const double s = globeScale_(state_.cy), s0 = globeScale_(0.5);
+    return s > 0 && s0 > 0 ? minZoom_ - std::log2(s / s0) : minZoom_;
+}
+
+// Every centre move (pan, pinch anchor, fling). On the globe the zoom follows the centre row so the camera distance and
+// the globe size stay the same (owner 2026-12-17 "Stil zo in when I pan"; MapLibre vertical_perspective_camera_helper.ts
+// handleMapControlsPan + globe_utils.ts getZoomAdjustment = log2(cos new / cos old); our scale is the geodetic one).
+void Camera::moveCentre(double cx, double cy) {
+    const bool globe = globeActive();
+    const double s0 = globe ? globeScale_(state_.cy) : 0;
+    state_.cx = cx; state_.cy = std::clamp(cy, 0.0, 1.0);
+    if (!globe) return;
+    const double s1 = globeScale_(state_.cy);
+    if (s0 > 0 && s1 > 0) state_.zoom -= std::log2(s1 / s0);
+}
+
 void Camera::clamp() {
-    state_.zoom = std::clamp(state_.zoom, minZoom_, kMaxZoom);
+    state_.zoom = std::clamp(state_.zoom, minZoomHere(), kMaxZoom);
     // Globe (slice S1): panning across the antimeridian keeps going round, as in iOS (sim run 49892838630 pan rotates
     // the globe). The flat map already clamps tile indices, so wrapping changes nothing there.
     state_.cx -= std::floor(state_.cx);
@@ -47,8 +73,10 @@ void Camera::clamp() {
     // z*t = half the view height in world units, so the top and bottom view edges never leave the Mercator square.
     // Owner bug 2026-12-17 "drag down on the globe zooms in": without this a drag carried the centre to the pole and
     // globe.cpp makeView (distance ~ cos(lat)) moved the camera in. At the globe stop (zoom 2) this limits the centre to
-    // about +-25.5 deg on a 402 x 874 pt screen.
-    if (state_.heightPx > 0 && state_.density > 0) {
+    // about +-25.5 deg on a 402 x 874 pt screen. Superseded ON THE GLOBE (owner 2026-12-17 "Stil zo in when I pan": the
+    // limit is 43 deg on a 360 pt phone and the globe still grew 1/cos): there moveCentre keeps the distance fixed and
+    // this flat-map limit is skipped (iOS DaVinci globe controller has no viewport Y clamp, Codex trace 0x1b7441e2c).
+    if (!globeActive() && state_.heightPx > 0 && state_.density > 0) {
         const double half = state_.heightPx / (2.0 * state_.pixelsPerWorld());
         state_.cy = std::min(std::max(state_.cy, half), 1.0 - half);
     }
@@ -71,8 +99,7 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
     if (action == kMove && sameSet && state_.widthPx > 0) {
         const double s0 = state_.pixelsPerWorld();
         if (now.size() == 1) {   // pan: the world point under the finger follows the finger
-            state_.cx -= (now[0].x - previous_[0].x) / s0;
-            state_.cy -= (now[0].y - previous_[0].y) / s0;
+            moveCentre(state_.cx - (now[0].x - previous_[0].x) / s0, state_.cy - (now[0].y - previous_[0].y) / s0);
         } else {                 // pan + zoom about the centroid of the first two pointers
             const auto centroid = [](const std::vector<Pointer>& p, double& x, double& y) { x = (p[0].x + p[1].x) / 2; y = (p[0].y + p[1].y) / 2; };
             const auto spread = [](const std::vector<Pointer>& p) { return std::hypot(p[0].x - p[1].x, p[0].y - p[1].y); };
@@ -82,10 +109,9 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
             const double d0 = spread(previous_), d1 = spread(now);
             const double wx = state_.cx + (c0x - state_.widthPx / 2) / s0, wy = state_.cy + (c0y - state_.heightPx / 2) / s0;
             if (d0 > 1 && d1 > 1) state_.zoom += std::log2(d1 / d0);
-            state_.zoom = std::clamp(state_.zoom, minZoom_, kMaxZoom);
+            state_.zoom = std::clamp(state_.zoom, minZoomHere(), kMaxZoom);
             const double s1 = state_.pixelsPerWorld();
-            state_.cx = wx - (c1x - state_.widthPx / 2) / s1;
-            state_.cy = wy - (c1y - state_.heightPx / 2) / s1;
+            moveCentre(wx - (c1x - state_.widthPx / 2) / s1, wy - (c1y - state_.heightPx / 2) / s1);
         }
         clamp();
         moved = true;
@@ -113,8 +139,8 @@ bool Camera::step(double nowS) {
     const double lnd = std::log(kDecelerationRate), f = std::pow(kDecelerationRate, 1000.0 * dt), k = (f - 1.0) / lnd;
     // Same direction as a finger pan (touch()): content follows the velocity; screen y is ground y / groundCos.
     const double s0 = state_.pixelsPerWorld();
-    state_.cx -= flingVx_ * k * state_.density / s0;
-    state_.cy -= flingVy_ * k * state_.density / state_.groundCos() / s0;
+    moveCentre(state_.cx - flingVx_ * k * state_.density / s0,
+               state_.cy - flingVy_ * k * state_.density / state_.groundCos() / s0);
     clamp();
     flingVx_ *= f; flingVy_ *= f;
     if (std::hypot(flingVx_, flingVy_) / -lnd < kFlingThresholdPt) flingActive_ = false;   // distance still to go < 0.1 pt
@@ -123,7 +149,15 @@ bool Camera::step(double nowS) {
 
 bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_; }
 
-CameraState Camera::snapshot() const { std::lock_guard<std::mutex> l(mutex_); return state_; }
+CameraState Camera::snapshot() const {
+    std::lock_guard<std::mutex> l(mutex_);
+    CameraState s = state_;
+    if (globeActive()) {
+        const double a = globeScale_(s.cy), b = globeScale_(0.5);
+        if (a > 0 && b > 0) s.zoomShift = std::log2(a / b);
+    }
+    return s;
+}
 
 int selectorLevel(double zoom) { return std::clamp(static_cast<int>(std::ceil(zoom - 0.99)), 1, 25); }
 

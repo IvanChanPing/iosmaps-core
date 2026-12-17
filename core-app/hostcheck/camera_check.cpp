@@ -32,6 +32,25 @@ int main(){try{
      if(std::abs(s.cy-half)>1e-12||s.zoom!=2||std::abs(lat-25.48)>0.1)throw std::runtime_error("globe drag down not held at the iOS edge limit");
      gy=500;g.touch(0,1,&gid,&gx,&gy);for(int i=0;i<30;++i){gy-=100;g.touch(2,1,&gid,&gx,&gy);}
      if(std::abs(g.snapshot().cy-(1-half))>1e-12)throw std::runtime_error("globe drag up not held at the iOS edge limit");}
+    // Owner 2026-12-17 "Stil zo in when I pan" (phone 1080 x 2376 @3): with setGlobe the camera distance 2^-zoom / scale(cy)
+    // (globe.cpp makeView) must stay the same through a long drag down and back up from the globe stop, and the centre is
+    // no longer held at the flat-map edge limit. Test scale = 1/cos(lat) (globe::groundScale is the geodetic version).
+    {Camera g(0.5,0.5,3);g.setViewport(1080,2376,3);g.setMinZoom(2);
+     double (*sc)(double)=[](double cy){return 1/std::cos(std::atan(std::sinh(3.141592653589793*(1-2*cy))));};
+     g.setGlobe(13+std::log2(360.0/256),sc);
+     {const int ids[2]={1,2};float px[2]={240,840},py[2]={1188,1188};g.touch(0,1,ids,px,py);g.touch(5,2,ids,px,py);
+      px[0]=490;px[1]=590;g.touch(2,2,ids,px,py);g.touch(6,1,ids,px,py);g.touch(1,0,nullptr,nullptr,nullptr);}
+     const auto dist=[&](const CameraState& s){return std::exp2(-s.zoom)/sc(s.cy);};
+     const auto latOf=[](double cy){return std::atan(std::sinh(3.141592653589793*(1-2*cy)))*180/3.141592653589793;};
+     const double d0=dist(g.snapshot());double latMax=-90,latMin=90,zMin=99,worst=0;
+     const int gid=9;float gx=540,gy=400;g.touch(0,1,&gid,&gx,&gy);
+     for(int i=0;i<60;++i){gy+=(i<30?50:-50);g.touch(2,1,&gid,&gx,&gy);const auto s=g.snapshot();
+      latMax=std::max(latMax,latOf(s.cy));latMin=std::min(latMin,latOf(s.cy));zMin=std::min(zMin,s.zoom);
+      worst=std::max(worst,std::abs(dist(s)/d0-1));}
+     g.touch(1,0,nullptr,nullptr,nullptr);
+     std::cout<<"globe pan keeps size: lat "<<latMin<<".."<<latMax<<" min zoom "<<zMin<<" worst distance change "<<worst<<"\n";
+     if(worst>1e-9)throw std::runtime_error("globe pan changed the camera distance (globe grows)");
+     if(latMax<40)throw std::runtime_error("globe pan still held at the flat-map edge limit");}
     // Fling = published UIScrollView model (super-ultra/ScrollTimingParameters): 1000 pt/s travels 1000/(1000 ln(1/0.998))
     // = 499.5 pt (less < 0.1 pt left at the end) and lasts ln(0.1*1000 ln(1/0.998)/1000)/(1000 ln 0.998) = 4.25 s.
     {Camera f(0.5,0.5,16);f.setViewport(1080,1920,3);f.fling(3000,0,0.0);const double s0=f.snapshot().pixelsPerWorld();

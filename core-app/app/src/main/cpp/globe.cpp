@@ -207,6 +207,15 @@ double minOurZoom(float widthPx, float density) {
     return z + zoomOffset(widthPx, density);
 }
 
+double groundScale(double cy) {
+    return scale(std::clamp(latitude(1-std::clamp(cy, 0.0, 1.0)), -maxLat, maxLat));
+}
+
+double globeMaxOurZoom(float widthPx, float density) {
+    if (!(widthPx > 0 && density > 0)) return 0;
+    return 13 + zoomOffset(widthPx, density);
+}
+
 bool splined(const View& v) {
     // 0x1b6533610. OURS: S1 has no additional frame +0x27c zoom bias.
     return v.distanceM > 0 && std::max(1.0, v.centreZoomIos) <= 13;
@@ -224,7 +233,9 @@ View makeView(double cx, double cy, double ourZoom, float widthPx, float heightP
     const double ty = tanHalfV(), tx = ty*widthPx/heightPx;
     const double s = scale(std::clamp(lat, -maxLat, maxLat));
     v.centreZoomIos = std::clamp(ourZoom-zoomOffset(widthPx, density), 1.0, 25.0);
-    v.distanceM = std::exp2(-v.centreZoomIos)/(2*tx*s);
+    // Distance from the unfloored zoom: a globe pan toward a pole lowers the zoom below iOS 1 to keep this distance
+    // (Camera globe pan, groundScale above); the floor at 1 would make the globe grow again there.
+    v.distanceM = std::exp2(-std::min(ourZoom-zoomOffset(widthPx, density), 25.0))/(2*tx*s);
     const V target = ecef(lat, lon), up = unit(target);
     const V eye = target + up*v.distanceM;
     std::copy(target.begin(), target.end(), v.target);

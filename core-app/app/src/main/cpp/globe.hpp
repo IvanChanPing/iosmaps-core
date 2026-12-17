@@ -45,6 +45,12 @@ View makeView(double cx, double cy, double ourZoom, float widthPx, float heightP
 // Standard World minimum converted back to the app's 256-point zoom.
 double minOurZoom(float widthPx, float density);
 bool splined(const View&);
+// Globe pan (owner 2026-12-17 "Stil zo in when I pan"): makeView's distance is 2^-zoom / (2 tx groundScale(cy)), so Camera keeps
+// it fixed during a globe pan by adding log2(groundScale(old)/groundScale(new)) to the zoom (MapLibre getZoomAdjustment).
+// groundScale = Mercator units per metre at the centre row cy (same geodetic scale() makeView uses).
+double groundScale(double cy);
+// Highest app zoom that still draws the globe (splined(): iOS centre zoom <= 13).
+double globeMaxOurZoom(float widthPx, float density);
 
 // OURS: map_globe.vert uses the MVP and the first 320 bytes of Tile::Transform.
 // The unused height fields of the 368-byte Metal buffer are absent here.

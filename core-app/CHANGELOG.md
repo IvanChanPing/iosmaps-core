@@ -4,8 +4,9 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
-- 2026-12-17 19:55 — The zoomed-out globe now sits in space like iOS: a thin light-blue glow around its edge and 10,000 stars (Apple's own star map) behind it, using the map style's sky colours.
-- 2026-12-17 18:40 — Dragging up or down on the zoomed-out globe no longer zooms it in: like iOS, the globe can only be moved so far north or south (the edge of the view stays on the map, about 25 degrees from the equator at the furthest zoom-out), and its size stays the same.
+- 2026-12-17 19:17 — Dragging the zoomed-out globe north or south no longer makes it bigger: the camera keeps the same distance from the Earth while the globe turns, all the way to the poles, and the zoom shown on screen stays the same.
+- 2026-12-17 18:39 — The zoomed-out globe now sits in space like iOS: a thin light-blue glow around its edge and 10,000 stars (Apple's own star map) behind it, using the map style's sky colours.
+- 2026-12-17 18:27 — Dragging up or down on the zoomed-out globe was limited to the iOS flat-map edge (about 25 degrees from the equator on an iPhone, 43 on this phone); the globe still grew while dragging (fixed in the next entry).
 - 2026-12-17 17:00 — Flick the map and it keeps sliding, then slows to a stop (using the same slow-down as iPhone scrolling lists, UIScrollView's normal rate); touching the map again catches it.
 - 2026-12-17 01:40 — Land and water on the globe are now drawn the way iOS draws them, as solid shapes: no more blue patches on land (South America), no beige wedges or thin beige lines in the ocean, and no ring round the North Pole. Map tiles take a little longer to prepare the first time and are saved again once.
 - 2026-12-16 23:55 — The zoomed-out globe now shows its land and water fully: areas no longer break into straight-edged wedges, land is no longer black, and the far north is no longer a black hole.

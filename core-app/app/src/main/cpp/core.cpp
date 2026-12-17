@@ -617,7 +617,7 @@ void localWorker(bool textOnly) {
             job = *next;
             svc = service; styles = sheet; raw = store[job.id].raw;
         }
-        const int zoom = job.work == Work::Restyle ? job.zoom : styleZoom(camera.snapshot().zoom);
+        const int zoom = job.work == Work::Restyle ? job.zoom : [&]{ const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
         const auto t0 = Clock::now();
         try {
             if (job.work == Work::Text) {
@@ -1097,6 +1097,7 @@ void renderLoop() {
         }
         camera.setViewport(renderer->logicalWidth(), renderer->logicalHeight(), density);
         camera.setMinZoom(globe::minOurZoom(renderer->logicalWidth(), density));   // traced iOS zoom-out stop
+        camera.setGlobe(globe::globeMaxOurZoom(renderer->logicalWidth(), density), &globe::groundScale);   // globe pan keeps size
         // Fling (Camera::fling): advance the sliding camera once per frame and ask for the next frame while it moves.
         // Logged once when it stops (uploaded diag log) so phone runs show distance/duration without the owner.
         {
@@ -1112,7 +1113,7 @@ void renderLoop() {
             wasFlinging = still;
         }
         const CameraState cam = camera.snapshot();
-        const int targetZoom = styleZoom(cam.zoom);
+        const int targetZoom = styleZoom(cam.zoom + cam.zoomShift);   // zoomShift: globe pan keeps the style zoom
         // Purpose: the zoomed-out globe (owner 2026-12-16 "Mak it zoom out to the glob", GLOBE_SPEC slice S1).
         // Invocation: every frame, before both draw paths. Contract: iOS Standard type-2 camera (globe.cpp makeView);
         // globe drawing while the iOS centre zoom is <= 13 (daVinciGlobeSplinedMaxZoom), flat path above. OURS: the 3D
@@ -1362,7 +1363,7 @@ void renderLoop() {
                     e.rank = i;
                     const bool onGpu = renderer->hasTile(id);
                     if (onGpu) {
-                        const int labelZoom=std::clamp(int(std::floor(cam.zoom)),0,23);
+                        const int labelZoom=std::clamp(int(std::floor(cam.zoom + cam.zoomShift)),0,23);
                         if (auto owner = renderer->styleOf(id); owner && !owner->labels.empty() &&
                             (!owner->text||!(owner->text->preparedZooms&(std::uint32_t{1}<<labelZoom))) &&
                             !owner->textFailed && textPending.insert(owner.get()).second) {
@@ -1568,7 +1569,7 @@ void renderLoop() {
             (!active && pending == 0 && !redraw)) {
             std::lock_guard<std::mutex> l(mutex);
             char text[160];
-            std::snprintf(text, sizeof text, "zoom %.2f, data z%d, tiles %zu (+%zu pending), last cpu %.2f ms", cam.zoom,
+            std::snprintf(text, sizeof text, "zoom %.2f, data z%d, tiles %zu (+%zu pending), last cpu %.2f ms", cam.zoom + cam.zoomShift,
                           data.empty() ? -1 : data[0].z, stats.tiles, pending, cpuMs);
             frameLine = text;
             publishStatusLocked();

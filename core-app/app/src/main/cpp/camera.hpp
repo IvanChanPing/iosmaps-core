@@ -26,6 +26,9 @@ struct TileKey {
 struct CameraState {
     double cx = 0, cy = 0;    // centre, world units
     double zoom = 0;          // Z, 256-unit tiles
+    // Globe only (snapshot): log2(scale(cy)/scale(equator)). zoom + zoomShift = the distance-equivalent zoom, which a globe
+    // pan keeps fixed (Camera::moveCentre); style zoom and the on-screen zoom read it so they do not change mid-pan.
+    double zoomShift = 0;
     float widthPx = 0, heightPx = 0, density = 1.f;
     // Purpose: one orthographic oblique transform shared by geometry, labels, touches and source demand.
     // Invocation: persisted3D mode; contract:45degrees, no animation, tile projected area never grows.
@@ -44,6 +47,12 @@ public:
     bool setOblique(bool enabled);
     // Lowest zoom (the zoom-out stop). core passes globe::minOurZoom(width, density) each frame; default 3 = old flat limit.
     void setMinZoom(double zoom);
+    // Globe pan (owner 2026-12-17 "Stil zo in when I pan"). While !oblique and zoom <= maxZoom, a pan/fling/pinch that moves
+    // the centre row adds log2(scale(old cy)/scale(new cy)) to the zoom so the globe keeps its size (camera distance fixed,
+    // MapLibre getZoomAdjustment; iOS DaVinci globe controller orbits at a fixed distance, Codex VectorKit trace 0x1b7441e2c),
+    // the zoom-out stop becomes minZoom - log2(scale(cy)/scale(0.5)), and the flat-map edge limit is not applied.
+    // scale = globe::groundScale (Mercator units per metre). core passes it each frame; scale == nullptr turns it off.
+    void setGlobe(double maxZoom, double (*scale)(double cy));
     // MotionEvent: action = getActionMasked(); the arrays hold the pointers that are DOWN after this event (Java leaves out
     // the pointer lifted by ACTION_POINTER_UP; ACTION_UP / ACTION_CANCEL send none). Returns true when the camera moved.
     bool touch(int action, int count, const int* ids, const float* xs, const float* ys);
@@ -64,6 +73,11 @@ private:
     double minZoom_ = 3.0;
     double flingVx_ = 0, flingVy_ = 0, flingLast_ = 0;   // points per ms, seconds
     bool flingActive_ = false;
+    double globeMaxZoom_ = 0;
+    double (*globeScale_)(double) = nullptr;
+    bool globeActive() const;
+    double minZoomHere() const;
+    void moveCentre(double cx, double cy);
     void clamp();
 };
 
