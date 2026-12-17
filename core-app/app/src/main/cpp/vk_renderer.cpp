@@ -632,21 +632,36 @@ static bool globeBase(const globe::View& v, float unproject[16], float eye[4]) {
     return true;
 }
 
-// Purpose: on-screen pixels per tile unit of a globe tile, to turn road widths in points into tile units.
-// OURS: the less foreshortened of an east and a north step (1/64 tile) at the tile centre; a tile whose centre is not
-// visible uses the flat scale (fallback). iOS's RibbonStyle width source is not traced yet.
-static float globeTilePixels(const globe::View& v, const TileKey& key, float fallback) {
+// Purpose: on-screen pixels per tile unit of a globe tile, to turn road widths and dash lengths in points into tile units.
+// OURS: measured with an east and a north step (1/64 tile) at the tile point NEAREST THE SCREEN CENTRE (camera centre
+// clamped into the tile, x wrapped), which is on the visible side whenever any of the tile is. Owner 2026-12-17 "Dashes
+// look wrong": measuring at the tile centre (66 N/S for a z1 tile, often at or behind the limb, then the flat fallback)
+// made the same latitude line switch between thick dashes and specks. maxPx = less foreshortened step (line widths, as
+// before); eastPx = east step (dash period along tile x). Tile centre is tried next, then the flat scale (fallback).
+// iOS's RibbonStyle width source is not traced yet; iOS dash lengths are points (PID 300), like Cesium's screen-space
+// dashes (PolylineDashMaterial.glsl fract(pos.x / dashLength)).
+static void globeTileScale(const globe::View& v, const TileKey& key, double centreX, double centreY, float fallback,
+                           float& maxPx, float& eastPx) {
     constexpr double pi = 3.14159265358979323846, step = 1.0 / 64;
     const double n = std::exp2(key.z);
-    const auto lat = [&](double row) { return std::atan(std::sinh(pi * (1 - 2 * row / n))); };
-    const double lon = 2 * pi * (key.x + 0.5) / n - pi;
-    float x0, y0, x1, y1, x2, y2; bool v0, v1, v2;
-    globe::project(v, lat(key.y + 0.5), lon, 0, x0, y0, v0);
-    globe::project(v, lat(key.y + 0.5), lon + 2 * pi * step / n, 0, x1, y1, v1);
-    globe::project(v, lat(key.y + 0.5 - step), lon, 0, x2, y2, v2);
-    if (!(v0 && v1 && v2)) return fallback;
-    const float px = std::max(std::hypot(x1 - x0, y1 - y0), std::hypot(x2 - x0, y2 - y0)) * 64.f;
-    return px > 0 && std::isfinite(px) ? px : fallback;
+    const auto lat = [](double y) { return std::atan(std::sinh(pi * (1 - 2 * y))); };   // world y (0 north .. 1 south)
+    const auto measure = [&](double x, double y) {
+        float x0, y0, x1, y1, x2, y2; bool v0, v1, v2;
+        globe::project(v, lat(y), 2 * pi * x - pi, 0, x0, y0, v0);
+        globe::project(v, lat(y), 2 * pi * (x + step / n) - pi, 0, x1, y1, v1);
+        globe::project(v, lat(y - step / n), 2 * pi * x - pi, 0, x2, y2, v2);
+        if (!(v0 && v1 && v2)) return false;
+        const float east = std::hypot(x1 - x0, y1 - y0) * 64.f, north = std::hypot(x2 - x0, y2 - y0) * 64.f;
+        if (!(east > 0 && std::isfinite(east) && north > 0 && std::isfinite(north))) return false;
+        maxPx = std::max(east, north); eastPx = east;
+        return true;
+    };
+    const double midX = (key.x + 0.5) / n;
+    double dx = centreX - midX; dx -= std::round(dx);
+    const double px = midX + std::clamp(dx, -0.5 / n, 0.5 / n);
+    const double py = std::clamp(centreY, (key.y + step) / n, (key.y + 1.0) / n);
+    if (measure(px, py) || measure(midX, (key.y + 0.5) / n)) return;
+    maxPx = eastPx = fallback;
 }
 
 // Purpose: per-frame tile records for the globe (map_globe.vert reads records[pc.view.x]).
@@ -1180,6 +1195,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if (globeOn_) vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, globeLayout_, 0, 1, &globeFrames_[frame_].set, 0, nullptr);
         const Live* current = nullptr;
         float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
+        float globeTileEastPx = 1.f;   // globe: pixels per tile-x unit there (dash period along tile x)
         const auto use = [&](const Live& l) {
             if (current == &l) return;
             current = &l;
@@ -1191,7 +1207,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (globeOn_) {   // map_globe.vert: tile = q * transform.xy + transform.zw, record = view.x
                 std::copy(q, q + 4, push.transform);
                 push.view[0] = static_cast<float>(&l - live.data());
-                globeTilePx = globeTilePixels(globeView_, l.item->id.key, static_cast<float>(camera_.pixelsPerWorld() / std::exp2(l.item->id.key.z)));
+                globeTileScale(globeView_, l.item->id.key, camera_.cx, camera_.cy,
+                               static_cast<float>(camera_.pixelsPerWorld() / std::exp2(l.item->id.key.z)), globeTilePx, globeTileEastPx);
                 return;
             }
             // Mesh positions are q in [-1, 1] per axis: tile = q * quant.xy + quant.zw, clip = tile * t.xy + t.zw.
@@ -1238,7 +1255,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // tile x with this tile's on-screen pixels per tile unit (globe: globeTilePx; flat: transform). OURS: exact for
             // east-west lines (the globe latitude lines); phase starts at the tile's west edge.
             if (line && b.dashPeriodPt > 0 && b.kind != DrawBatch::Kind::LineMask) {
-                const float tilePx = globeOn_ ? globeTilePx : std::abs(current->item->transform[0]) * w / 2;
+                const float tilePx = globeOn_ ? globeTileEastPx : std::abs(current->item->transform[0]) * w / 2;
                 const float k = tilePx / (b.dashPeriodPt * density_);
                 push.stripe[0] = k * q[0]; push.stripe[1] = 0.f; push.stripe[2] = k * q[2]; push.stripe[3] = 1.f;
             }
