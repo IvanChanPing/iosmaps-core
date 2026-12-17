@@ -52,6 +52,9 @@ const std::uint32_t kGroundVertexShader[] =
 const std::uint32_t kGroundFragmentShader[] =
 #include "ground.frag.inc"
 ;
+const std::uint32_t kGroundEcefVertexShader[] =
+#include "ground_ecef.vert.inc"
+;
 // VectorKit 24B156 sky/stars.bin (CMakeLists.txt embeds core-app/.../cpp/data/sky_stars.bin).
 const unsigned char kSkyStars[] = {
 #include "sky_stars.bin.inc"
@@ -251,7 +254,7 @@ bool VkRenderer::init(std::string& error) {
     if(!labels_->init(error))return false;
     ground_ = std::make_unique<VkGround>(device_, physical_, queue_, queueFamily_);
     if (!ground_->init(renderPass_, globeSetLayout_, kGroundVertexShader, sizeof kGroundVertexShader, kGroundFragmentShader,
-                       sizeof kGroundFragmentShader, error)) return false;
+                       sizeof kGroundFragmentShader, kGroundEcefVertexShader, sizeof kGroundEcefVertexShader, error)) return false;
     description_ = std::string(chosen.deviceName) + " type=" + std::to_string(chosen.deviceType) + " api=" +
         std::to_string(VK_API_VERSION_MAJOR(chosen.apiVersion)) + "." + std::to_string(VK_API_VERSION_MINOR(chosen.apiVersion)) +
         " stencil=" + std::to_string(stencilFormat_);
@@ -1240,7 +1243,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (!ground_->has(k)) continue;
             const std::size_t index = live.size() + groundDraw_.size();
             if (index >= kGlobeRecords) break;
-            const globe::TileRecord record = globe::tileRecord(k, globeView_);
+            double boxCentre[3], boxHalf[3];   // style-79 cap tiles carry an ECEF box instead of a Mercator key (item 5c)
+            const globe::TileRecord record = ground_->box(k, boxCentre, boxHalf) ? globe::boxRecord(boxCentre, boxHalf, globeView_)
+                                                                                 : globe::tileRecord(k, globeView_);
             std::memcpy(globeBytes + kGlobeHeaderBytes + index * sizeof record, &record, sizeof record);
             groundDraw_.push_back({k, static_cast<std::uint32_t>(index)});
         }

@@ -27,6 +27,7 @@ VkGround::~VkGround() {
     if (nearest_) vkDestroySampler(device_, nearest_, nullptr);
     if (linear_) vkDestroySampler(device_, linear_, nullptr);
     if (pipe_) vkDestroyPipeline(device_, pipe_, nullptr);
+    if (ecefPipe_) vkDestroyPipeline(device_, ecefPipe_, nullptr);
     if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
     if (texLayout_) vkDestroyDescriptorSetLayout(device_, texLayout_, nullptr);
 }
@@ -40,7 +41,8 @@ std::uint32_t VkGround::memoryType(std::uint32_t bits, VkMemoryPropertyFlags fla
 }
 
 bool VkGround::init(VkRenderPass renderPass, VkDescriptorSetLayout records, const std::uint32_t* vs, std::size_t vsBytes,
-                    const std::uint32_t* fs, std::size_t fsBytes, std::string& error) {
+                    const std::uint32_t* fs, std::size_t fsBytes, const std::uint32_t* vsEcef, std::size_t vsEcefBytes,
+                    std::string& error) {
     VkResult r;
     {
         VkDescriptorSetLayoutBinding b[4];
@@ -55,9 +57,9 @@ bool VkGround::init(VkRenderPass renderPass, VkDescriptorSetLayout records, cons
         li.setLayoutCount = 2; li.pSetLayouts = sets; li.pushConstantRangeCount = 1; li.pPushConstantRanges = &range;
         if ((r = vkCreatePipelineLayout(device_, &li, nullptr, &layout_)) != VK_SUCCESS) { error = vkFail("ground pipeline layout", r); return false; }
     }
-    struct Modules { VkDevice d; VkShaderModule m[2]{}; ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(d, x, nullptr); } } modules{device_};
-    const std::uint32_t* code[2] = {vs, fs}; const std::size_t sizes[2] = {vsBytes, fsBytes};
-    for (int i = 0; i < 2; ++i) {
+    struct Modules { VkDevice d; VkShaderModule m[3]{}; ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(d, x, nullptr); } } modules{device_};
+    const std::uint32_t* code[3] = {vs, fs, vsEcef}; const std::size_t sizes[3] = {vsBytes, fsBytes, vsEcefBytes};
+    for (int i = 0; i < 3; ++i) {
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; mi.codeSize = sizes[i]; mi.pCode = code[i];
         if ((r = vkCreateShaderModule(device_, &mi, nullptr, &modules.m[i])) != VK_SUCCESS) { error = vkFail("ground shader", r); return false; }
     }
@@ -89,6 +91,17 @@ bool VkGround::init(VkRenderPass renderPass, VkDescriptorSetLayout records, cons
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pDepthStencilState = &dss; pi.pColorBlendState = &cb;
     pi.pDynamicState = &ds; pi.layout = layout_; pi.renderPass = renderPass; pi.subpass = 0;
     if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &pipe_)) != VK_SUCCESS) { error = vkFail("ground pipeline", r); return false; }
+    // Style-79 caps (item 5c): PoleVertex = SNORM16 x4 box position, UNORM16 x2 raster coordinate, half depth + pad
+    // (16-bit component formats are mandatory vertex-buffer formats); same layout, fragment stage and states.
+    VkVertexInputBindingDescription poleBinding{0, sizeof(ground::PoleVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription poleAttrs[3] = {{0, 0, VK_FORMAT_R16G16B16A16_SNORM, 0}, {1, 0, VK_FORMAT_R16G16_UNORM, 8},
+                                                       {2, 0, VK_FORMAT_R16G16_SFLOAT, 12}};
+    VkPipelineVertexInputStateCreateInfo poleIn{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    poleIn.vertexBindingDescriptionCount = 1; poleIn.pVertexBindingDescriptions = &poleBinding;
+    poleIn.vertexAttributeDescriptionCount = 3; poleIn.pVertexAttributeDescriptions = poleAttrs;
+    stages[0].module = modules.m[2];
+    pi.pVertexInputState = &poleIn;
+    if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &ecefPipe_)) != VK_SUCCESS) { error = vkFail("ground cap pipeline", r); return false; }
     for (int linear = 0; linear < 2; ++linear) {
         VkSamplerCreateInfo s{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         s.magFilter = s.minFilter = linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
@@ -150,13 +163,15 @@ bool VkGround::upload(const TileKey& key, const ground::GroundTile& g, std::uint
     if (tiles_.count(key)) return true;
     if (tiles_.size() >= kMaxTiles) evict(kMaxTiles - 1, SIZE_MAX, frame);
     if (tiles_.size() >= kMaxTiles) { error = "ground: all descriptor sets in use"; return false; }
-    if (g.vertices.empty() || g.raster.empty() || g.rasterW <= 0 || g.rasterH <= 0 || g.paletteW <= 0 || g.paletteH <= 0) {
+    if ((g.ecef ? g.poleVertices.empty() : g.vertices.empty()) || g.raster.empty() || g.rasterW <= 0 || g.rasterH <= 0 || g.paletteW <= 0 || g.paletteH <= 0) {
         error = "ground: empty tile"; return false;
     }
     Tile t;
     const auto fail = [&](const std::string& why) { error = why; release(t); return false; };
     // Mesh buffer (host-visible, written once): vertices, then UInt16 indices.
-    const VkDeviceSize vbytes = g.vertices.size() * sizeof(ground::GroundVertex), ibytes = g.indices.size() * 2;
+    const VkDeviceSize vbytes = g.ecef ? g.poleVertices.size() * sizeof(ground::PoleVertex) : g.vertices.size() * sizeof(ground::GroundVertex);
+    const VkDeviceSize ibytes = g.indices.size() * 2;
+    const void* vdata = g.ecef ? static_cast<const void*>(g.poleVertices.data()) : static_cast<const void*>(g.vertices.data());
     {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = vbytes + ibytes;
         bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -170,7 +185,7 @@ bool VkGround::upload(const TileKey& key, const ground::GroundTile& g, std::uint
         if ((r = vkBindBufferMemory(device_, t.buffer, t.memory, 0)) != VK_SUCCESS) return fail(vkFail("ground buffer bind", r));
         void* mapped = nullptr;
         if ((r = vkMapMemory(device_, t.memory, 0, VK_WHOLE_SIZE, 0, &mapped)) != VK_SUCCESS) return fail(vkFail("ground map", r));
-        std::memcpy(mapped, g.vertices.data(), vbytes);
+        std::memcpy(mapped, vdata, vbytes);
         std::memcpy(static_cast<unsigned char*>(mapped) + vbytes, g.indices.data(), ibytes);
         vkUnmapMemory(device_, t.memory);
         t.indexOffset = vbytes;
@@ -252,6 +267,7 @@ bool VkGround::upload(const TileKey& key, const ground::GroundTile& g, std::uint
     }
     vkUpdateDescriptorSets(device_, 4, writes, 0, nullptr);
     t.draws = g.draws;
+    t.ecef = g.ecef; std::copy(g.box, g.box + 6, t.box);
     std::copy(g.quant, g.quant + 4, t.quant);
     t.params[0] = g.climate.empty() ? 0.f : 1.f; t.params[1] = g.rampLo; t.params[2] = g.rampHi; t.params[3] = g.hasRamp ? 1.f : 0.f;
     t.bytes = g.gpuBytes();
@@ -264,12 +280,13 @@ bool VkGround::upload(const TileKey& key, const ground::GroundTile& g, std::uint
 std::size_t VkGround::draw(VkCommandBuffer cmd, const std::vector<std::pair<TileKey, std::uint32_t>>& tiles, const float rotation[4],
                            std::uint64_t frame) {
     std::size_t drawn = 0;
-    bool bound = false;
+    VkPipeline bound = VK_NULL_HANDLE;
     for (const auto& [key, record] : tiles) {
         const auto it = tiles_.find(key);
         if (it == tiles_.end()) continue;
         Tile& t = it->second;
-        if (!bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_); bound = true; }
+        const VkPipeline want = t.ecef ? ecefPipe_ : pipe_;
+        if (bound != want) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1, &t.set, 0, nullptr);
         const VkDeviceSize zero = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &t.buffer, &zero);
@@ -286,6 +303,13 @@ std::size_t VkGround::draw(VkCommandBuffer cmd, const std::vector<std::pair<Tile
         ++drawn;
     }
     return drawn;
+}
+
+bool VkGround::box(const TileKey& key, double centre[3], double half[3]) const {
+    const auto it = tiles_.find(key);
+    if (it == tiles_.end() || !it->second.ecef) return false;
+    for (int k = 0; k < 3; ++k) { centre[k] = it->second.box[k]; half[k] = it->second.box[3 + k]; }
+    return true;
 }
 
 void VkGround::evict(std::size_t keep, std::size_t budget, std::uint64_t frame) {

@@ -86,6 +86,9 @@ TileRecord tileRecord(const TileKey&, const View&);
 // Clip-space offset of one metre along the tile's geodetic up (the tile frame's third axis, tileRecord's frame), i.e.
 // viewProj * (up, 0) in double: solid_globe.vert lifts building vertices by it (items 11-13).
 void upClip(const TileKey&, const View&, double out[4]);
+// Record for an ECEF box tile (style-79 caps, ground_ecef.vert): mvp = viewProj * Translate(centre) * Scale(half), doubles
+// inside; the bending fields stay zero.
+TileRecord boxRecord(const double centre[3], const double half[3], const View&);
 // Ordinary traversal, centre first. The renderer owns the 512-unit data-parent rule.
 std::vector<TileKey> selectTiles(const View&, int maxLevel);
 void ecefFromLatLon(double lat, double lon, double h, double out[3]);

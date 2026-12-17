@@ -25,10 +25,13 @@ public:
     VkGround& operator=(const VkGround&) = delete;
     // Creates the texture set layout, pipeline layout (set 0 = `records`, set 1 = textures, 96-byte push), pipeline,
     // samplers, descriptor pool and upload command pool.
+    // vsEcef = ground_ecef.vert (style-79 caps, PoleVertex input, same layout and fragment stage).
     bool init(VkRenderPass renderPass, VkDescriptorSetLayout records, const std::uint32_t* vs, std::size_t vsBytes,
-              const std::uint32_t* fs, std::size_t fsBytes, std::string& error);
+              const std::uint32_t* fs, std::size_t fsBytes, const std::uint32_t* vsEcef, std::size_t vsEcefBytes, std::string& error);
     bool upload(const TileKey& key, const ground::GroundTile& tile, std::uint64_t frame, std::string& error);
     bool has(const TileKey& key) const { return tiles_.count(key) != 0; }
+    // ECEF box of an uploaded style-79 cap tile (false for style-58 tiles and missing keys): its record is globe::boxRecord.
+    bool box(const TileKey& key, double centre[3], double half[3]) const;
     // Draws each uploaded tile of `tiles` (key, globe record index); missing keys are skipped. `push` = the frame's
     // 96-byte map push block (rotation used, the rest overwritten per tile). Returns the number of tiles drawn.
     std::size_t draw(VkCommandBuffer cmd, const std::vector<std::pair<TileKey, std::uint32_t>>& tiles, const float rotation[4],
@@ -49,6 +52,7 @@ private:
         std::vector<ground::GroundTile::Draw> draws;
         float quant[4]{};
         float params[4]{};   // ground.frag pc.color: climate on, ramp lo, ramp hi, ramp on
+        bool ecef = false; double box[6]{};   // style-79 cap (PoleVertex buffer, ecefPipe_)
         std::size_t bytes = 0;
         std::uint64_t lastFrame = 0;
     };
@@ -59,7 +63,7 @@ private:
     VkDevice device_; VkPhysicalDevice physical_; VkQueue queue_; std::uint32_t queueFamily_;
     VkDescriptorSetLayout texLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkPipeline pipe_ = VK_NULL_HANDLE;
+    VkPipeline pipe_ = VK_NULL_HANDLE, ecefPipe_ = VK_NULL_HANDLE;
     VkSampler nearest_ = VK_NULL_HANDLE, linear_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkCommandPool uploadPool_ = VK_NULL_HANDLE;

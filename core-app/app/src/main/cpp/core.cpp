@@ -901,16 +901,23 @@ void groundWorker() {
             return std::find(groundWanted.begin(), groundWanted.end(), key) != groundWanted.end();
         };
         try {
-            if (svc->detail.endpoint.empty() || svc->materials.endpoint.empty()) throw ground::Error("manifest without style 58/60");
+            const bool pole = key.z >= ground::kPoleKeyBase;
+            const int face = key.z - ground::kPoleKeyBase;
+            if ((pole ? svc->poles.endpoint.empty() : svc->detail.endpoint.empty()) || svc->materials.endpoint.empty())
+                throw ground::Error(pole ? "manifest without style 79/60" : "manifest without style 58/60");
             if (assetVersion != svc->materials.version) { assets.clear(); resolved.clear(); assetVersion = svc->materials.version; }
             char name[160];
-            std::snprintf(name, sizeof name, "/ground-%s-%d-%u-%u.vmp4", svc->detail.version.c_str(), key.z, key.x, key.y);
+            if (pole) std::snprintf(name, sizeof name, "/pole-%s-%d-%u-%u.vmp4", svc->poles.version.c_str(), face, key.x, key.y);
+            else std::snprintf(name, sizeof name, "/ground-%s-%d-%u-%u.vmp4", svc->detail.version.c_str(), key.z, key.x, key.y);
             const std::string tilePath = cacheDir.empty() ? std::string() : cacheDir + name;
             std::vector<std::uint8_t> raw = tilePath.empty() ? std::vector<std::uint8_t>() : readWholeFile(tilePath);
             bool fromDisk = !raw.empty();
             if (raw.empty()) {
-                const auto request = apple::tileRequest(svc->detail, key.z, static_cast<int>(key.x), static_cast<int>(key.y));
-                char what[64]; std::snprintf(what, sizeof what, "ground %d/%u/%u style 58", key.z, key.x, key.y);
+                const auto request = pole ? apple::poleRequest(svc->poles, face, static_cast<int>(key.x), static_cast<int>(key.y))
+                                          : apple::tileRequest(svc->detail, key.z, static_cast<int>(key.x), static_cast<int>(key.y));
+                char what[64];
+                if (pole) std::snprintf(what, sizeof what, "pole face %d 3/%u/%u style 79", face, key.x, key.y);
+                else std::snprintf(what, sizeof what, "ground %d/%u/%u style 58", key.z, key.x, key.y);
                 auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, [&] { return !wanted(); });
                 if (r.cancelled) { std::lock_guard<std::mutex> l(mutex); groundBusy.erase(key); continue; }
                 if (r.status != 200) throw ground::Error("tile HTTP " + std::to_string(r.status) + " " + r.error);
@@ -941,16 +948,20 @@ void groundWorker() {
                 assets[id] = std::move(bytes);
             }
             if (!wanted()) { std::lock_guard<std::mutex> l(mutex); groundBusy.erase(key); continue; }
-            const int zoom = key.z;   // OURS: DvMt zoom ranges read at the data tile level (~ the style zoom on the globe)
-            auto tile = std::make_shared<ground::GroundTile>(ground::buildGroundTile(raw.data(), raw.size(), [&](std::uint64_t id) -> const ground::Material* {
+            // OURS: DvMt zoom ranges read at the data tile level (~ the style zoom on the globe); caps are level 3.
+            const int zoom = pole ? 3 : key.z;
+            const auto materialFor = [&](std::uint64_t id) -> const ground::Material* {
                 const auto bytes = assets.find(id);
                 if (bytes == assets.end()) return nullptr;
                 auto& slot = resolved[{id, zoom}];
                 if (!slot) slot = std::make_unique<ground::Material>(ground::resolve(bytes->second.data(), bytes->second.size(), ground::kGlobeClient, zoom));
                 return slot.get();
-            }));
-            diag::log("ground built %d/%u/%u disk=%d bytes=%zu draws=%zu vertices=%zu depthVertices=%zu raster=%dx%d climate=%dx%d palette=%dx%d ramp=%d missingMaterials=%zu dvmtFetched=%zu dvmtFailed=%zu skippedDirect=%zu gpuBytes=%zu ms=%.0f",
-                      key.z, key.x, key.y, fromDisk ? 1 : 0, raw.size(), tile->draws.size(), tile->vertices.size(), tile->depthVertices,
+            };
+            auto tile = std::make_shared<ground::GroundTile>(pole ? ground::buildPoleTile(raw.data(), raw.size(), face, int(key.x), int(key.y), materialFor)
+                                                                  : ground::buildGroundTile(raw.data(), raw.size(), materialFor));
+            diag::log("ground built %s%d/%u/%u disk=%d bytes=%zu draws=%zu vertices=%zu depthVertices=%zu raster=%dx%d climate=%dx%d palette=%dx%d ramp=%d missingMaterials=%zu dvmtFetched=%zu dvmtFailed=%zu skippedDirect=%zu gpuBytes=%zu ms=%.0f",
+                      pole ? "pole face " : "", pole ? face : key.z, key.x, key.y, fromDisk ? 1 : 0, raw.size(), tile->draws.size(),
+                      pole ? tile->poleVertices.size() : tile->vertices.size(), tile->depthVertices,
                       tile->rasterW, tile->rasterH, tile->climateW, tile->climateH, tile->paletteW, tile->paletteH, tile->hasRamp ? 1 : 0,
                       tile->missingMaterials, fetched, failedAssets, tile->skippedDirect, tile->gpuBytes(), msSince(t0));
             {
@@ -1327,6 +1338,13 @@ void renderLoop() {
         // groundWorker are uploaded here; keys not on the GPU are published as wanted. Flat frames want and draw none.
         {
             std::vector<TileKey> groundKeys;
+            // Style-79 polar caps (item 5c): cells x, y in {3, 4} of faces 2 (north) and 5 (south), drawn first (iOS order base ->
+            // 79 -> 58, Codex summary line 35). OURS: all 8 cells while the globe is drawn (iOS picks the visible ones; 8 small
+            // tiles, the horizon clip hides the far cap).
+            if (globeOn && globeSplined && svc && !svc->poles.endpoint.empty() && !svc->materials.endpoint.empty())
+                for (const int face : {2, 5})
+                    for (const std::uint32_t cx : {3u, 4u})
+                        for (const std::uint32_t cy : {3u, 4u}) groundKeys.push_back({ground::kPoleKeyBase + face, cx, cy});
             if (globeOn && globeSplined && svc && !svc->detail.coverage.empty() && !svc->materials.endpoint.empty())
                 for (const auto& k : data) {
                     // Style 58 starts at level 1 (coverage mask 0x3fffe): a z0 data tile is covered by its four z1 children.

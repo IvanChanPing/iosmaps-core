@@ -72,6 +72,13 @@ std::array<float, 3> rampColour(const Ramp& r, float depthMetres);
 // direct materials are not drawn yet, OURS, counted in skippedDirect).
 struct GroundVertex { std::int16_t x, y; std::uint16_t depth, pad; };
 static_assert(sizeof(GroundVertex) == 8, "8-byte ground vertex");
+// Style-79 polar cap vertex (item 5c): ECEF position as SNORM16 in the tile's box (GroundTile::box), raster texture coordinate
+// as UNORM16 (cube-face mapping, buildPoleTile), half-float depth metres. OURS: 16-bit box quantisation (~9 m steps on a
+// 560 km cap cell, invisible at globe zooms) where GeoServices keeps float metres.
+struct PoleVertex { std::int16_t x, y, z, w; std::uint16_t u, v; std::uint16_t depth, pad; };
+static_assert(sizeof(PoleVertex) == 16, "16-byte pole vertex");
+// Pole tiles share VkGround with style-58 tiles under TileKey{kPoleKeyBase + face, x, y} (style-58 levels stay < 64).
+constexpr int kPoleKeyBase = 64;
 struct GroundTile {
     std::vector<GroundVertex> vertices;
     std::vector<std::uint16_t> indices;
@@ -84,8 +91,13 @@ struct GroundTile {
     bool hasRamp = false; float rampLo = 0, rampHi = 1;
     std::array<std::uint8_t, 256 * 4> ramp{};
     std::size_t skippedDirect = 0, missingMaterials = 0, depthVertices = 0;
+    // Style-79 pole tile (buildPoleTile): vertices are in poleVertices, box = ECEF centre (0..2) + half extents (3..5) metres.
+    bool ecef = false;
+    std::vector<PoleVertex> poleVertices;
+    double box[6] = {};
     std::size_t gpuBytes() const {
-        return vertices.size() * sizeof(GroundVertex) + indices.size() * 2 + raster.size() + climate.size() + palette.size() + ramp.size();
+        return vertices.size() * sizeof(GroundVertex) + poleVertices.size() * sizeof(PoleVertex) + indices.size() * 2 +
+               raster.size() + climate.size() + palette.size() + ramp.size();
     }
 };
 // DvMt asset bodies arrive gzip-compressed (magic 1f 8b, tmp/ground-mat/fetch.py); returns the bytes unchanged otherwise.
@@ -96,4 +108,12 @@ std::vector<std::uint64_t> groundMaterialIds(const std::uint8_t* vmp4, std::size
 // Decodes the tile (chapters 100 indexed + depth, 155, 154) and builds palette + ramp. material(id) = resolved material or
 // nullptr (missing asset: skipped like an unloaded material). Throws on malformed tiles.
 GroundTile buildGroundTile(const std::uint8_t* vmp4, std::size_t size, const std::function<const Material*(std::uint64_t)>& material);
+// Purpose: one style-79 polar cap cell (item 5c, owner "do al" list) for VkGround. APPLE (Codex summary 2026-12-17 lines 24-31,
+// tmp/codex-globe-light-summary.md; layout tmp/codex-ecef-layout-answer.md): level-3 cube cells x, y in {3, 4} of face 2
+// (north) / 5 (south); ch100 in ECEF metres (dv3d mode 1); ch155 raster, same palette/ramp path as style 58, no climate.
+// Texture coordinate (0x1b65f3b24/3e64): XYZ = P / (a, a, b); face 2 q = (-X/Z, -Y/Z), face 5 q = (-Y/Z, -X/Z);
+// S(t) = t >= 0 ? sqrt(1 + 3t)/2 : 1 - sqrt(1 - 3t)/2; uv = (8 S(q.x) - x, 1 - (8 S(q.y) - y)).
+// Verification: real s79 cells decode to Codex's counts/bounds (tmp/poles/ecef_probe); on-device UNVERIFIED.
+GroundTile buildPoleTile(const std::uint8_t* vmp4, std::size_t size, int face, int x, int y,
+                         const std::function<const Material*(std::uint64_t)>& material);
 }  // namespace iosmaps::core::ground

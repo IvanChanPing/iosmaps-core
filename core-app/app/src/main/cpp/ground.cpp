@@ -263,6 +263,7 @@ std::uint16_t toHalf(float f) {   // IEEE binary16, round to nearest, no NaN inp
 }
 std::uint8_t unorm8(float v) { return std::uint8_t(std::lround(std::clamp(v, 0.f, 1.f) * 255.f)); }
 }  // namespace
+static void finishMaterials(GroundTile& out, const MaterialRaster& raster, const std::function<const Material*(std::uint64_t)>& material);
 
 std::vector<std::uint8_t> gunzipIfNeeded(std::vector<std::uint8_t> body) {
     if (body.size() < 2 || body[0] != 0x1f || body[1] != 0x8b) return body;
@@ -345,6 +346,12 @@ GroundTile buildGroundTile(const std::uint8_t* vmp4, std::size_t size, const std
             out.climate[i * 2] = temperature->pixels[i]; out.climate[i * 2 + 1] = other->pixels[i];
         }
     }
+    finishMaterials(out, raster, material);
+    return out;
+}
+
+// Palette + ramp + raster images of a decoded tile (shared by style 58 and style 79).
+static void finishMaterials(GroundTile& out, const MaterialRaster& raster, const std::function<const Material*(std::uint64_t)>& material) {
     std::vector<const Material*> mats;
     const Material* rampMat = nullptr;
     for (const auto id : raster.material_ids) {
@@ -368,6 +375,59 @@ GroundTile buildGroundTile(const std::uint8_t* vmp4, std::size_t size, const std
         }
     }
     out.rasterW = raster.width; out.rasterH = raster.height; out.raster = raster.pixels;
+}
+
+GroundTile buildPoleTile(const std::uint8_t* vmp4, std::size_t size, int face, int cellX, int cellY,
+                         const std::function<const Material*(std::uint64_t)>& material) {
+    if (face != 2 && face != 5) throw Error("pole tile face must be 2 or 5");
+    GroundTile out;
+    out.ecef = true;
+    const auto ch100 = readTileChapter(vmp4, size, 100);
+    const auto ch155 = readTileChapter(vmp4, size, 155);
+    if (ch100.empty() || ch155.empty()) throw Error("pole tile without chapters 100/155");
+    const auto raster = decode_material_raster(ch155.data(), ch155.size());
+    const auto meshes = read_surface_meshes(ch100.data(), ch100.size(), nullptr, true);
+    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+    for (const auto& m : meshes) {
+        if (!m.ecef || m.material_id >= 256) continue;
+        for (std::size_t i = 0; i + 2 < m.ecef_xyz.size(); i += 3)
+            for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], double(m.ecef_xyz[i + k])); hi[k] = std::max(hi[k], double(m.ecef_xyz[i + k])); }
+    }
+    if (lo[0] > hi[0]) throw Error("pole tile without raster meshes");
+    for (int k = 0; k < 3; ++k) { out.box[k] = (hi[k] + lo[k]) / 2; out.box[3 + k] = std::max((hi[k] - lo[k]) / 2, 1.0); }
+    constexpr double a = 6378137.0, b = 6356752.314245179;
+    const auto S = [](double t) { return t >= 0 ? std::sqrt(1 + 3 * t) / 2 : 1 - std::sqrt(1 - 3 * t) / 2; };
+    const auto unorm16 = [](double v) { return std::uint16_t(std::lround(std::clamp(v, 0.0, 1.0) * 65535.0)); };
+    for (const auto& m : meshes) {
+        if (!m.ecef) continue;
+        if (m.material_id >= 256) { ++out.skippedDirect; continue; }
+        const std::size_t n = m.ecef_xyz.size() / 3;
+        if (n == 0 || m.indices.empty()) continue;
+        if (n > 65536) throw Error("pole mesh exceeds 16-bit indices");
+        GroundTile::Draw d;
+        d.firstIndex = std::uint32_t(out.indices.size());
+        d.indexCount = std::uint32_t(m.indices.size());
+        d.vertexOffset = std::int32_t(out.poleVertices.size());
+        for (std::size_t v = 0; v < n; ++v) {
+            const double P[3] = {m.ecef_xyz[v * 3], m.ecef_xyz[v * 3 + 1], m.ecef_xyz[v * 3 + 2]};
+            PoleVertex g{};
+            std::int16_t* q[3] = {&g.x, &g.y, &g.z};
+            for (int k = 0; k < 3; ++k)
+                *q[k] = std::int16_t(std::lround(std::clamp((P[k] - out.box[k]) / out.box[3 + k], -1.0, 1.0) * 32767.0));
+            g.w = 32767;
+            const double X = P[0] / a, Y = P[1] / a, Z = P[2] / b;
+            const double qx = face == 2 ? -X / Z : -Y / Z, qy = face == 2 ? -Y / Z : -X / Z;
+            g.u = unorm16(8 * S(qx) - cellX);
+            g.v = unorm16(1 - (8 * S(qy) - cellY));
+            const float depth = m.depth.empty() ? 0.f : m.depth[v];
+            if (depth > 0) ++out.depthVertices;
+            g.depth = toHalf(depth);
+            out.poleVertices.push_back(g);
+        }
+        for (const auto i : m.indices) out.indices.push_back(std::uint16_t(i));
+        out.draws.push_back(d);
+    }
+    finishMaterials(out, raster, material);   // no climate chapter on the caps (FC34 off): one palette column
     return out;
 }
 

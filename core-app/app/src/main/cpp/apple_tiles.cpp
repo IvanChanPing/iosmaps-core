@@ -269,7 +269,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
     m.stylesheetUrl = check.endpoint;
 
     bool haveBase = false, haveRoads = false, haveDetail = false, haveBuildings = false, havePois = false, havePoisV1 = false;
-    bool haveGeo = false, haveMaterials = false;
+    bool haveGeo = false, haveMaterials = false, havePoles = false;
     m.token = token;
     Tileset poisV1;
     for (const Field& field : records) {
@@ -289,6 +289,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
         else if (!havePoisV1 && rec.style == 13) { poisV1 = tilesetFrom(rec, 13, token); havePoisV1 = true; }
         else if (!haveGeo && rec.style == 66) { m.geolines = tilesetFrom(rec, 66, token); haveGeo = true; }
         else if (!haveMaterials && rec.style == 60) { m.materials = tilesetFrom(rec, 60, token); haveMaterials = true; }
+        else if (!havePoles && rec.style == 79) { m.poles = tilesetFrom(rec, 79, token); havePoles = true; }
     }
     if (!havePois && havePoisV1) m.pois = poisV1;
     if (!haveBase) throw ServiceError("manifest: no style-1 base tileset");
@@ -306,6 +307,12 @@ Request tileRequest(const Tileset& set, int z, int x, int y) {
                        {"Maps-Tile-Z", std::to_string(z)},
                        {"Maps-Tile-Style", style},
                        {"Maps-Auth-Token", set.auth}};
+    return request;
+}
+
+Request poleRequest(const Tileset& set, int face, int x, int y) {
+    Request request = tileRequest(set, 3, x, y);
+    for (auto& [name, value] : request.headers) if (name == "Maps-Tile-Style") value += "&f=" + std::to_string(face);
     return request;
 }
 

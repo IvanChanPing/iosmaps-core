@@ -1,0 +1,38 @@
+#version 450
+// ground_ecef.vert — style-79 polar cap ground (item 5c, Claude 2026-12-17): the iOS DaVinci cap meshes are ECEF metres
+// (dv3d coordinate mode 1), so no Mercator bending: the vertex is the SNORM position in its tile's ECEF box and the record's
+// MVP (globe::boxRecord = viewProj * Translate(box centre) * Scale(half extents), double on the CPU) takes it to clip.
+// APPLE (Codex summary line 32, INFERRED there): project 79 directly with viewProj, the 58 horizon clip and surface rotation,
+// no bending. The raster texture coordinate (cube-face mapping, ground.cpp buildPoleTile) and the linear water depth feed
+// the unchanged ground.frag. Verification: Actions shader compile; real cells host-checked (tmp/poles/pole_probe).
+layout(push_constant) uniform Push {
+    vec4 transform;   // unused for caps
+    vec4 rotation;    // 2x2 Android surface pre-rotation applied to clip.xy
+    vec4 color;       // ground.frag: x = climate on (0 here), y = ramp log2 low, z = ramp log2 high, w = ramp on
+    vec4 line;        // w = opacity
+    vec4 stripe;      // unused
+    vec4 view;        // x = record index
+} pc;
+struct TileRecord {
+    mat4 mvp;
+    vec4 latCoeffs;
+    vec4 scaleCoeffs;
+    vec4 controls[16];
+    vec4 earthCentreLocal;
+    vec4 boundsScale;
+};
+layout(std430, set = 0, binding = 0) readonly buffer Records { vec4 horizon; TileRecord records[]; };
+layout(location = 0) in vec4 position;    // SNORM x, y, z in the box (w unused)
+layout(location = 1) in vec2 texcoord;    // UNORM raster coordinate
+layout(location = 2) in vec2 depthPair;   // x = depth metres (half float), y = 0
+layout(location = 0) out vec2 uv;
+layout(location = 1) out float waterDepth;
+
+void main() {
+    TileRecord r = records[int(pc.view.x)];
+    uv = texcoord;
+    waterDepth = depthPair.x;
+    vec4 clip = r.mvp * vec4(position.xyz, 1.0);
+    clip.z = clip.w - dot(horizon, clip);
+    gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
+}

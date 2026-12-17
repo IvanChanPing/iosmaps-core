@@ -362,6 +362,16 @@ TileRecord tileRecord(const TileKey& tile, const View& v) {
     return r;
 }
 
+TileRecord boxRecord(const double centre[3], const double half[3], const View& v) {
+    TileRecord r{};
+    for (int col = 0; col < 3; ++col) {
+        V axis{0, 0, 0}; axis[std::size_t(col)] = 1;
+        for (int row = 0; row < 4; ++row) r.mvp[4*col+row] = float(rowDot(v.viewProj, row, axis)*half[col]);
+    }
+    for (int row = 0; row < 4; ++row) r.mvp[12+row] = float(rowDot(v.viewProj, row, read3(centre))+v.viewProj[12+row]);
+    return r;
+}
+
 void upClip(const TileKey& tile, const View& v, double out[4]) {
     const Frame f(tile, 0);
     for (int row = 0; row < 4; ++row) out[row] = rowDot(v.viewProj, row, f.axes[2]);

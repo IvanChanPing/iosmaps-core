@@ -50,6 +50,9 @@ struct Manifest {
     // Optional style 60 (DvMt material assets, "https://gspe19-ssl.ls.apple.com/asset/v3/material" + version): the globe
     // ground colours (item 5, ground.hpp). Absent = no ground (the style-1 areas stay).
     Tileset materials;
+    // Optional style 79 (DaVinci polar caps, item 5c): level-3 cube cells of face 2 (north) / 5 (south), ECEF meshes; the face
+    // travels as "&f=" in Maps-Tile-Style (Codex summary lines 25-26, GeoServices 0x19197007c / 0x190768df4). Absent = no caps.
+    Tileset poles;
     std::string token;          // manifest field 30 (asset access-key signing needs the raw value)
     std::size_t tokenBytes = 0;
     // Standard-map stylesheet (resource type 0, "default-<n>.styl", scale 1): <resource base>stylesheet/<name>, unsigned GET,
@@ -68,4 +71,6 @@ Request tileRequest(const Tileset& set, int z, int x, int y);
 // key = SHA-256("4cjLaD4jGRwlQ9U" + token + p3), IV 0, PKCS#7, "<path>?<query>&sid=<sid><ts><p3>")), ts = now + 4200 s,
 // sid = 40 random digits, p3 = 16 random letters/digits. Body may be gzip (caller inflates). Throws when style 60 is absent.
 Request materialRequest(const Manifest& m, std::uint64_t id);
+// One style-79 cap cell: tileRequest's form with "&f=<face>" appended to Maps-Tile-Style, z = 3.
+Request poleRequest(const Tileset& set, int face, int x, int y);
 }  // namespace iosmaps::core::apple

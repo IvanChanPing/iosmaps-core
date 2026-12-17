@@ -109,6 +109,14 @@ add_custom_command(OUTPUT "${output}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/solid_globe.vert"
     VERBATIM)
 list(APPEND IOSMAPS_SHADERS "${output}")
+# Style-79 polar cap ground vertex stage (ECEF boxes, shares ground.frag), item 5c.
+set(output "${IOSMAPS_SHADER_OUT}/ground_ecef.vert.inc")
+add_custom_command(OUTPUT "${output}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${IOSMAPS_SHADER_OUT}"
+    COMMAND "${IOSMAPS_GLSLC}" --target-env=vulkan1.1 -Werror -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ground_ecef.vert" -o "${output}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/ground_ecef.vert"
+    VERBATIM)
+list(APPEND IOSMAPS_SHADERS "${output}")
 add_custom_target(iosmaps_core_shaders DEPENDS ${IOSMAPS_SHADERS})
 # Star catalogue for the globe sky (S2): VectorKit 24B156's embedded sky/stars.bin (10000 x 3 float32, extracted
 # 2026-12-17, sha256 ccbd07a8...), embedded as C bytes for globe::starVertices (vk_renderer.cpp kSkyStars).

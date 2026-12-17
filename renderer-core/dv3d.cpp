@@ -54,8 +54,10 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
     r.p = 4;
     const auto version = r.get<std::uint32_t>();
     const auto flags = r.get<std::uint32_t>();
+    // Coordinate mode (GeoServices 24B156 0x1905f7384..73dc): 0 = Mercator tile units, 1 = ECEF metres (style-79 polar
+    // caps, Codex layout answer 2026-12-17 tmp/codex-ecef-layout-answer.md), anything else is an error.
     const std::uint8_t ecef = version > 16 ? r.get<std::uint8_t>() : 0;
-    if (ecef) throw DecodeError("dv3d ECEF branch not ported");
+    if (ecef > 1) throw DecodeError("dv3d coordinate mode");
     const auto nA = r.get<std::uint32_t>();
     r.get<std::uint32_t>();  // vertices of the compressed lists (not decoded here)
     std::uint32_t depthBias = 0; float depthBase = 0, depthScale = 0;   // DepthDequantizer::readInfo 0x192f8f3a4
@@ -64,16 +66,33 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
         const float t = float(std::uint32_t(depthBias + std::uint32_t(q))) * depthScale;
         return depthBase > 1 ? std::pow(depthBase, t) : t;
     };
-    const auto xyBits = r.get<std::uint16_t>(), xyScaleBits = r.get<std::uint16_t>();
-    const auto xyOffset = r.get<std::int32_t>();
+    // Mode 0: the 24-byte Mercator descriptor. Mode 1 replaces it (0x192f8f244..f39c): 3 x (i32 offset, u16 bits), a
+    // u32 height bias only WITHOUT the depth header, u8 exponent, i32 x 3 origin; P = fma(float(int32(off + raw)), S,
+    // float(origin) * S) with S = float(int32(1 << exponent)), in ECEF metres (float, as GeoServices).
+    std::int32_t eOff[3] = {}; std::uint16_t eBits[3] = {}; float eS = 1, eOrigin[3] = {};
+    if (ecef) {
+        for (int k = 0; k < 3; ++k) { eOff[k] = r.get<std::int32_t>(); eBits[k] = r.get<std::uint16_t>(); }
+        if (!(flags & 4)) r.get<std::uint32_t>();   // height bias (scalar type 6; the ground does not use it)
+        const auto exponent = r.get<std::uint8_t>();
+        if (exponent > 30) throw DecodeError("dv3d ECEF exponent");
+        eS = float(std::int32_t(1u << exponent));
+        for (int k = 0; k < 3; ++k) eOrigin[k] = float(r.get<std::int32_t>()) * eS;
+        if (nA) throw DecodeError("dv3d ECEF direct vertices not ported (only list-B tmesh caps seen)");
+    }
+    const auto ecefCoord = [&](int k, std::int32_t raw) {
+        return std::fma(float(std::int32_t(std::uint32_t(eOff[k]) + std::uint32_t(raw))), eS, eOrigin[k]);
+    };
+    (void)eBits;
+    const auto xyBits = ecef ? std::uint16_t(0) : r.get<std::uint16_t>(), xyScaleBits = ecef ? std::uint16_t(1) : r.get<std::uint16_t>();
+    const auto xyOffset = ecef ? std::int32_t(0) : r.get<std::int32_t>();
     // Purpose: retain the Mercator height contract for both mesh lists and mgcl.
     // Invocation: every tag-100 decode. Contract: tile-local Z, no street datum
     // subtraction; XY and existing MAP consumers remain byte-for-byte unchanged.
     // Verification: real-tile material ranges in verify_surface_z.
-    const auto zMin = r.get<std::int16_t>(), zMax = r.get<std::int16_t>();
-    const float zDiv = r.get<float>();
-    const auto zBits = r.get<std::uint16_t>(), zScaleBits = r.get<std::uint16_t>();
-    const auto zOffset = r.get<std::int32_t>();
+    const auto zMin = ecef ? std::int16_t(0) : r.get<std::int16_t>(), zMax = ecef ? std::int16_t(0) : r.get<std::int16_t>();
+    const float zDiv = ecef ? 1.f : r.get<float>();
+    const auto zBits = ecef ? std::uint16_t(0) : r.get<std::uint16_t>(), zScaleBits = ecef ? std::uint16_t(1) : r.get<std::uint16_t>();
+    const auto zOffset = ecef ? std::int32_t(0) : r.get<std::int32_t>();
     if (zScaleBits == 0 || zScaleBits > 32 || !std::isfinite(zDiv) || zDiv <= 0)
         throw DecodeError("dv3d z scale");
     const auto height = [&](std::int32_t raw) {
@@ -187,6 +206,7 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
             if (mesh >= meshes.size()) {
                 const std::size_t kb = mesh - meshes.size();
                 if (kb >= logicalB.size()) {                      // polyline follows expanded logical mesh table
+                    if (ecef) continue;                           // OURS: ECEF polylines not ported (none on the caps)
                     if (!poly_tried) {
                         poly_tried = true;
                         if (mgcl.second) {
@@ -215,7 +235,8 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
                     out.push_back(std::move(s));
                     continue;
                 }
-                SurfaceMesh s; s.attributes = materials[mat]; s.z_div = zDiv; s.material_id = materialIds[mat];
+                SurfaceMesh s; s.attributes = materials[mat]; s.z_div = zDiv; s.material_id = materialIds[mat]; s.ecef = ecef != 0;
+                if (ecef && !indexed) throw DecodeError("dv3d ECEF meshes need the indexed output");
                 const auto& range = logicalB[kb];
                 const auto& tm = decodedB.at(range.blob);
                 if (indexed) {
@@ -229,9 +250,14 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
                             const auto v = static_cast<std::size_t>(tm.triangles[ti][c3]);
                             if (v >= tm.positions.size()) throw DecodeError("dv3d tmesh vertex range");
                             if (local[v] == UINT32_MAX) {
+                                if (ecef) {   // 0x1905f8410..860c: same fma as list A on the offset-adjusted tmesh triplet
+                                    local[v] = std::uint32_t(s.ecef_xyz.size() / 3);
+                                    for (int k = 0; k < 3; ++k) s.ecef_xyz.push_back(ecefCoord(k, std::int32_t(tm.positions[v][std::size_t(k)])));
+                                } else {
                                 local[v] = std::uint32_t(s.vertices.size() / 2);
                                 s.vertices.push_back((xyOffset + tm.positions[v][0]) * xyScale);
                                 s.vertices.push_back((xyOffset + tm.positions[v][1]) * xyScale);
+                                }
                                 if (depthAttr && (flags & 4)) {
                                     const bool present = depthAttr->present.empty() || depthAttr->present[v];
                                     s.depth.push_back(present ? depthMetres(depthAttr->values[v]) : 0.f);
@@ -267,7 +293,7 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
             out.push_back(std::move(s));
         }
     }
-    if (trees != nullptr) {
+    if (trees != nullptr && !ecef) {
         // Trees (Claude 2026-12-04): readRenderableTransforms then _decodeDaVinciRenderables follow the attributed table.
         try {
             std::vector<std::vector<TreeInstance>> byRenderable;

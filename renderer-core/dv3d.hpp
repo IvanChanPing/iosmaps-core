@@ -29,6 +29,10 @@ struct SurfaceMesh {
     std::uint64_t material_id = 0;
     std::vector<float> vertices, depth;
     std::vector<std::uint32_t> indices;
+    // ECEF coordinate mode (style-79 polar caps, dv3d.cpp): indexed vertices are x,y,z ECEF metres in ecef_xyz instead of
+    // `vertices`; indices and depth refer to them.
+    bool ecef = false;
+    std::vector<float> ecef_xyz;
 };
 // iOS 3D trees / instanced library models (Claude 2026-12-04). One instance of a DVas model placed by the ch100 tail:
 // GeoServices _readDaVinci3DData -> readRenderableTransforms 0x192f95a14 (u32 n, f32 scaleMin, f32 scaleMax, u16 rotBits,
