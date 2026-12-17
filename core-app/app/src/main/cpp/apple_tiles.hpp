@@ -47,6 +47,10 @@ struct Manifest {
     // Optional style 66 (DaVinci centre-line roads, VectorKit World 0x1b688ab64): only its GeographicLineType (161)
     // latitude lines are used, on the globe (mesh.cpp buildGeoLineMesh). Absent = no latitude lines.
     Tileset geolines;
+    // Optional style 60 (DvMt material assets, "https://gspe19-ssl.ls.apple.com/asset/v3/material" + version): the globe
+    // ground colours (item 5, ground.hpp). Absent = no ground (the style-1 areas stay).
+    Tileset materials;
+    std::string token;          // manifest field 30 (asset access-key signing needs the raw value)
     std::size_t tokenBytes = 0;
     // Standard-map stylesheet (resource type 0, "default-<n>.styl", scale 1): <resource base>stylesheet/<name>, unsigned GET,
     // body must match the manifest SHA-1. Verified live 2026-12-10 (JOURNAL "SLICE 2 FACTS").
@@ -59,4 +63,9 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size);
 
 struct Request { std::string url; net::Headers headers; };
 Request tileRequest(const Tileset& set, int z, int x, int y);
+// One DvMt material asset (style 60): <endpoint>/<id>/<version>?style=60&preflight=2&sid=..&accessKey=.. — the signing the
+// old app used and tmp/ground-mat/fetch.py re-verified live 2026-12-17 (15 assets): accessKey = ts_p3_Base64(AES-256-CBC(
+// key = SHA-256("4cjLaD4jGRwlQ9U" + token + p3), IV 0, PKCS#7, "<path>?<query>&sid=<sid><ts><p3>")), ts = now + 4200 s,
+// sid = 40 random digits, p3 = 16 random letters/digits. Body may be gzip (caller inflates). Throws when style 60 is absent.
+Request materialRequest(const Manifest& m, std::uint64_t id);
 }  // namespace iosmaps::core::apple

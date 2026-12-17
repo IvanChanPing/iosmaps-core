@@ -47,7 +47,7 @@ struct Bits {
 };
 }  // namespace
 
-std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size_t size, TreeResult* trees) {
+std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size_t size, TreeResult* trees, bool indexed) {
     Bytes r{data, size};
     r.need(4);
     if (std::memcmp(data, "DVdv", 4) != 0) throw DecodeError("dv3d magic");
@@ -58,7 +58,12 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
     if (ecef) throw DecodeError("dv3d ECEF branch not ported");
     const auto nA = r.get<std::uint32_t>();
     r.get<std::uint32_t>();  // vertices of the compressed lists (not decoded here)
-    if (flags & 4) r.skip(12);  // DepthDequantizer::readInfo: 3 x u32
+    std::uint32_t depthBias = 0; float depthBase = 0, depthScale = 0;   // DepthDequantizer::readInfo 0x192f8f3a4
+    if (flags & 4) { depthBias = r.get<std::uint32_t>(); depthBase = r.get<float>(); depthScale = r.get<float>(); }
+    const auto depthMetres = [&](std::int32_t q) {
+        const float t = float(std::uint32_t(depthBias + std::uint32_t(q))) * depthScale;
+        return depthBase > 1 ? std::pow(depthBase, t) : t;
+    };
     const auto xyBits = r.get<std::uint16_t>(), xyScaleBits = r.get<std::uint16_t>();
     const auto xyOffset = r.get<std::int32_t>();
     // Purpose: retain the Mercator height contract for both mesh lists and mgcl.
@@ -105,9 +110,10 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
     for (auto& v : idx) v = r.get<std::uint16_t>();
     // _readMaterials: u16 count; record u8 flags (bit0 = 8-byte id), u8 nAttr, nAttr x (u16 id, u32 value)
     std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> materials(r.get<std::uint16_t>());
+    std::vector<std::uint64_t> materialIds;
     for (auto& m : materials) {
         if (!(r.get<std::uint8_t>() & 1)) throw DecodeError("dv3d material without id not ported");
-        r.skip(8);
+        materialIds.push_back(r.get<std::uint64_t>());
         const auto na = r.get<std::uint8_t>();
         for (unsigned k = 0; k < na; ++k) { auto id = r.get<std::uint16_t>(); m.emplace_back(id, r.get<std::uint32_t>()); }
     }
@@ -209,9 +215,33 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
                     out.push_back(std::move(s));
                     continue;
                 }
-                SurfaceMesh s; s.attributes = materials[mat]; s.z_div = zDiv;
+                SurfaceMesh s; s.attributes = materials[mat]; s.z_div = zDiv; s.material_id = materialIds[mat];
                 const auto& range = logicalB[kb];
                 const auto& tm = decodedB.at(range.blob);
+                if (indexed) {
+                    // Compact the range's vertices (first use order) so a GPU mesh can keep 16-bit indices per mesh.
+                    const TMesh::Attribute* depthAttr = nullptr;
+                    for (const auto& at : tm.attributes)
+                        if (at.geo_type == 7 && at.components == 1 && at.values.size() == tm.positions.size()) depthAttr = &at;
+                    std::vector<std::uint32_t> local(tm.positions.size(), UINT32_MAX);
+                    for (std::size_t ti = range.first; ti < range.first + range.count; ++ti)
+                        for (int c3 = 0; c3 < 3; ++c3) {
+                            const auto v = static_cast<std::size_t>(tm.triangles[ti][c3]);
+                            if (v >= tm.positions.size()) throw DecodeError("dv3d tmesh vertex range");
+                            if (local[v] == UINT32_MAX) {
+                                local[v] = std::uint32_t(s.vertices.size() / 2);
+                                s.vertices.push_back((xyOffset + tm.positions[v][0]) * xyScale);
+                                s.vertices.push_back((xyOffset + tm.positions[v][1]) * xyScale);
+                                if (depthAttr && (flags & 4)) {
+                                    const bool present = depthAttr->present.empty() || depthAttr->present[v];
+                                    s.depth.push_back(present ? depthMetres(depthAttr->values[v]) : 0.f);
+                                }
+                            }
+                            s.indices.push_back(local[v]);
+                        }
+                    out.push_back(std::move(s));
+                    continue;
+                }
                 for (std::size_t ti = range.first; ti < range.first + range.count; ++ti)
                     for (int c3 = 0; c3 < 3; ++c3) {
                         const auto& p = tm.positions[static_cast<std::size_t>(tm.triangles[ti][c3])];
@@ -224,7 +254,7 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
             const auto& m = meshes[mesh];
             if (m.type != 0) continue;  // only triangle lists observed in list A of real tiles
             if (std::size_t{m.istart} + m.icount > idx.size()) throw DecodeError("dv3d index range");
-            SurfaceMesh s; s.attributes = materials[mat]; s.z_div = zDiv;
+            SurfaceMesh s; s.attributes = materials[mat]; s.z_div = zDiv; s.material_id = materialIds[mat];
             for (std::uint32_t i = 0; i + 2 < m.icount; i += 3) {
                 for (int c = 0; c < 3; ++c) {
                     const auto v = std::size_t{m.vstart} + idx[m.istart + i + c];

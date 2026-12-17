@@ -6,6 +6,7 @@
 #include "coverage_plan.hpp"
 #include "diag.hpp"
 #include "globe.hpp"
+#include "ground.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
 #include "net.hpp"
@@ -149,6 +150,7 @@ struct Built {
     bool diskSaved;                            // build only: the built file is on disk, raw bytes can go
 };
 std::vector<Built> built;          // results waiting for the render thread
+void groundWorker();               // globe ground worker (item 5), defined after globeDataTiles; started by load()
 std::string cacheDir;              // <app cache>/tiles; empty = disk cache off. Set in start() before any worker exists.
 // Per-second pipeline counters (guarded by mutex; the render thread logs and resets them).
 struct Counters {
@@ -742,6 +744,7 @@ void load() {
         for (int i = 0; i < kFetchThreads; ++i) std::thread(netWorker).detach();
         static_assert(kLocalThreads >= 2, "geometry and optional labels require independent roles");
         for (int i = 0; i < kLocalThreads; ++i) std::thread(localWorker, i == kLocalThreads - 1).detach();
+        std::thread(groundWorker).detach();   // globe ground (item 5), idle until a globe frame wants ground tiles
         diag::log("tile workers started count=%d local=%d disk cache=%s", kFetchThreads, kLocalThreads,
                   cacheDir.empty() ? "off" : cacheDir.c_str());
         // From here this thread only renews the manifest + token when workers report repeated refusals (process lifetime).
@@ -846,6 +849,124 @@ std::vector<TileKey> globeDataTiles(const globe::View& view) {
         if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
     }
     return out;
+}
+
+// ---- globe ground (item 5, owner "do al" list, 2026-12-17) ---------------------------------------------------------
+// Purpose: iOS DaVinci land/ocean colours on the globe (ground.hpp builds, ground_gpu.hpp draws). Style-58 ground tiles +
+// their DvMt (style-60) material assets. OURS: one dedicated worker so ground never waits behind or delays map tiles; the
+// raw tile and every DvMt asset are kept in cacheDir (trimDisk bounds them with everything else).
+// Invocation: the render thread publishes groundWanted (keys a globe frame draws that are not on the GPU, centre first);
+// groundWorker builds the first one that is neither busy nor failed and hands it back through groundBuilt; the render
+// thread uploads it. Contract: all four containers guarded by `mutex`; a failed key is retried only after a new manifest.
+// Verification: auto-uploaded "ground built/upload" log lines; colours checked on the host (hostcheck/ground_check.cpp).
+std::vector<TileKey> groundWanted;
+std::set<TileKey> groundBusy, groundFailed;
+std::vector<std::pair<TileKey, std::shared_ptr<const ground::GroundTile>>> groundBuilt;
+std::uint64_t groundRevision = 0;
+
+std::vector<std::uint8_t> readWholeFile(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return {};
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), {});
+}
+void writeWholeFile(const std::string& path, const std::vector<std::uint8_t>& bytes) {
+    if (path.empty()) return;
+    const std::string tmp = path + ".tmp";
+    { std::ofstream out(tmp, std::ios::binary); out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())); if (!out) return; }
+    std::rename(tmp.c_str(), path.c_str());
+}
+
+void groundWorker() {
+    pthread_setname_np(pthread_self(), "core-ground");
+    std::map<std::uint64_t, std::vector<std::uint8_t>> assets;                 // DvMt bytes by id (this manifest version)
+    std::map<std::pair<std::uint64_t, int>, std::unique_ptr<ground::Material>> resolved;   // (id, zoom)
+    std::string assetVersion;
+    for (;;) {
+        TileKey key;
+        std::shared_ptr<const apple::Manifest> svc;
+        {
+            std::unique_lock<std::mutex> l(mutex);
+            const auto next = [&]() -> const TileKey* {
+                for (const auto& k : groundWanted) if (!groundBusy.count(k) && !groundFailed.count(k)) return &k;
+                return nullptr;
+            };
+            changed.wait(l, [&] { return service && !manifestRefreshWanted && next(); });
+            key = *next();
+            groundBusy.insert(key);
+            svc = service;
+        }
+        const auto t0 = Clock::now();
+        const auto wanted = [key] {
+            std::lock_guard<std::mutex> l(mutex);
+            return std::find(groundWanted.begin(), groundWanted.end(), key) != groundWanted.end();
+        };
+        try {
+            if (svc->detail.endpoint.empty() || svc->materials.endpoint.empty()) throw ground::Error("manifest without style 58/60");
+            if (assetVersion != svc->materials.version) { assets.clear(); resolved.clear(); assetVersion = svc->materials.version; }
+            char name[160];
+            std::snprintf(name, sizeof name, "/ground-%s-%d-%u-%u.vmp4", svc->detail.version.c_str(), key.z, key.x, key.y);
+            const std::string tilePath = cacheDir.empty() ? std::string() : cacheDir + name;
+            std::vector<std::uint8_t> raw = tilePath.empty() ? std::vector<std::uint8_t>() : readWholeFile(tilePath);
+            bool fromDisk = !raw.empty();
+            if (raw.empty()) {
+                const auto request = apple::tileRequest(svc->detail, key.z, static_cast<int>(key.x), static_cast<int>(key.y));
+                char what[64]; std::snprintf(what, sizeof what, "ground %d/%u/%u style 58", key.z, key.x, key.y);
+                auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, [&] { return !wanted(); });
+                if (r.cancelled) { std::lock_guard<std::mutex> l(mutex); groundBusy.erase(key); continue; }
+                if (r.status != 200) throw ground::Error("tile HTTP " + std::to_string(r.status) + " " + r.error);
+                raw = std::move(r.body);
+                writeWholeFile(tilePath, raw);
+            } else {
+                utimensat(AT_FDCWD, tilePath.c_str(), nullptr, 0);   // LRU order for trimDisk
+            }
+            std::size_t fetched = 0, failedAssets = 0;
+            for (const auto id : ground::groundMaterialIds(raw.data(), raw.size())) {
+                if (assets.count(id)) continue;
+                char asset[160];
+                std::snprintf(asset, sizeof asset, "/dvmt-%s-%016llx.bin", assetVersion.c_str(), static_cast<unsigned long long>(id));
+                const std::string assetPath = cacheDir.empty() ? std::string() : cacheDir + asset;
+                std::vector<std::uint8_t> bytes = assetPath.empty() ? std::vector<std::uint8_t>() : readWholeFile(assetPath);
+                if (bytes.empty()) {
+                    const auto request = apple::materialRequest(*svc, id);
+                    char what[64]; std::snprintf(what, sizeof what, "dvmt %016llx", static_cast<unsigned long long>(id));
+                    auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, [&] { return !wanted(); });
+                    if (r.cancelled) break;
+                    if (r.status == 200) {
+                        bytes = ground::gunzipIfNeeded(std::move(r.body));
+                        if (bytes.size() >= 4 && std::memcmp(bytes.data(), "DvMt", 4) == 0) { writeWholeFile(assetPath, bytes); ++fetched; }
+                        else { diag::log("ground dvmt %016llx not a DvMt body (%zu bytes)", static_cast<unsigned long long>(id), bytes.size()); bytes.clear(); }
+                    } else diag::log("ground dvmt %016llx HTTP %ld %s", static_cast<unsigned long long>(id), r.status, r.error.c_str());
+                }
+                if (bytes.empty()) { ++failedAssets; continue; }   // missing material: skipped like an unloaded one
+                assets[id] = std::move(bytes);
+            }
+            if (!wanted()) { std::lock_guard<std::mutex> l(mutex); groundBusy.erase(key); continue; }
+            const int zoom = key.z;   // OURS: DvMt zoom ranges read at the data tile level (~ the style zoom on the globe)
+            auto tile = std::make_shared<ground::GroundTile>(ground::buildGroundTile(raw.data(), raw.size(), [&](std::uint64_t id) -> const ground::Material* {
+                const auto bytes = assets.find(id);
+                if (bytes == assets.end()) return nullptr;
+                auto& slot = resolved[{id, zoom}];
+                if (!slot) slot = std::make_unique<ground::Material>(ground::resolve(bytes->second.data(), bytes->second.size(), ground::kGlobeClient, zoom));
+                return slot.get();
+            }));
+            diag::log("ground built %d/%u/%u disk=%d bytes=%zu draws=%zu vertices=%zu depthVertices=%zu raster=%dx%d climate=%dx%d palette=%dx%d ramp=%d missingMaterials=%zu dvmtFetched=%zu dvmtFailed=%zu skippedDirect=%zu gpuBytes=%zu ms=%.0f",
+                      key.z, key.x, key.y, fromDisk ? 1 : 0, raw.size(), tile->draws.size(), tile->vertices.size(), tile->depthVertices,
+                      tile->rasterW, tile->rasterH, tile->climateW, tile->climateH, tile->paletteW, tile->paletteH, tile->hasRamp ? 1 : 0,
+                      tile->missingMaterials, fetched, failedAssets, tile->skippedDirect, tile->gpuBytes(), msSince(t0));
+            {
+                std::lock_guard<std::mutex> l(mutex);
+                groundBuilt.emplace_back(key, std::move(tile));
+                groundBusy.erase(key);
+                dirty = true;
+            }
+            changed.notify_all();
+        } catch (const std::exception& ex) {
+            diag::log("ERROR ground %d/%u/%u: %s", key.z, key.x, key.y, ex.what());
+            std::lock_guard<std::mutex> l(mutex);
+            groundBusy.erase(key);
+            groundFailed.insert(key);
+        }
+    }
 }
 
 // ---- process diagnostics (once a second / every 5 s on the render thread) -------------------------------------------
@@ -1187,6 +1308,40 @@ void renderLoop() {
         std::shared_ptr<const apple::Manifest> svc;
         std::uint64_t revision;
         { std::lock_guard<std::mutex> l(mutex); svc = service; revision = serviceRevision; }
+        // Globe ground (item 5): the style-58 resource tile of each globe data tile, centre first; built tiles arriving from
+        // groundWorker are uploaded here; keys not on the GPU are published as wanted. Flat frames want and draw none.
+        {
+            std::vector<TileKey> groundKeys;
+            if (globeOn && svc && !svc->detail.coverage.empty() && !svc->materials.endpoint.empty())
+                for (const auto& k : data) {
+                    // Style 58 starts at level 1 (coverage mask 0x3fffe): a z0 data tile is covered by its four z1 children.
+                    const std::vector<TileKey> want = k.z > 0 ? std::vector<TileKey>{k} :
+                        std::vector<TileKey>{{1, 0, 0}, {1, 1, 0}, {1, 0, 1}, {1, 1, 1}};
+                    for (const auto& w : want) {
+                        int rz; std::uint32_t rx, ry;
+                        if (!apple::resourceTile(svc->detail, w.z, w.x, w.y, rz, rx, ry)) continue;
+                        const TileKey g{rz, rx, ry};
+                        if (std::find(groundKeys.begin(), groundKeys.end(), g) == groundKeys.end()) groundKeys.push_back(g);
+                    }
+                }
+            std::vector<std::pair<TileKey, std::shared_ptr<const ground::GroundTile>>> arrived;
+            { std::lock_guard<std::mutex> l(mutex); arrived.swap(groundBuilt); }
+            for (const auto& [k, tile] : arrived) {
+                std::string why;
+                const auto g0 = Clock::now();
+                const bool ok = renderer->uploadGround(k, *tile, why);
+                diag::log("ground upload %d/%u/%u %s bytes=%zu ms=%.1f resident=%zu MB=%.1f %s", k.z, k.x, k.y, ok ? "ok" : "FAILED",
+                          tile->gpuBytes(), msSince(g0), renderer->groundTiles(), renderer->groundBytes() / 1048576.0, why.c_str());
+            }
+            std::vector<TileKey> missing;
+            for (const auto& k : groundKeys) if (!renderer->hasGround(k)) missing.push_back(k);
+            {
+                std::lock_guard<std::mutex> l(mutex);
+                if (groundRevision != revision) { groundRevision = revision; groundFailed.clear(); }
+                if (missing != groundWanted) { groundWanted = std::move(missing); changed.notify_all(); }
+            }
+            renderer->setGroundKeys(std::move(groundKeys));
+        }
         if (committedRevision != revision) {
             committedPlaces.clear();
             haveLastCam = false; committedRevision = revision;

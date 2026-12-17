@@ -42,4 +42,6 @@ VectorTile decodeVectorTile(const std::uint8_t* data, std::size_t size, unsigned
 // Invocation: style-58 local worker and Actions host check. Contract: first matching chapter, empty if absent;
 // malformed envelopes/compression throw DecodeError under the same 32 MiB chapter bound as base/roads.
 std::vector<std::uint8_t> readTileChapter(const std::uint8_t* data, std::size_t size, unsigned tag);
+// Every chapter with `tag`, in table order (style-58 ground tiles carry two chapter-154 climate rasters).
+std::vector<std::vector<std::uint8_t>> readTileChapters(const std::uint8_t* data, std::size_t size, unsigned tag);
 }  // namespace iosmaps::core

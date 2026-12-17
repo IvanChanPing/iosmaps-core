@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-17 22:33 — The zoomed-out globe now shows Apple's own land and ocean colours, like iOS: green land, sandy deserts, white ice, light blue shallow seas and darker blue deep ocean that follows the real sea floor (from Apple's 3D ground data and colour materials). Shading and the polar caps come later.
 - 2026-12-17 21:58 — The dashed tropic and polar-circle lines on the globe now keep the same dash size and thickness everywhere, instead of thick dashes on one side and tiny dots on the other; roads and other lines on the globe also keep a steady width.
 - 2026-12-17 20:33 — Globe names stay on their places while you drag: they no longer fly off to the wrong part of the world and vanish; names on the far side hide until they come back round.
 - 2026-12-17 20:22 — The zoomed-out globe now shows the continent and ocean names (North America, North Atlantic Ocean, Africa ...) sitting on the globe and upright on screen, like iOS; names on the far side are hidden.

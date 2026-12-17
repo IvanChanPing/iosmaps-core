@@ -12,6 +12,7 @@
 #include "label_gpu.hpp"
 #include "tile_fade.hpp"
 #include "draw_culling.hpp"
+#include "ground_gpu.hpp"
 #include <android/native_window.h>
 #include <volk.h>
 #include <chrono>
@@ -47,6 +48,16 @@ public:
     // behind, no screen-rect clips, no labels yet (S4). Verification: Actions globe_check + emulator globe screenshots.
     void setGlobe(const globe::View* view) { globeOn_ = view != nullptr; if (view) globeView_ = *view; }
     void setGlobeCap(std::uint32_t argb) { globeCapArgb_ = argb; }   // north polar cap of the globe ground (styled water)
+    // Globe ground (item 5, ground_gpu.hpp): iOS DaVinci land/ocean colours from style-58 tiles. core uploads built tiles and
+    // names the keys a globe frame draws; drawTiles paints them right after the base-area pass (they cover the style-1
+    // areas where present; lines, roads, latitude lines and labels stay on top). Missing keys leave the style-1 areas.
+    bool uploadGround(const TileKey& key, const ground::GroundTile& tile, std::string& error) {
+        return ground_ && ground_->upload(key, tile, frameNumber_, error);
+    }
+    bool hasGround(const TileKey& key) const { return ground_ && ground_->has(key); }
+    void setGroundKeys(std::vector<TileKey> keys) { groundKeys_ = std::move(keys); }
+    std::size_t groundBytes() const { return ground_ ? ground_->bytes() : 0; }
+    std::size_t groundTiles() const { return ground_ ? ground_->tileCount() : 0; }
     // Sky (S2) colours from the style query {5:7}: mid = PID 92 (sky fill), horizon = PID 238 (iOS SkyLogic).
     void setSkyColours(std::uint32_t midArgb, std::uint32_t horizonArgb) { skyMidArgb_ = midArgb; skyHorizonArgb_ = horizonArgb; }
     enum class Result { Presented, Retry, Recreate, Failed };
@@ -217,6 +228,11 @@ private:
     GlobeFrame globeFrames_[2];
     std::size_t globeOverflowLogged_ = 0;
     std::unique_ptr<VkLabels> labels_;
+    std::unique_ptr<VkGround> ground_;
+    std::vector<TileKey> groundKeys_;
+    std::vector<std::pair<TileKey, std::uint32_t>> groundDraw_;   // this frame's (key, globe record index)
+    static constexpr std::size_t kGroundKeep = 32;               // OURS: resident ground tiles (~1.4 MB each at z1)
+    static constexpr std::size_t kGroundBudget = 64u << 20;
     struct Frame { VkCommandPool pool = VK_NULL_HANDLE; VkCommandBuffer cmd = VK_NULL_HANDLE; VkSemaphore acquired = VK_NULL_HANDLE; VkFence fence = VK_NULL_HANDLE; };
     Frame frames_[2];
     std::uint32_t frame_ = 0;

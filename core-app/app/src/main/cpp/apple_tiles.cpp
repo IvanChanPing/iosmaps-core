@@ -4,6 +4,10 @@
 #include <openssl/hmac.h>
 #include <openssl/sha.h>
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <ctime>
+#include <random>
 #include <vector>
 
 namespace iosmaps::core::apple {
@@ -265,7 +269,8 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
     m.stylesheetUrl = check.endpoint;
 
     bool haveBase = false, haveRoads = false, haveDetail = false, haveBuildings = false, havePois = false, havePoisV1 = false;
-    bool haveGeo = false;
+    bool haveGeo = false, haveMaterials = false;
+    m.token = token;
     Tileset poisV1;
     for (const Field& field : records) {
         const Record rec = readRecord(field);
@@ -283,6 +288,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
         else if (!havePois && rec.style == 68) { m.pois = tilesetFrom(rec, 68, token); havePois = true; }
         else if (!havePoisV1 && rec.style == 13) { poisV1 = tilesetFrom(rec, 13, token); havePoisV1 = true; }
         else if (!haveGeo && rec.style == 66) { m.geolines = tilesetFrom(rec, 66, token); haveGeo = true; }
+        else if (!haveMaterials && rec.style == 60) { m.materials = tilesetFrom(rec, 60, token); haveMaterials = true; }
     }
     if (!havePois && havePoisV1) m.pois = poisV1;
     if (!haveBase) throw ServiceError("manifest: no style-1 base tileset");
@@ -301,6 +307,50 @@ Request tileRequest(const Tileset& set, int z, int x, int y) {
                        {"Maps-Tile-Style", style},
                        {"Maps-Auth-Token", set.auth}};
     return request;
+}
+
+Request materialRequest(const Manifest& m, std::uint64_t id) {
+    if (m.materials.endpoint.empty() || m.materials.version.empty() || m.token.empty())
+        throw ServiceError("manifest: no style-60 material assets");
+    const std::string url = m.materials.endpoint + "/" + std::to_string(id) + "/" + m.materials.version;
+    const std::string query = "style=60&preflight=2";
+    const auto scheme = url.find("://");
+    const auto slash = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
+    if (slash == std::string::npos) throw ServiceError("manifest: material URL without path");
+    const std::string path = url.substr(slash);
+    std::random_device rd;
+    std::mt19937_64 rng((std::uint64_t(rd()) << 32) ^ rd());
+    static const char digits[] = "0123456789";
+    static const char alnum[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    std::string sid, p3;
+    for (int i = 0; i < 40; ++i) sid += digits[rng() % 10];
+    for (int i = 0; i < 16; ++i) p3 += alnum[rng() % 62];
+    const std::string ts = std::to_string(static_cast<long long>(std::time(nullptr)) + 4200);
+    const std::string plain = path + "?" + query + "&sid=" + sid + ts + p3;
+    std::uint8_t key[SHA256_DIGEST_LENGTH];
+    const std::string salted = "4cjLaD4jGRwlQ9U" + m.token + p3;
+    SHA256(reinterpret_cast<const std::uint8_t*>(salted.data()), salted.size(), key);
+    std::uint8_t iv[16] = {};
+    std::vector<std::uint8_t> cipher(plain.size() + 32);
+    int n1 = 0, n2 = 0;
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    const bool ok = ctx && EVP_EncryptInit_ex(ctx, EVP_aes_256_cbc(), nullptr, key, iv) == 1 &&
+        EVP_EncryptUpdate(ctx, cipher.data(), &n1, reinterpret_cast<const std::uint8_t*>(plain.data()), static_cast<int>(plain.size())) == 1 &&
+        EVP_EncryptFinal_ex(ctx, cipher.data() + n1, &n2) == 1;
+    if (ctx) EVP_CIPHER_CTX_free(ctx);
+    if (!ok) throw ServiceError("material access key: AES failed");
+    const std::size_t bytes = static_cast<std::size_t>(n1 + n2);
+    std::string b64(4 * ((bytes + 2) / 3) + 1, '\0');
+    b64.resize(EVP_EncodeBlock(reinterpret_cast<std::uint8_t*>(&b64[0]), cipher.data(), bytes));
+    const std::string access = ts + "_" + p3 + "_" + b64;
+    std::string encoded;   // urllib quote(safe=''): keep A-Z a-z 0-9 _ . - ~
+    for (const unsigned char c : access) {
+        if (std::isalnum(c) || c == '_' || c == '.' || c == '-' || c == '~') encoded += static_cast<char>(c);
+        else { char h[4]; std::snprintf(h, sizeof h, "%%%02X", c); encoded += h; }
+    }
+    Request r;
+    r.url = url + "?" + query + "&sid=" + sid + "&accessKey=" + encoded;
+    return r;
 }
 
 // Same steps as TiledGEOResourceFetcher::resourceTileForTile (JOURNAL "SLICE 3 FACTS"): min/max level = over all entries;

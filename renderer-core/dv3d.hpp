@@ -21,6 +21,14 @@ struct SurfaceMesh {
     std::vector<float> triangle_z;
     std::vector<std::vector<float>> line_z;
     float z_div = 1;
+    // Globe ground (Claude 2026-12-17, item 5): the _readMaterials u64 id (< 256 = index into the tile's chapter-155
+    // material raster, else a direct DvMt style-60 material; Codex ground answer s.3/s.4). With read_surface_meshes(...,
+    // indexed = true) list-B meshes come INDEXED instead of in `triangles`: vertices x,y (tile units, y up), indices into
+    // them, and depth = metres per vertex from the flags-4 depth scalar (GeoServices 0x1905f88a4..8ac4: t = float(uint32(
+    // bias + q)) * scale, powf(base, t) when base > 1; absent sample = 0), empty when the tile carries no depth.
+    std::uint64_t material_id = 0;
+    std::vector<float> vertices, depth;
+    std::vector<std::uint32_t> indices;
 };
 // iOS 3D trees / instanced library models (Claude 2026-12-04). One instance of a DVas model placed by the ch100 tail:
 // GeoServices _readDaVinci3DData -> readRenderableTransforms 0x192f95a14 (u32 n, f32 scaleMin, f32 scaleMax, u16 rotBits,
@@ -40,5 +48,6 @@ struct TreeResult { std::vector<TreeInstance> instances; std::string error; std:
 // Decoded tag-100 chapter bytes (compression byte already removed). Throws DecodeError on malformed input.
 // trees (optional): filled with the ch100 instanced library models; a decode failure sets trees->error and keeps the
 // surface meshes.
-std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size_t size, TreeResult* trees = nullptr);
+std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size_t size, TreeResult* trees = nullptr,
+                                             bool indexed = false);
 }  // namespace iosmaps

@@ -13,7 +13,9 @@ struct TMesh {
     std::vector<std::int32_t> triangle_groups;
     // Vertex attribute chunks after the positions chunk (magic 0xEEB6CC7F): geo_type 1 = UV (2 comps), 2 = normal (3).
     // Quantized ints per vertex (components back to back); dequantize with the DVas mesh header ranges.
-    struct Attribute { int geo_type = 0, components = 0; std::vector<std::int32_t> values; };
+    // geo_type 7 = DaVinci ground depth scalar (1 comp, may be masked/pm1): present[v] = 0 marks an absent sample
+    // (value 0); present empty = every sample present.
+    struct Attribute { int geo_type = 0, components = 0; std::vector<std::int32_t> values; std::vector<std::uint8_t> present; };
     std::vector<Attribute> attributes;
 };
 // One mesh-list-B blob (magic 0xFAA28E71). Throws DecodeError on malformed / unsupported input.
@@ -38,4 +40,10 @@ struct MaterialRaster {
 };
 // Decoded chapter-155 bytes (compression byte already removed). Throws DecodeError on malformed / unsupported input.
 MaterialRaster decode_material_raster(const std::uint8_t* data, std::size_t size);
+
+// iOS DaVinci ground climate raster (style-58 chapter 154; a tile has two, Codex 2026-12-17): attribute 153 =
+// ClimateTemperature, 154 = ClimatePrecipitation (VectorKit 0x1b7618bc4). Values are small codes (3 = neutral) the ground
+// shader maps onto the 3 x 3 climate palette; row 0 = NORTH edge like the material raster.
+struct ClimateRaster { int attribute = 0, width = 0, height = 0; std::vector<std::uint8_t> pixels; };
+ClimateRaster decode_climate_raster(const std::uint8_t* data, std::size_t size);
 }  // namespace iosmaps

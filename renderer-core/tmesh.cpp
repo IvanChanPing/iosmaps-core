@@ -523,6 +523,65 @@ static std::array<std::int32_t, 3> attr_residual(AC& ac, int binz, ACContext* ac
     return out;
 }
 
+// Purpose: the DaVinci ground depth scalar (style-58/79 DVdv flags-4 tiles): one component, optional presence mask,
+// prediction mode 1 or 2. GeoServices 0x1905baee8 (mask: two contexts 0x8000; neighbour context = sum of 6 valid > 2,
+// 3 valid > 1, both of 2, the 1, else 0), PM1 0x1905bf41c / PM2 0x1905bea94 (first valid of a+b-c, trunc((a+b)/2), a,
+// raw bypass bits; PM2 may use the six-neighbour selector when all six are valid). Port of Codex's host decoder
+// (thread 01a27fd0, 2026-12-17 20:40Z), which equalled every value of the unmasked path below and passed the width and
+// stream-extent checks on all eight real streams. Absent samples get value 0 and present[v] = 0.
+static void decode_masked_scalar(const Decoder& d, AC& ac, int binz, int pm, bool hasMask, const std::uint8_t* bits,
+                                 std::int32_t offset, int geo, TMesh& out) {
+    const int nv = d.nV;
+    std::vector<std::uint8_t> valid(std::size_t(nv), 1);
+    const auto at = [&](int x) -> int {
+        if (x < 0 || x >= nv) throw DecodeError("tmesh scalar neighbour");
+        return valid[std::size_t(x)];
+    };
+    if (hasMask) {
+        std::uint16_t ctx[2] = {0x8000, 0x8000};
+        for (int i = 0; i < nv; ++i) {
+            const int a = d.B0[i][0], b = d.B0[i][1], c = d.B0[i][2], j = d.C8[i][0], e = d.C8[i][1], g = d.C8[i][2];
+            int q = 0;
+            if (g >= 0) q = at(a) + at(b) + at(c) + at(j) + at(e) + at(g) > 2;
+            else if (c >= 0) q = at(a) + at(b) + at(c) > 1;
+            else if (b >= 0) q = at(a) && at(b);
+            else if (a >= 0) q = at(a);
+            valid[std::size_t(i)] = std::uint8_t(ac.bit(ctx[q]));
+        }
+    }
+    const auto ok = [&](int x) { return x >= 0 && at(x); };
+    auto sets = std::make_unique<ACContext[]>(3);
+    std::uint16_t sel[3] = {0x8000, 0x8000, 0x8000};
+    std::vector<std::int32_t> v(std::size_t(nv), 0);
+    for (int i = 0; i < nv; ++i) {
+        if (!valid[std::size_t(i)]) continue;
+        const int a = d.B0[i][0], b = d.B0[i][1], c = d.B0[i][2], j = d.C8[i][0], e = d.C8[i][1], g = d.C8[i][2];
+        std::int64_t pr = 0; int context = -1;
+        if (ok(a)) {
+            context = 0; pr = v[a];
+            if (ok(b)) {
+                context = 1; pr = (std::int64_t(v[a]) + v[b]) / 2;
+                if (ok(c)) {
+                    context = 2; pr = std::int64_t(v[a]) + v[b] - v[c];
+                    if (pm == 2 && ok(j) && ok(e) && ok(g)) {
+                        const int b0 = ac.bit(sel[0]); const int mode = b0 + 2 * ac.bit(sel[1 + b0]);
+                        if (mode == 1) pr = std::int64_t(v[j]) + v[e] - v[g];
+                        else if (mode == 2) pr = std::int64_t(v[b]) + v[e] - (std::int64_t(v[a]) + v[j]) / 2;
+                        else if (mode == 3) pr = (2 * (std::int64_t(v[b]) + v[e]) + (std::int64_t(v[a]) + v[j]) / 2 - v[c] - v[g]) / 3;
+                    }
+                }
+            }
+        }
+        const auto r = attr_residual(ac, context < 0 ? 3 : binz, context < 0 ? nullptr : &sets[context], bits, 1);
+        v[std::size_t(i)] = std::int32_t(pr + r[0]);
+    }
+    TMesh::Attribute attr; attr.geo_type = geo; attr.components = 1;
+    attr.values.resize(std::size_t(nv));
+    for (int i = 0; i < nv; ++i) attr.values[std::size_t(i)] = valid[std::size_t(i)] ? v[std::size_t(i)] + offset : 0;
+    if (hasMask) attr.present = std::move(valid);
+    out.attributes.push_back(std::move(attr));
+}
+
 static void decode_attributes(const Decoder& d, const std::uint8_t* data, std::size_t off, std::size_t size, TMesh& out) {
     const int nv = d.nV;
     while (off + 0x20 <= size) {
@@ -535,7 +594,8 @@ static void decode_attributes(const Decoder& d, const std::uint8_t* data, std::s
         if (int(le32(h + 0x10) & 0x7fffffffu) != nv) return;
         static const int kGeo[18] = {1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 8};
         const int t = h[0x14], nc = h[0x16], binz = h[0x17], pm = h[0x18], flag = h[0x1a];
-        if (nc < 1 || nc > 3 || pm != 2 || flag || binz == 0xff) return;
+        const bool masked = nc == 1 && (pm == 1 || pm == 2) && (flag || pm == 1);   // ground depth scalar
+        if (nc < 1 || nc > 3 || (!masked && (pm != 2 || flag)) || binz == 0xff) return;
         std::size_t p = off + 0x20;
         if (p + 5 * std::size_t(nc) + 4 > off + csize) return;
         std::int32_t offs[3] = {0, 0, 0};
@@ -546,6 +606,11 @@ static void decode_attributes(const Decoder& d, const std::uint8_t* data, std::s
         const std::uint32_t n = le32(data + p); p += 4;
         if (n > off + csize - p) return;
         AC ac; ac.init(data + p, n);
+        if (masked) {
+            decode_masked_scalar(d, ac, binz, pm, flag != 0, bits, offs[0], (t >= 1 && t <= 18) ? kGeo[t - 1] : 0, out);
+            off += csize;
+            continue;
+        }
         auto accs = std::make_unique<ACContext[]>(3);
         std::uint16_t sel[3] = {0x8000, 0x8000, 0x8000};
         std::vector<std::array<std::int32_t, 3>> A(std::size_t(nv), {0, 0, 0});
@@ -803,6 +868,22 @@ std::vector<std::int64_t> poly_attr1(const std::uint8_t* b, std::size_t n, std::
         data += 4; dn = len;
     }
     AC ac; ac.init(data, dn);
+    if (binz == 3) {
+        // Run-length values (ground climate rasters, Codex 2026-12-17 from GeoServices 0x192f7c11c-c454): a width-bit
+        // LSB-first bypass value, then an adaptive Exp-Golomb repeat count (k from 0, one context 0x8000; k-- on a zero
+        // quotient when k > 0, k++ when the quotient is >= 2) and count + 1 copies, until `count` values are out.
+        std::vector<std::int64_t> out(count);
+        std::size_t t = 0; int k = 0; std::uint16_t ctx = 0x8000;
+        while (t < count) {
+            std::int64_t v = 0;
+            for (int j = 0; j < width; ++j) v |= std::int64_t(ac.bypass()) << j;
+            const std::uint32_t rep = ac.expgolomb(k, ctx), q = rep >> k;
+            if (q == 0 && k > 0) --k; else if (q >= 2) ++k;
+            if (rep > count - t - 1) throw DecodeError("ground raster run length");
+            for (std::uint32_t j = 0; j <= rep; ++j) out[t++] = v + off;
+        }
+        return out;
+    }
     ACContext acc;
     const int rb = binz == 0 ? 0 : binz == 1 ? 4 : binz == 2 ? 2 : -1;
     if (rb < 0) throw DecodeError("ground raster attribute binarization");
@@ -889,6 +970,8 @@ std::vector<std::uint64_t> int_decompress(std::pair<const std::uint8_t*, std::si
 }
 }  // namespace
 
+static std::vector<std::uint8_t> polygon_raster(std::pair<const std::uint8_t*, std::size_t> raster, int& outW, int& outH);
+
 MaterialRaster decode_material_raster(const std::uint8_t* data, std::size_t size) {
     RasterBytes r{data, size};
     const int A = int(r.varint()), B = int(r.varint());
@@ -914,7 +997,27 @@ MaterialRaster decode_material_raster(const std::uint8_t* data, std::size_t size
         }
         out.stacks.push_back(std::move(stack));
     }
-    // PolygonRasterDecoder<uint8_t>::decode: header varints version, A, B, rows, stride, bits; regions; codes; 3 blobs.
+    int rw = 0, rh = 0;
+    auto img = polygon_raster(raster, rw, rh);
+    for (const auto v : img) if (v >= out.stacks.size()) throw DecodeError("ground raster value without stack");
+    out.width = rw; out.height = rh; out.pixels = std::move(img);
+    return out;
+}
+
+// Ground climate raster (style-58 chapter 154, Codex 2026-12-17): varint style attribute (153 ClimateTemperature,
+// 154 ClimatePrecipitation per VectorKit 0x1b7618bc4), varint encoding (2 = polygon raster), varint length + raster.
+// GeoServices 0x192fa4018 -> 0x1905ba25c -> 0x1905ba548 runs the same PolygonRasterDecoder as chapter 155.
+ClimateRaster decode_climate_raster(const std::uint8_t* data, std::size_t size) {
+    RasterBytes r{data, size};
+    ClimateRaster out;
+    out.attribute = int(r.varint());
+    if (r.varint() != 2) throw DecodeError("climate raster encoding not ported");
+    out.pixels = polygon_raster(r.blob(), out.width, out.height);
+    return out;
+}
+
+// PolygonRasterDecoder<uint8_t>::decode: header varints version, A, B, rows, stride, bits; regions; codes; 3 blobs.
+static std::vector<std::uint8_t> polygon_raster(std::pair<const std::uint8_t*, std::size_t> raster, int& outW, int& outH) {
     RasterBytes h{raster.first, raster.second};
     h.varint();
     const int rA = int(h.varint()), rB = int(h.varint());
@@ -951,8 +1054,7 @@ MaterialRaster decode_material_raster(const std::uint8_t* data, std::size_t size
             if (mark[row + x]) cur = img[row + x]; else img[row + x] = cur;
         }
     }
-    for (const auto v : img) if (v >= out.stacks.size()) throw DecodeError("ground raster value without stack");
-    out.width = int(w); out.height = int(hgt); out.pixels = std::move(img);
-    return out;
+    outW = int(w); outH = int(hgt);
+    return img;
 }
 }  // namespace iosmaps

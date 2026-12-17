@@ -43,6 +43,12 @@ const std::uint32_t kSkyStarsVertexShader[] =
 const std::uint32_t kSkyStarsFragmentShader[] =
 #include "sky_stars.frag.inc"
 ;
+const std::uint32_t kGroundVertexShader[] =
+#include "ground.vert.inc"
+;
+const std::uint32_t kGroundFragmentShader[] =
+#include "ground.frag.inc"
+;
 // VectorKit 24B156 sky/stars.bin (CMakeLists.txt embeds core-app/.../cpp/data/sky_stars.bin).
 const unsigned char kSkyStars[] = {
 #include "sky_stars.bin.inc"
@@ -115,6 +121,7 @@ VkRenderer::~VkRenderer() {
     if (device_) {
         vkDeviceWaitIdle(device_);
         labels_.reset(); // atlas/buffers die only after this renderer's submitted frames finish
+        ground_.reset(); // before globeSetLayout_ (its pipeline layout references it) and the device
         destroySwapchain();
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
         tiles_.clear();
@@ -239,6 +246,9 @@ bool VkRenderer::init(std::string& error) {
     if (!createSwapchain(error) || !createPipelines(error) || !createGlobeResources(error)) return false;
     labels_=std::make_unique<VkLabels>(physical_,device_,renderPass_);
     if(!labels_->init(error))return false;
+    ground_ = std::make_unique<VkGround>(device_, physical_, queue_, queueFamily_);
+    if (!ground_->init(renderPass_, globeSetLayout_, kGroundVertexShader, sizeof kGroundVertexShader, kGroundFragmentShader,
+                       sizeof kGroundFragmentShader, error)) return false;
     description_ = std::string(chosen.deviceName) + " type=" + std::to_string(chosen.deviceType) + " api=" +
         std::to_string(VK_API_VERSION_MAJOR(chosen.apiVersion)) + "." + std::to_string(VK_API_VERSION_MINOR(chosen.apiVersion)) +
         " stencil=" + std::to_string(stencilFormat_);
@@ -943,6 +953,7 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
         retire(it->second.buffer, it->second.memory, it->second.lastFrame);
         tiles_.erase(it);
     }
+    if (ground_) ground_->evict(kGroundKeep, kGroundBudget, frameNumber_);
     return out;
 }
 
@@ -963,6 +974,7 @@ VkRenderer::Trimmed VkRenderer::trimMemory(bool all) {
     if (all) pinned_.clear();
     for (auto& kept : layerRetained_) kept.clear();   // fade-out copies must not name dropped tiles
     destroyRetired(true);
+    if (ground_) { out.tileBytes += ground_->bytes(); out.tiles += ground_->tileCount(); ground_->trim(frameNumber_); ground_->destroyRetired(frameNumber_, true); }
     if (labels_) { const auto l = labels_->trim(); out.atlasPages = l.pages; out.atlasBytes = l.bytes; out.glyphs = l.glyphs; }
     labelRetry_ = true;   // the next frame lays labels out again from scratch
     return out;
@@ -1005,6 +1017,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     if (r != VK_SUCCESS) { error = vkError("vkWaitForFences", r); return Result::Failed; }
     finishStage(0);
     destroyRetired(false);   // this slot's previous frame (frameNumber_ - 2) is done: its retired buffers can go
+    if (ground_) ground_->destroyRetired(frameNumber_, false);
     std::uint32_t index = 0;
     r = vkAcquireNextImageKHR(device_, swapchain_, 1000000000ull, f.acquired, VK_NULL_HANDLE, &index);   // 1 s, never forever
     if (r == VK_TIMEOUT || r == VK_NOT_READY) return Result::Retry;
@@ -1192,6 +1205,16 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             live.push_back({&it->second, &item, sc, &pick->second->batches, &pick->second->visibility});
             ++stats.tiles;
         }
+        // Globe ground (item 5): one record per resident ground tile, after the map records (ground_gpu.hpp).
+        groundDraw_.clear();
+        if (globeOn_ && ground_) for (const auto& k : groundKeys_) {
+            if (!ground_->has(k)) continue;
+            const std::size_t index = live.size() + groundDraw_.size();
+            if (index >= kGlobeRecords) break;
+            const globe::TileRecord record = globe::tileRecord(k, globeView_);
+            std::memcpy(globeBytes + kGlobeHeaderBytes + index * sizeof record, &record, sizeof record);
+            groundDraw_.push_back({k, static_cast<std::uint32_t>(index)});
+        }
         if (globeOn_) vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, globeLayout_, 0, 1, &globeFrames_[frame_].set, 0, nullptr);
         const Live* current = nullptr;
         float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
@@ -1337,6 +1360,14 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     batches[i - 1].pass == 0) drawBatch(globeAreaCover(batches[i - 1], b));
                 else drawBatch(b);
             }
+        }
+        // Globe ground (item 5): iOS DaVinci land/ocean colours over the style-1 areas just drawn (Codex ground answer s.1:
+        // settled DaVinci ground replaces the style-1 area paint), below every line, road, latitude line and label.
+        // The ground pipeline uses its own layout (set 0 compatible), so the map's bound pipeline/push cache is reset after.
+        if (globeOn_ && ground_ && !groundDraw_.empty()) {
+            setScissor(full);
+            ground_->draw(f.cmd, groundDraw_, push.rotation, frameNumber_);
+            bound = VK_NULL_HANDLE; current = nullptr; havePush = false;
         }
         // Purpose: detailed land cover replaces coarse land colours without covering streets at high zoom.
         // Invocation: every fade cohort, after base fills and before footprints/casing/road surfaces.

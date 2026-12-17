@@ -223,6 +223,12 @@ std::vector<std::uint8_t> readTileChapter(const std::uint8_t* data, std::size_t 
     return {};
 }
 
+std::vector<std::vector<std::uint8_t>> readTileChapters(const std::uint8_t* data, std::size_t size, unsigned tag) {
+    std::vector<std::vector<std::uint8_t>> out;
+    for (const auto& c : readChapters(data, size)) if (c.tag == tag) out.push_back(payload(data, size, c));
+    return out;
+}
+
 VectorTile decodeVectorTile(const std::uint8_t* data, std::size_t size, unsigned zoom) {
     const auto chapters = readChapters(data, size);
     VectorTile tile;
