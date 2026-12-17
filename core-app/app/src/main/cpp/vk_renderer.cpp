@@ -617,7 +617,16 @@ static void globeHorizon(const globe::View& v, float out[4]) {
     const double h0 = plane[0] * t[0] + plane[1] * t[1] + plane[2] * t[2] + plane[3];
     const double w0 = m[3] * t[0] + m[7] * t[1] + m[11] * t[2] + m[15];
     if (!(h0 > 0) || !(w0 > 0) || !std::isfinite(w0 / h0)) return;
-    const double s = 0.5 * w0 / h0;
+    double s = 0.5 * w0 / h0;
+    // Items 11/12: under a tilt the bottom of the screen is nearer (smaller w) and higher above the tangent test, so the
+    // centre scale would push it below z = 0 (near clip). Use the smallest ratio of the bottom-edge ground points too.
+    for (const float fx : {0.f, 0.5f, 1.f}) {
+        double p[3];
+        if (!globe::groundRay(v, fx * v.widthPx, v.heightPx, p)) continue;
+        const double hp = plane[0] * p[0] + plane[1] * p[1] + plane[2] * p[2] + plane[3];
+        const double wp = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+        if (hp > 0 && wp > 0 && std::isfinite(wp / hp)) s = std::min(s, 0.5 * wp / hp);
+    }
     for (int j = 0; j < 4; ++j) {
         double sum = 0;
         for (int i = 0; i < 4; ++i) sum += plane[i] * inv[j * 4 + i];
@@ -1074,13 +1083,16 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         layerFadeWasActive_[k]=fade.active();
     }
     const bool cameraChanged=layoutCamera_.cx!=camera_.cx||layoutCamera_.cy!=camera_.cy||layoutCamera_.zoom!=camera_.zoom||
-        layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||layoutCamera_.oblique!=camera_.oblique;
+        layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||layoutCamera_.oblique!=camera_.oblique||
+        layoutCamera_.pitch!=camera_.pitch||layoutCamera_.bearing!=camera_.bearing;
     const bool layoutChanged=sceneChanged||selectionChanged||cameraChanged||labelRetry_||globeOn_!=layoutGlobe_;
     // Globe slice S4 (owner 2026-12-17 "continent + ocean labels"): labels of the tiles drawn on the globe (base and roads
     // layers) are anchored through the globe view (label_gpu.cpp, Tile::globe), upright on screen like iOS; POI / detail
     // labels stay off the globe because their layers are not drawn there.
     if(layoutChanged){textTiles_.clear();textTiles_.reserve(items.size());
-        for(const auto& item:items){if(globeOn_&&item.id.layer>=2)continue;
+        // Near perspective (tilted/rotated above the globe zooms): detail and POI labels too, never buildings/geolines.
+        const bool globeNear=globeOn_&&!globe::splined(globeView_);
+        for(const auto& item:items){if(globeOn_&&(globeNear?item.id.layer==3||item.id.layer==5:item.id.layer>=2))continue;
             auto it=tiles_.find(item.id);if(it==tiles_.end()||!it->second.style->text)continue;
             const auto& t=it->second;VkLabels::Tile text{t.style.get(),{t.quant[0],t.quant[1],t.quant[2],t.quant[3]},
                 {item.transform[0],item.transform[1],item.transform[2],item.transform[3]},
@@ -1103,7 +1115,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     VkClearValue clears[2]{};
     float bg[4]; colorOf(background, bg);
     // Globe: space behind the globe is black (iOS sim run 49892838630; sky end colour black, GLOBE_SPEC 20:20).
-    if (globeOn_) { bg[0] = bg[1] = bg[2] = 0.f; bg[3] = 1.f; }
+    // Items 11/12: below the atmosphere height (150 km, globe::sky inside) a tilted camera sees the sky above the horizon;
+    // OURS: plain style horizon colour there (iOS's sky band, md::GlobeSkyRenderLayer inside branch, is not drawn yet).
+    if (globeOn_) { bg[0] = bg[1] = bg[2] = 0.f; bg[3] = 1.f; if (!globe::sky(globeView_).atmosphere) colorOf(skyHorizonArgb_, bg); }
     std::memcpy(clears[0].color.float32, bg, sizeof bg);
     clears[1].depthStencil = {1.f, 0};
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -1182,9 +1196,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // OURS: detail streets (layer 2) and buildings (layer 3) stay off the globe; no flat screen-rectangle clip.
         auto* globeBytes = static_cast<unsigned char*>(globeFrames_[frame_].mapped);
         if (globeOn_) { float horizon[4]; globeHorizon(globeView_, horizon); std::memcpy(globeBytes, horizon, sizeof horizon); }
+        const bool globeNearDraw = globeOn_ && !globe::splined(globeView_);
         for (const auto& item : paintItems_) {
             // Layer 5 (globe latitude lines) draws only on the globe; the flat map never shows it.
-            if (globeOn_ ? (item.id.layer >= 2 && item.id.layer != 5) : item.id.layer == 5) continue;
+            // Items 11/12 near perspective (not splined): detail streets and POIs draw too; buildings (flat solid
+            // pipeline) and the globe latitude lines do not.
+            if (globeOn_ ? (globeNearDraw ? item.id.layer == 3 || item.id.layer == 5 : item.id.layer >= 2 && item.id.layer != 5)
+                         : item.id.layer == 5) continue;
             auto it = tiles_.find(item.id);
             if (it == tiles_.end() || !it->second.buffer || it->second.styled.empty()) continue;
             VkRect2D sc = full;

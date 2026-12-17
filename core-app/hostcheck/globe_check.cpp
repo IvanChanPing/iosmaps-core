@@ -4,6 +4,7 @@
 // Verification: compare the packed polynomial in two precisions and reproduce
 // the rim at the fitted centre of frame 026 (GLOBE_SPEC.md 20:45).
 #include "globe.hpp"
+#include "camera.hpp"
 #include "mesh.hpp"
 #include <zlib.h>
 #include <algorithm>
@@ -768,6 +769,76 @@ void check() {
         require(ringPx/globePx > 1.0 && ringPx/globePx < 1.1, "sky ring outside the globe by a few percent");
         const std::vector<unsigned char> none;
         require(globe::starVertices(none.data(), 0).empty(), "empty star file");
+    }
+    {   // Items 11/12: tilt + heading camera, ground-ray inverse, two-finger gestures (owner 2026-12-17).
+        const double cx = 0.5 + 2.35/360, cy = mercY(48.86*pi/180);   // Paris
+        for (const double z : {6.5, 12.0, 16.0, 18.5})
+            for (const double bearingDeg : {0.0, 90.0, -135.0})
+                for (const double pitchDeg : {0.0, 35.0, 60.0, 75.0}) {
+                    if (pitchDeg*pi/180 > globe::maxPitch(z) + 0.0698131701) continue;   // iOS never tilts that far here
+                    const auto v = globe::makeView(cx, cy, zoomAt(z), width, height, density, bearingDeg*pi/180, pitchDeg*pi/180);
+                    const std::string where = " z=" + std::to_string(z) + " b=" + std::to_string(bearingDeg) + " p=" + std::to_string(pitchDeg);
+                    float px, py; bool vis;
+                    globe::project(v, phiAt(cy), lonAt(cx), 0, px, py, vis);
+                    require(vis && std::hypot(px-width/2, py-height/2) < 0.01, "tilted centre" + where);
+                    for (const float fy : {0.55f, 0.75f, 0.95f}) {   // ground-ray round trip below the centre
+                        double wx, wy;
+                        if (!globe::groundPoint(v, width*0.3f, height*fy, wx, wy)) { require(false, "ray miss" + where); continue; }
+                        float qx, qy; bool qv;
+                        globe::project(v, phiAt(wy), lonAt(wx), 0, qx, qy, qv);
+                        require(qv && std::hypot(qx-width*0.3f, qy-height*fy) < 0.05, "ray round trip" + where);
+                    }
+                    const auto tiles = globe::selectTiles(v, 25);
+                    require(!tiles.empty() && tiles.size() <= 400, "tilted selection count " + std::to_string(tiles.size()) + where);
+                    if (bearingDeg == 0 && pitchDeg == 75 && z == 16.0) std::cout << "tilt 75 z16 selector tiles=" << tiles.size() << '\n';
+                }
+        // Heading 90: the screen top faces east, so a point east of the centre is above it.
+        const auto east = globe::makeView(cx, cy, zoomAt(14), width, height, density, pi/2, 0);
+        float ex, ey; bool ev;
+        globe::project(east, phiAt(cy), lonAt(cx) + 1e-5, 0, ex, ey, ev);
+        std::cout << "bearing 90 east point px=" << ex << "," << ey << " visible=" << ev << '\n';
+        require(ev && ey < height/2 - 10 && std::abs(ex - width/2) < 1, "bearing 90 puts east at the top");
+        // Two-finger tilt: side by side, both up 100 pt -> pitch rises, rubber band <= limit + 4 deg, settles to the limit.
+        Camera cam(cx, cy, zoomAt(16));
+        cam.setViewport(width, height, density);
+        cam.setGlobe(globe::globeMaxOurZoom(width, density), &globe::groundScale);
+        const int ids[2] = {0, 1};
+        float xs[2] = {400, 800}, ys[2] = {1400, 1400};
+        cam.touch(0, 1, ids, xs, ys);
+        cam.touch(5, 2, ids, xs, ys);
+        for (int i = 1; i <= 20; ++i) { ys[0] = ys[1] = 1400 - 15.f*density*i; cam.touch(2, 2, ids, xs, ys); }
+        const double limit = globe::maxPitch(16.0);
+        const auto tilted = cam.snapshot();
+        std::cout << "tilt gesture pitch=" << tilted.pitch*180/pi << " deg (limit " << limit*180/pi << ")\n";
+        require(tilted.pitch > limit && tilted.pitch <= limit + 0.0698131701 + 1e-9, "tilt rubber band");
+        require(std::abs(tilted.cx - cx) < 1e-12 && std::abs(tilted.cy - cy) < 1e-12, "tilt keeps the focus point");
+        cam.touch(6, 1, ids, xs, ys);
+        cam.touch(1, 0, ids, xs, ys);
+        for (int i = 0; i <= 40; ++i) cam.step(100.0 + i*0.01);
+        require(std::abs(cam.snapshot().pitch - limit) < 1e-9 && !cam.flinging(), "tilt settles to the limit");
+        // Two-finger twist 30 deg clockwise about the screen centre: heading -30 deg, centre ground point unchanged.
+        Camera turn(cx, cy, zoomAt(16));
+        turn.setViewport(width, height, density);
+        float tx[2] = {width/2 - 300, width/2 + 300}, ty[2] = {height/2, height/2};
+        turn.touch(0, 1, ids, tx, ty);
+        turn.touch(5, 2, ids, tx, ty);
+        for (int i = 1; i <= 30; ++i) {
+            const double ang = i*pi/180;
+            tx[0] = float(width/2 - 300*std::cos(ang)); ty[0] = float(height/2 - 300*std::sin(ang));
+            tx[1] = float(width/2 + 300*std::cos(ang)); ty[1] = float(height/2 + 300*std::sin(ang));
+            turn.touch(2, 2, ids, tx, ty);
+        }
+        const auto turned = turn.snapshot();
+        std::cout << "twist gesture bearing=" << turned.bearing*180/pi << " deg centre shift=" << std::hypot(turned.cx-cx, turned.cy-cy) << '\n';
+        require(std::abs(turned.bearing*180/pi + 30) < 0.5, "twist sets the heading");
+        require(std::hypot(turned.cx-cx, turned.cy-cy) < 1e-7, "twist turns about the finger centre");
+        // Zoomed out to where iOS does not rotate (zoom <= 6), the heading settles back to north.
+        Camera globeTurn(cx, cy, zoomAt(5));
+        globeTurn.setViewport(width, height, density);
+        float gx[2] = {300, 900}, gy[2] = {1300, 1300};
+        globeTurn.touch(0, 1, ids, gx, gy); globeTurn.touch(5, 2, ids, gx, gy);
+        gy[0] = 1200; gy[1] = 1400; globeTurn.touch(2, 2, ids, gx, gy);
+        require(globeTurn.snapshot().bearing == 0, "no rotation at iOS zoom <= 6");
     }
     if (!failures.empty()) throw std::runtime_error("globe check failures:"+failures);
     std::cout << "PASS shader precision, stop rim, selection, antimeridian, area and ground coverage\n";

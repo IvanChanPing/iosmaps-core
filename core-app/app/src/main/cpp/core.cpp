@@ -1243,8 +1243,23 @@ void renderLoop() {
         // Invocation: every frame, before both draw paths. Contract: iOS Standard type-2 camera (globe.cpp makeView);
         // globe drawing while the iOS centre zoom is <= 13 (daVinciGlobeSplinedMaxZoom), flat path above. OURS: the 3D
         // (oblique) mode stays flat. Verification: CI globe_check gate, emulator zoom-out screenshots, log line below.
-        const globe::View globeView = globe::makeView(cam.cx, cam.cy, cam.zoom, cam.widthPx, cam.heightPx, cam.density);
-        const bool globeOn = !cam.oblique && globe::splined(globeView);
+        // Items 11/12: a tilted or rotated camera draws through this perspective camera at every zoom (the flat path is
+        // north-up and straight down only); near zooms keep detail streets and POIs (vk_renderer globeNear_).
+        const globe::View globeView = globe::makeView(cam.cx, cam.cy, cam.zoom, cam.widthPx, cam.heightPx, cam.density,
+                                                      cam.bearing, cam.pitch);
+        const bool globeSplined = globe::splined(globeView);
+        const bool globeOn = !cam.oblique && (globeSplined || cam.perspective());
+        {
+            static double loggedPitch = 0, loggedBearing = 0;   // render thread only
+            static auto loggedAt = std::chrono::steady_clock::time_point{};
+            const auto t = std::chrono::steady_clock::now();
+            if ((cam.pitch != loggedPitch || cam.bearing != loggedBearing) && t - loggedAt > std::chrono::milliseconds(500)) {
+                loggedPitch = cam.pitch; loggedBearing = cam.bearing; loggedAt = t;
+                diag::log("camera view pitch=%.1f bearing=%.1f zoom=%.3f iosZoom=%.2f globe=%d splined=%d",
+                          cam.pitch * 57.29577951308232, cam.bearing * 57.29577951308232, cam.zoom,
+                          globe::iosZoom(cam.zoom + cam.zoomShift, cam.widthPx, cam.density), globeOn ? 1 : 0, globeSplined ? 1 : 0);
+            }
+        }
         renderer->setGlobe(globeOn ? &globeView : nullptr);
         // Purpose: north polar cap colour of the globe ground (F2) = Apple's water fill. VectorKit 24B156
         // waterFeatureAttributes 0x1b6ca6e80 = {3,18},{5,2} plus client attributes; PID 92 resolved at the style zoom
@@ -1312,7 +1327,7 @@ void renderLoop() {
         // groundWorker are uploaded here; keys not on the GPU are published as wanted. Flat frames want and draw none.
         {
             std::vector<TileKey> groundKeys;
-            if (globeOn && svc && !svc->detail.coverage.empty() && !svc->materials.endpoint.empty())
+            if (globeOn && globeSplined && svc && !svc->detail.coverage.empty() && !svc->materials.endpoint.empty())
                 for (const auto& k : data) {
                     // Style 58 starts at level 1 (coverage mask 0x3fffe): a z0 data tile is covered by its four z1 children.
                     const std::vector<TileKey> want = k.z > 0 ? std::vector<TileKey>{k} :
@@ -1464,7 +1479,7 @@ void renderLoop() {
         }
         renderer->pin(pins);
         // Drop detector: a wanted tile drawn exactly last frame and not now (the user's "tiles disappear and reappear").
-        const bool still = haveLastCam && cam.cx == lastCam.cx && cam.cy == lastCam.cy && cam.zoom == lastCam.zoom && cam.oblique==lastCam.oblique;
+        const bool still = haveLastCam && cam.cx == lastCam.cx && cam.cy == lastCam.cy && cam.zoom == lastCam.zoom && cam.oblique==lastCam.oblique&&cam.pitch==lastCam.pitch&&cam.bearing==lastCam.bearing;
         // Coverage measures resource availability, not background-colour pixels (valid land/empty road tiles count).
         // Disjoint rectangles make lost area detectable even when new arrivals add an equal area elsewhere.
         std::vector<Rect> rects[kMeshLayers];

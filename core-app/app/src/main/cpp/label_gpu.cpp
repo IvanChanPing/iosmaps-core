@@ -499,7 +499,7 @@ void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],St
         // Same camera has exactly the identity transform. Avoid inverse/forward rounding differences
         // becoming false batching boundaries between stationary names with different world anchors.
         if(old.cx==camera_.cx&&old.cy==camera_.cy&&old.zoom==camera_.zoom&&old.density==camera_.density&&
-           old.widthPx==camera_.widthPx&&old.heightPx==camera_.heightPx&&old.oblique==camera_.oblique)
+           old.widthPx==camera_.widthPx&&old.heightPx==camera_.heightPx&&old.oblique==camera_.oblique&&old.pitch==camera_.pitch&&old.bearing==camera_.bearing)
             base.retained[2]=base.retained[3]=0;
         stats.submittedQuads+=unit.quads.size();
         drawLabelRanges(unit.quads,[&](unsigned index)->const Batch&{return quads_[index].batch;},[&](const Batch& b){

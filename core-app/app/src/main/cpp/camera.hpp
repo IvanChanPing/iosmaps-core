@@ -29,6 +29,11 @@ struct CameraState {
     // Globe only (snapshot): log2(scale(cy)/scale(equator)). zoom + zoomShift = the distance-equivalent zoom, which a globe
     // pan keeps fixed (Camera::moveCentre); style zoom and the on-screen zoom read it so they do not change mid-pan.
     double zoomShift = 0;
+    // Items 11/12 (owner 2026-12-17 "two fingr til an chang direc"): heading of the screen top, radians clockwise from
+    // north, and tilt from straight down, radians. Non-zero values draw through the perspective (globe) camera at every
+    // zoom (core.cpp); 0/0 keeps the original north-up paths unchanged.
+    double bearing = 0, pitch = 0;
+    bool perspective() const { return bearing != 0 || pitch != 0; }
     float widthPx = 0, heightPx = 0, density = 1.f;
     // Purpose: one orthographic oblique transform shared by geometry, labels, touches and source demand.
     // Invocation: persisted3D mode; contract:45degrees, no animation, tile projected area never grows.
@@ -62,7 +67,7 @@ public:
     // touch-down stops it. Thread safety: same mutex as touch()/snapshot().
     void fling(float vxPxPerS, float vyPxPerS, double nowS);
     bool step(double nowS);
-    bool flinging() const;
+    bool flinging() const;   // also true while pitch/heading settle back (step() keeps the frames coming)
     CameraState snapshot() const;
 
 private:
@@ -75,7 +80,23 @@ private:
     bool flingActive_ = false;
     double globeMaxZoom_ = 0;
     double (*globeScale_)(double) = nullptr;
+    // Two-finger gesture (items 11/12). Undecided until the fingers move 10 pt; Tilt = both fingers move up/down together
+    // while side by side (iOS pitch recogniser; its exact thresholds are in UIKit/MapKit, not read: OURS), else
+    // PinchRotate (zoom + twist together, as iOS allows). Tilt holds until the finger set changes.
+    enum class Two { None, Undecided, Tilt, PinchRotate };
+    Two two_ = Two::None;
+    float twoStart_[4] = {};   // x0, y0, x1, y1 when the second finger went down (ground-adjusted pixels)
+    double beganPitch_ = 0;
+    // Settle (OURS: 0.3 s ease-out cubic tween): pitch back inside the zoom's limit after the rubber band, heading back to
+    // north once zoomed out to where iOS does not rotate (canRotate needs iOS zoom > 6).
+    bool settling_ = false;
+    double settleStart_ = 0, settleFrom_[2] = {}, settleTo_[2] = {};
     bool globeActive() const;
+    double iosZoomNow() const;
+    bool canRotate() const;
+    double pitchLimit() const;
+    // Perspective pan: move the centre so the ground point under screen (x0, y0) ends under (x1, y1). False if a ray misses.
+    bool panScreen(double x0, double y0, double x1, double y1);
     double minZoomHere() const;
     void moveCentre(double cx, double cy);
     void clamp();

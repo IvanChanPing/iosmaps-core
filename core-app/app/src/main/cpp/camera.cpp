@@ -1,5 +1,6 @@
 // camera.cpp — see camera.hpp.
 #include "camera.hpp"
+#include "globe.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -19,6 +20,17 @@ constexpr int kDown = 0, kUp = 1, kMove = 2, kCancel = 3, kPointerDown = 5, kPoi
 constexpr double kDecelerationRate = 0.998;
 constexpr double kFlingThresholdPt = 0.1;
 constexpr double kFlingMinPtPerS = 100;
+// Items 11/12. iOS VKMapGestureCameraController updatePitch:translation: 0x1b7003354 (VectorKit 24B156, JOURNAL 23:45Z):
+// newPitch = beganPitch - translation; past the limit a rubber band 1/(((max - p) 0.55)/4deg - 1) + 1 of a 4 deg band
+// (0x0.0698131701 rad), result clamped to [0, max + 4 deg]. The points -> radians scale lives in MapKit (forbidden):
+// OURS 0.5 deg per point = Mapbox GL touch pitch (degreesPerPixelMoved). Decision thresholds OURS.
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kRubberBand = 0.0698131701, kRubberK = 0.55;
+constexpr double kTiltRadPerPt = 0.5 * kPi / 180;
+constexpr double kDecidePt = 10, kSpreadTolerance = 0.1, kTwistTolerance = 10 * kPi / 180;
+constexpr double kSettleS = 0.3;
+double wrapHalf(double d) { return d - std::floor(d + 0.5); }
+double wrapAngle(double a) { return a - 2 * kPi * std::floor(a / (2 * kPi) + 0.5); }
 }  // namespace
 
 double CameraState::pixelsPerWorld() const { return 256.0 * std::exp2(zoom) * density; }
@@ -42,6 +54,21 @@ void Camera::setGlobe(double maxZoom, double (*scale)(double)) {
 }
 
 bool Camera::globeActive() const { return globeScale_ && !state_.oblique && state_.zoom <= globeMaxZoom_; }
+
+double Camera::iosZoomNow() const { return globe::iosZoom(state_.zoom + (globeActive() && globeScale_ ?
+    std::log2(globeScale_(state_.cy) / globeScale_(0.5)) : 0.0), state_.widthPx, state_.density); }
+bool Camera::canRotate() const { return !state_.oblique && iosZoomNow() > 6; }   // iOS canRotate: zoom > 6
+double Camera::pitchLimit() const { return state_.oblique ? 0 : globe::maxPitch(iosZoomNow()); }
+
+bool Camera::panScreen(double x0, double y0, double x1, double y1) {
+    const globe::View v = globe::makeView(state_.cx, state_.cy, state_.zoom, state_.widthPx, state_.heightPx,
+                                          state_.density, state_.bearing, state_.pitch);
+    double ax, ay, bx, by;
+    if (!globe::groundPoint(v, float(x0), float(y0), ax, ay) || !globe::groundPoint(v, float(x1), float(y1), bx, by))
+        return false;
+    moveCentre(state_.cx + wrapHalf(ax - bx), state_.cy + (ay - by));
+    return true;
+}
 
 // Globe: the stop keeps the equator globe size at every latitude (distance ~ 2^-zoom / scale(cy) fixed).
 double Camera::minZoomHere() const {
@@ -68,6 +95,11 @@ void Camera::clamp() {
     // the globe). The flat map already clamps tile indices, so wrapping changes nothing there.
     state_.cx -= std::floor(state_.cx);
     state_.cy = std::clamp(state_.cy, 0.0, 1.0);
+    // Pitch never leaves [0, limit + rubber band] (iOS clamp); step() settles it inside the limit after the gesture.
+    {
+        const double limit = pitchLimit();
+        state_.pitch = std::clamp(state_.pitch, 0.0, limit > 0 ? limit + kRubberBand : 0.0);
+    }
     // iOS -[VKCamera setPosition:] 0x1b6a7d9d4 (VectorKit 24B156, REA cl-pan-vkcam-setpos): y = min(max(y, z*t), 1 - z*t)
     // with z = Mercator camera height, t = tanHalfVerticalFOV (+0x80, cl-cam-tanv); a pan keeps z (updatePan delta z = 0).
     // z*t = half the view height in world units, so the top and bottom view edges never leave the Mercator square.
@@ -84,7 +116,9 @@ void Camera::clamp() {
 
 bool Camera::setOblique(bool enabled) {
     std::lock_guard<std::mutex> l(mutex_);if(state_.oblique==enabled)return false;
-    state_.oblique=enabled;previous_.clear();return true;
+    state_.oblique=enabled;previous_.clear();two_=Two::None;settling_=false;
+    if(enabled){state_.pitch=0;state_.bearing=0;}   // the 3D button view is the flat 45-degree path: no tilt/heading
+    return true;
 }
 
 bool Camera::touch(int action, int count, const int* ids, const float* xs, const float* ys) {
@@ -96,8 +130,79 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
     bool sameSet = now.size() == previous_.size() && !now.empty();
     for (std::size_t i = 0; sameSet && i < now.size(); ++i) sameSet = now[i].id == previous_[i].id;
     bool moved = false;
-    if (action == kMove && sameSet && state_.widthPx > 0) {
+    // Two-finger gesture state (items 11/12): a new pair starts Undecided; any other finger count ends it.
+    if (!sameSet) {
+        if (now.size() == 2) {
+            two_ = Two::Undecided; beganPitch_ = state_.pitch; settling_ = false;
+            twoStart_[0] = now[0].x; twoStart_[1] = now[0].y; twoStart_[2] = now[1].x; twoStart_[3] = now[1].y;
+        } else two_ = Two::None;
+    }
+    std::vector<Pointer> before = previous_;
+    if (action == kMove && sameSet && now.size() >= 2 && two_ == Two::Undecided && state_.widthPx > 0) {
+        const double k = state_.density > 0 ? state_.density : 1.0;
+        const double dy0 = (now[0].y - twoStart_[1]) / k, dy1 = (now[1].y - twoStart_[3]) / k;
+        const double dx0 = (now[0].x - twoStart_[0]) / k, dx1 = (now[1].x - twoStart_[2]) / k;
+        const double sx = twoStart_[2] - twoStart_[0], sy = twoStart_[3] - twoStart_[1];
+        const double spread0 = std::hypot(sx, sy), spread1 = std::hypot(now[1].x - now[0].x, now[1].y - now[0].y);
+        const double twist = wrapAngle(std::atan2(now[1].y - now[0].y, now[1].x - now[0].x) - std::atan2(sy, sx));
+        const double ratio = spread0 > 1 ? spread1 / spread0 : 1.0;
+        const bool sideBySide = std::abs(sy) < std::abs(sx);   // finger line within 45 deg of horizontal
+        const double travel = std::max({std::hypot(dx0, dy0), std::hypot(dx1, dy1)});
+        if (sideBySide && pitchLimit() > 0 && dy0 * dy1 > 0 && std::min(std::abs(dy0), std::abs(dy1)) >= kDecidePt &&
+            std::abs(ratio - 1) < kSpreadTolerance && std::abs(twist) < kTwistTolerance &&
+            std::abs(dy0 + dy1) > std::abs(dx0 + dx1)) {
+            two_ = Two::Tilt;
+        } else if (travel >= kDecidePt || std::abs(ratio - 1) >= kSpreadTolerance || std::abs(twist) >= kTwistTolerance) {
+            two_ = Two::PinchRotate;
+            // Apply the whole movement since the second finger went down (nothing is lost to the decision dead zone).
+            before = now;
+            before[0].x = twoStart_[0]; before[0].y = twoStart_[1]; before[1].x = twoStart_[2]; before[1].y = twoStart_[3];
+        }
+    }
+    if (action == kMove && sameSet && state_.widthPx > 0 && now.size() >= 2 && two_ == Two::Tilt) {
+        // iOS updatePitch:translation: translation = common vertical finger movement (points, y down); up tilts away.
+        const double k = state_.density > 0 ? state_.density : 1.0;
+        const double translation = ((now[0].y - twoStart_[1]) + (now[1].y - twoStart_[3])) / 2 / k;
+        double p = beganPitch_ - translation * kTiltRadPerPt;
+        const double limit = std::max(0.0, pitchLimit()), band = limit > 0 ? kRubberBand : 0.0;
+        if (band > 0 && p > limit) p = limit + band * (1.0 / (((limit - p) * kRubberK) / band - 1.0) + 1.0);
+        else if (band > 0 && p < 0) p = (1.0 / ((p * -kRubberK) / band + 1.0) - 1.0) * band;
+        state_.pitch = std::clamp(p, 0.0, limit + band);
+        moved = true;
+    } else if (action == kMove && sameSet && state_.widthPx > 0 && now.size() >= 2 && two_ == Two::Undecided) {
+        // dead zone: nothing moves until the gesture is recognised
+    } else if (action == kMove && sameSet && state_.widthPx > 0 && !state_.oblique &&
+               (state_.perspective() || (now.size() >= 2 && canRotate()))) {
+        // Perspective / rotating path: ground-ray anchoring (globe::groundPoint), exact under any heading and tilt.
+        if (now.size() == 1) {
+            panScreen(before[0].x, before[0].y, now[0].x, now[0].y);
+        } else {
+            const double c0x = (before[0].x + before[1].x) / 2, c0y = (before[0].y + before[1].y) / 2;
+            const double c1x = (now[0].x + now[1].x) / 2, c1y = (now[0].y + now[1].y) / 2;
+            const double d0 = std::hypot(before[0].x - before[1].x, before[0].y - before[1].y);
+            const double d1 = std::hypot(now[0].x - now[1].x, now[0].y - now[1].y);
+            const globe::View v0 = globe::makeView(state_.cx, state_.cy, state_.zoom, state_.widthPx, state_.heightPx,
+                                                   state_.density, state_.bearing, state_.pitch);
+            double ax, ay;
+            const bool anchored = globe::groundPoint(v0, float(c0x), float(c0y), ax, ay);
+            if (d0 > 1 && d1 > 1) state_.zoom = std::clamp(state_.zoom + std::log2(d1 / d0), minZoomHere(), kMaxZoom);
+            // Twist: content follows the fingers, so a clockwise screen turn lowers the heading (screen y is down).
+            if (canRotate()) {
+                const double turn = wrapAngle(std::atan2(now[1].y - now[0].y, now[1].x - now[0].x) -
+                                              std::atan2(before[1].y - before[0].y, before[1].x - before[0].x));
+                state_.bearing = wrapAngle(state_.bearing - turn);
+            }
+            const globe::View v1 = globe::makeView(state_.cx, state_.cy, state_.zoom, state_.widthPx, state_.heightPx,
+                                                   state_.density, state_.bearing, state_.pitch);
+            double bx, by;
+            if (anchored && globe::groundPoint(v1, float(c1x), float(c1y), bx, by))
+                moveCentre(state_.cx + wrapHalf(ax - bx), state_.cy + (ay - by));
+        }
+        clamp();
+        moved = true;
+    } else if (action == kMove && sameSet && state_.widthPx > 0) {
         const double s0 = state_.pixelsPerWorld();
+        const auto& previous_ = before;
         if (now.size() == 1) {   // pan: the world point under the finger follows the finger
             moveCentre(state_.cx - (now[0].x - previous_[0].x) / s0, state_.cy - (now[0].y - previous_[0].y) / s0);
         } else {                 // pan + zoom about the centroid of the first two pointers
@@ -132,13 +237,37 @@ void Camera::fling(float vxPxPerS, float vyPxPerS, double nowS) {
 
 bool Camera::step(double nowS) {
     std::lock_guard<std::mutex> l(mutex_);
-    if (!flingActive_ || !(state_.widthPx > 0)) return false;
+    if (!(state_.widthPx > 0)) return false;
+    bool moved = false;
+    // Settle (items 11/12): after a tilt the pitch eases back inside the zoom's limit; zoomed out to where iOS does not
+    // rotate, the heading eases back to north. Not while two fingers are tilting/twisting.
+    if (two_ == Two::None) {
+        const double limit = std::max(0.0, pitchLimit());
+        const double wantPitch = std::clamp(state_.pitch, 0.0, limit), wantBearing = canRotate() ? state_.bearing : 0.0;
+        if (!settling_ && (wantPitch != state_.pitch || wantBearing != state_.bearing)) {
+            settling_ = true; settleStart_ = nowS;
+            settleFrom_[0] = state_.pitch; settleFrom_[1] = state_.bearing;
+            settleTo_[0] = wantPitch; settleTo_[1] = wantBearing;
+        }
+    }
+    if (settling_) {
+        const double t = std::clamp((nowS - settleStart_) / kSettleS, 0.0, 1.0), e = 1 - std::pow(1 - t, 3);
+        state_.pitch = settleFrom_[0] + (settleTo_[0] - settleFrom_[0]) * e;
+        state_.bearing = wrapAngle(settleFrom_[1] + wrapAngle(settleTo_[1] - settleFrom_[1]) * e);
+        if (t >= 1) { state_.pitch = settleTo_[0]; state_.bearing = settleTo_[1]; settling_ = false; }
+        moved = true;
+    }
+    if (!flingActive_) return moved;
     const double dt = std::clamp(nowS - flingLast_, 0.0, 0.1);   // OURS: a stalled frame never jumps further than 100 ms
     flingLast_ = nowS;
     // Distance this tick = v (d^(1000 dt) - 1) / ln d with v in points per ms (integral of v d^t over dt*1000 ms).
     const double lnd = std::log(kDecelerationRate), f = std::pow(kDecelerationRate, 1000.0 * dt), k = (f - 1.0) / lnd;
     // Same direction as a finger pan (touch()): content follows the velocity; screen y is ground y / groundCos.
     const double s0 = state_.pixelsPerWorld();
+    if (state_.perspective()) {   // tilted/rotated: slide the ground under the screen centre along the screen velocity
+        const double cx = state_.widthPx / 2, cy = state_.heightPx / 2;
+        if (!panScreen(cx, cy, cx + flingVx_ * k * state_.density, cy + flingVy_ * k * state_.density)) flingActive_ = false;
+    } else
     moveCentre(state_.cx - flingVx_ * k * state_.density / s0,
                state_.cy - flingVy_ * k * state_.density / state_.groundCos() / s0);
     clamp();
@@ -147,7 +276,7 @@ bool Camera::step(double nowS) {
     return true;
 }
 
-bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_; }
+bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_ || settling_; }
 
 CameraState Camera::snapshot() const {
     std::lock_guard<std::mutex> l(mutex_);

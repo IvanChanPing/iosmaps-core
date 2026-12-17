@@ -41,7 +41,22 @@ Sky sky(const View&);
 // 0x1b7193f28). Returns 4 floats per star; empty for a malformed file.
 std::vector<float> starVertices(const unsigned char* data, std::size_t size);
 
-View makeView(double cx, double cy, double ourZoom, float widthPx, float heightPx, float density);
+// bearing = heading of the screen top, radians clockwise from north; pitch = tilt from straight down, radians (items 11/12,
+// owner 2026-12-17 "two fingr til an chang direc"). iOS VKMapGestureCameraController updatePitch/updateRotate (24B156
+// 0x1b7003354 / 0x1b70030fc) turn the camera about the ground focus point (here the screen-centre target) at a fixed
+// distance; zero/zero is the original north-up camera exactly.
+View makeView(double cx, double cy, double ourZoom, float widthPx, float heightPx, float density,
+              double bearing = 0, double pitch = 0);
+// Screen pixel (y down) -> the WGS84 ground point under it: ECEF metres, or world x/y (Mercator 0..1, y down, x wrapped).
+// False when the ray misses the ellipsoid (sky above a tilted horizon) or the view is empty. Used for touches under a
+// tilted/rotated camera (Camera::touch) and the horizon-plane scale (vk_renderer globeHorizon).
+bool groundRay(const View&, float px, float py, double ecefOut[3]);
+bool groundPoint(const View&, float px, float py, double& worldX, double& worldY);
+// The app zoom expressed as the iOS camera zoom (screen width normalised to 256-point tiles, same as centreZoomIos).
+double iosZoom(double ourZoom, float widthPx, float density);
+// iOS pitch limit for a zoom, radians (VectorKit 24B156 pitchForZ max table, JOURNAL 23:45Z, floor of the iOS zoom):
+// z<3 0; 3-14 35 deg; 15 60; 16-17 70; 18+ 75.
+double maxPitch(double iosZoomValue);
 // Standard World minimum converted back to the app's 256-point zoom.
 double minOurZoom(float widthPx, float density);
 bool splined(const View&);

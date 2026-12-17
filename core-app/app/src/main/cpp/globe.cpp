@@ -221,7 +221,7 @@ bool splined(const View& v) {
     return v.distanceM > 0 && std::max(1.0, v.centreZoomIos) <= 13;
 }
 
-View makeView(double cx, double cy, double ourZoom, float widthPx, float heightPx, float density) {
+View makeView(double cx, double cy, double ourZoom, float widthPx, float heightPx, float density, double bearing, double pitch) {
     View v{};
     if (!(widthPx > 0 && heightPx > 0 && density > 0) ||
         !std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(ourZoom)) return v;
@@ -237,27 +237,34 @@ View makeView(double cx, double cy, double ourZoom, float widthPx, float heightP
     // (Camera globe pan, groundScale above); the floor at 1 would make the globe grow again there.
     v.distanceM = std::exp2(-std::min(ourZoom-zoomOffset(widthPx, density), 25.0))/(2*tx*s);
     const V target = ecef(lat, lon), up = unit(target);
-    const V eye = target + up*v.distanceM;
-    std::copy(target.begin(), target.end(), v.target);
-    std::copy(eye.begin(), eye.end(), v.eye);
 
-    // 0x1b65eb924, zero pitch/yaw/roll. Camera up is radial, distinct from
-    // geodetic up in the tile frame. Orthogonalize the longitude chord.
+    // 0x1b65eb924. Camera up is radial, distinct from geodetic up in the tile frame. Orthogonalize the longitude chord.
     const V north = unit(cross(up, ecef(lat, lon+1e-5)-target));
     const V east = unit(cross(north, up));
+    // Heading then tilt about the focus point (items 11/12): forward = ground direction of the screen top; back = camera
+    // +z (towards the eye); screen up = forward tipped up by the pitch. bearing = pitch = 0 gives east / north / up.
+    const double cb = std::cos(bearing), sb = std::sin(bearing), cp = std::cos(pitch), sp = std::sin(pitch);
+    const V forward = north*cb + east*sb, right = east*cb - north*sb;
+    const V back = up*cp - forward*sp, screenUp = forward*cp + up*sp;
+    const V eye = target + back*v.distanceM;
+    std::copy(target.begin(), target.end(), v.target);
+    std::copy(eye.begin(), eye.end(), v.eye);
     const double raw = scale(lat);
     const double q = v.distanceM*raw;
     const double nearM = std::max(5/circumference, double(0.15f)*q)/raw;
-    const double farM = std::max(600/circumference, double(2.3f)*q)/raw;
+    // OURS: a tilted camera sees ground further away than iOS's zero-pitch far plane (2.3 x distance); the far plane grows
+    // with sin(pitch) to 4.9 x distance at 75 deg (iOS's pitched far plane is not traced). It bounds tile selection only
+    // (map_globe.vert replaces z with the horizon test).
+    const double farM = std::max(600/circumference, double(2.3f)*q*(1 + 1.13*sp))/raw;
     const double depth = farM/(farM-nearM);
-    const V rows[] = {east*(1/tx), north*(-1/ty), up*(-depth), up*(-1)};
+    const V rows[] = {right*(1/tx), screenUp*(-1/ty), back*(-depth), back*(-1)};
     for (int i = 0; i < 4; ++i) {
         for (int j = 0; j < 3; ++j) v.viewProj[4*j+i] = rows[i][j];
         v.viewProj[12+i] = -dot(rows[i], eye);
     }
     v.viewProj[14] -= nearM*depth;
-    // The same matrix split as proj * view (S2 sky): view rows east, north, up (camera looks along -up).
-    const V basis[] = {east, north, up};
+    // The same matrix split as proj * view (S2 sky): view rows right, screen up, back (camera looks along -back).
+    const V basis[] = {right, screenUp, back};
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) v.view[4*j+i] = basis[i][j];
         v.view[12+i] = -dot(basis[i], eye);
@@ -385,6 +392,44 @@ std::vector<TileKey> selectTiles(const View& v, int maxLevel) {
                 if (dx || dy) enqueue(tile.x+dx, tile.y+dy);
     }
     return tiles;
+}
+
+double iosZoom(double ourZoom, float widthPx, float density) {
+    return widthPx > 0 && density > 0 ? ourZoom - zoomOffset(widthPx, density) : ourZoom;
+}
+
+double maxPitch(double iosZoomValue) {
+    const int z = int(std::floor(iosZoomValue));
+    const double deg = z < 3 ? 0 : z <= 14 ? 35 : z == 15 ? 60 : z <= 17 ? 70 : 75;
+    return deg * pi / 180;
+}
+
+bool groundRay(const View& v, float px, float py, double ecefOut[3]) {
+    if (!(v.distanceM > 0 && v.widthPx > 0 && v.heightPx > 0)) return false;
+    const double ty = tanHalfV(), tx = ty*v.widthPx/v.heightPx;
+    const double nx = 2.0*px/v.widthPx - 1, ny = 2.0*py/v.heightPx - 1;
+    // Camera-space direction (x right, y up, z back) -> world through the view rows (right, screen up, back).
+    const double d[3] = {nx*tx, -ny*ty, -1};
+    V dir{};
+    for (int k = 0; k < 3; ++k) dir[k] = v.view[4*k]*d[0] + v.view[4*k+1]*d[1] + v.view[4*k+2]*d[2];
+    const double b = a*std::sqrt(1-e2);
+    const V o = {v.eye[0]/a, v.eye[1]/a, v.eye[2]/b}, r = {dir[0]/a, dir[1]/a, dir[2]/b};
+    const double A = dot(r, r), B = 2*dot(o, r), C = dot(o, o) - 1, disc = B*B - 4*A*C;
+    if (!(A > 0) || disc < 0) return false;
+    const double t = (-B - std::sqrt(disc)) / (2*A);
+    if (!(t > 0)) return false;
+    const V p = read3(v.eye) + dir*t;
+    std::copy(p.begin(), p.end(), ecefOut);
+    return true;
+}
+
+bool groundPoint(const View& v, float px, float py, double& worldX, double& worldY) {
+    double p[3];
+    if (!groundRay(v, px, py, p)) return false;
+    const double lat = std::clamp(latOf(read3(p)), -maxLat, maxLat), lon = std::atan2(p[1], p[0]);
+    worldX = wrap(0.5 + lon/(2*pi));
+    worldY = 0.5 - mercator(lat);
+    return true;
 }
 
 void project(const View& v, double lat, double lon, double h, float& px, float& py, bool& visible) {
