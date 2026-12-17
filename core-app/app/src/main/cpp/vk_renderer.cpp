@@ -1063,6 +1063,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 text.clip[3]=(text.clip[3]-logical_.height/2.f)*camera_.groundCos()+logical_.height/2.f;}text.family=item.family;text.source=item.id.key;text.revision=item.id.revision;textTiles_.push_back(text);}}
     for(auto& text:textTiles_)text.opacity=tileFades_.opacity(text.family,text.revision);
     finishRecordPart(0);
+    labels_->setGlobe(globeOn_?&globeView_:nullptr);   // globe labels re-project every frame (label_gpu.cpp draw)
     if(!labels_->prepare(f.cmd,frame_,frameNumber_,textTiles_,camera_,clock_,fades_,layoutChanged,stats.labels,error))return Result::Failed;
     finishRecordPart(1);
     labelRetry_=stats.labels.retry;layoutCamera_=camera_;layoutGlobe_=globeOn_;

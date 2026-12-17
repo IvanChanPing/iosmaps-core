@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-17 20:33 — Globe names stay on their places while you drag: they no longer fly off to the wrong part of the world and vanish; names on the far side hide until they come back round.
 - 2026-12-17 20:22 — The zoomed-out globe now shows the continent and ocean names (North America, North Atlantic Ocean, Africa ...) sitting on the globe and upright on screen, like iOS; names on the far side are hidden.
 - 2026-12-17 20:13 — The zoomed-out globe now shows the Equator as a thin solid grey line and the tropics and polar circles as dashed grey lines, like iOS (from Apple's own map data, only while the globe is shown).
 - 2026-12-17 19:58 — The zoomed-out globe no longer shows thick pink country borders: like iOS, the map style hides them at the farthest zoom levels and they appear again as you zoom in.

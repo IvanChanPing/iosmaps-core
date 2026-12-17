@@ -33,6 +33,8 @@ public:
     bool fading() const;
     std::size_t activeCount() const;
     void draw(VkCommandBuffer,unsigned,const float[4],Stats&);
+    // Current globe view (nullptr = flat map); set by the renderer every frame before prepare()/draw().
+    void setGlobe(const globe::View* view){globeOn_=view!=nullptr;if(view)globeView_=*view;}
     void presented(); // called only after successful vkQueuePresentKHR, emits first-visible tile cost receipts
     // Purpose: Android onTrimMemory (memory list item 2). Invocation: VkRenderer::trimMemory after vkDeviceWaitIdle.
     // Contract: drops every label unit, glyph cell, atlas region and atlas page image (descriptor sets stay for reuse).
@@ -50,8 +52,12 @@ private:
     // Fixed compact quad slots; only changed geometry is copied after the corresponding slot fence.
     // A unit owns all of its artwork/text/shield quads and one fade. Fade ticks change no vertex bytes.
     struct QuadSlot { std::array<Vertex,4> vertices{};Batch batch{};bool used=false;unsigned dirty=3; };
+    // globe: placed on the globe (owner 2026-12-17 "labels fly away and disappear and reappear"): draw() re-projects
+    // lat/lon through the current globe view every frame (+ offX/offY, the anchor's screen offset from that point at
+    // layout) instead of moving the label by flat-Mercator camera deltas, and skips it behind the horizon
+    // (MapLibre projection.ts: anchors projected from tile units every frame; collision_index.ts: occluded = unplaceable).
     struct Unit { LabelFade fade;bool wanted=false,inheritTile=false;CameraState camera;TileKey family;std::uint64_t revision=0;float tileAlpha=1,anchorX=0,anchorY=0;std::vector<unsigned> quads;
-        std::vector<std::string> images;unsigned kind=0; };
+        std::vector<std::string> images;unsigned kind=0;bool globe=false;double lat=0,lon=0;float offX=0,offY=0; };
     std::array<QuadSlot,4096> quads_{};
     FreeLabelSlots<4096> freeSlots_; // rebuilt from quads_.used once per layout; preserves lowest-index allocation
     std::map<std::string,Unit> units_;
@@ -63,6 +69,7 @@ private:
     std::vector<const MeshStyle*> candidateSources_;
     std::vector<std::weak_ptr<const LabelData>> candidateTexts_; // expires on source removal; prevents allocator-address reuse
     CameraState camera_;
+    bool globeOn_=false;globe::View globeView_{};
     FrameClock* clock_=nullptr;FadeTotals* totals_=nullptr;
     std::uint32_t memoryType(std::uint32_t,VkMemoryPropertyFlags);
     bool makeBuffer(Buffer&,VkDeviceSize,VkBufferUsageFlags,const void*,std::string&);

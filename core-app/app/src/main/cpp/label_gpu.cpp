@@ -262,7 +262,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
         path.clear();letters.clear();quads.clear();held.clear();regions.clear();
         if(float(zoom)<std::max(float(source.minZoom),ready.minZoom)||float(zoom)>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;
         path.reserve(source.path.count);
-        bool hidden=false;
+        bool hidden=false;double firstLat=0,firstLon=0;
         for(unsigned j=0;j<source.path.count;++j){const auto p=t.style->labelPoints[source.path.start+j];
             if(t.globe){
                 // Globe (GLOBE_SPEC L239, VectorKit 0x1b70ca0e4): tile point (tile units, y up = north) -> Mercator ->
@@ -272,7 +272,9 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
                 const double u=p.x/32767.0*t.quant[0]+t.quant[2],v=p.y/32767.0*t.quant[1]+t.quant[3];
                 const double X=(t.source.x+u)/n,Y=(t.source.y+1-v)/n;
                 float px=0,py=0;bool visible=false;
-                globe::project(*t.globe,2*std::atan(std::exp(pi*(1-2*Y)))-pi/2,2*pi*X-pi,0,px,py,visible);
+                const double lat=2*std::atan(std::exp(pi*(1-2*Y)))-pi/2,lon=2*pi*X-pi;
+                if(j==0){firstLat=lat;firstLon=lon;}
+                globe::project(*t.globe,lat,lon,0,px,py,visible);
                 if(!visible){hidden=true;break;}
                 path.push_back({px,py});continue;}
             path.push_back({((p.x/32767.f*t.quant[0]+t.quant[2])*t.transform[0]+t.transform[2]+1)*width/2,
@@ -390,6 +392,8 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
         else {unit.fade.target(true,cameraZoom,clock.now,totals);
             if(unit.inheritTile){unit.family=t.family;unit.revision=t.revision;unit.tileAlpha=std::max(unit.tileAlpha,t.opacity);if(unit.tileAlpha>=1)unit.inheritTile=false;}}
         unit.wanted=true;unit.camera=camera;unit.anchorX=anchorX;unit.anchorY=anchorY;unit.images.clear();
+        unit.globe=t.globe!=nullptr;
+        if(unit.globe){unit.lat=firstLat;unit.lon=firstLon;unit.offX=anchorX-path[0][0];unit.offY=anchorY-path[0][1];}
         unit.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
         while(unit.quads.size()>quads.size()){const auto i=unit.quads.back();quads_[i].used=false;freeSlots_.release(i);unit.quads.pop_back();}
         while(unit.quads.size()<quads.size()){const auto i=freeSlots_.take();quads_[i].used=true;quads_[i].dirty=3;unit.quads.push_back(i);}
@@ -472,10 +476,20 @@ void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],St
         vkCmdDrawIndexed(cmd,pending.count,1,pending.first,0,0);++stats.drawCalls;hasPending=false;};
     for(const auto& [key,unit]:units_){const float alpha=unit.fade.alpha*unit.tileAlpha;if(alpha<=0)continue;
         const auto& old=unit.camera;
-        const double worldX=old.cx+(unit.anchorX-old.widthPx/2)/old.pixelsPerWorld();
-        const double worldY=old.cy+(unit.anchorY-old.heightPx/2)/(old.pixelsPerWorld()*old.groundCos());
-        const double anchorX=(worldX-camera_.cx)*camera_.pixelsPerWorld()+camera_.widthPx/2;
-        const double anchorY=(worldY-camera_.cy)*camera_.pixelsPerWorld()*camera_.groundCos()+camera_.heightPx/2;
+        double anchorX,anchorY;
+        if(unit.globe){
+            // Globe: re-project the label's own latitude/longitude through this frame's globe view (flat camera deltas
+            // are wrong on a sphere); behind the horizon or after leaving the globe it is not drawn.
+            if(!globeOn_)continue;
+            float px=0,py=0;bool visible=false;globe::project(globeView_,unit.lat,unit.lon,0,px,py,visible);
+            if(!visible)continue;
+            anchorX=px+unit.offX;anchorY=py+unit.offY;
+        } else {
+            const double worldX=old.cx+(unit.anchorX-old.widthPx/2)/old.pixelsPerWorld();
+            const double worldY=old.cy+(unit.anchorY-old.heightPx/2)/(old.pixelsPerWorld()*old.groundCos());
+            anchorX=(worldX-camera_.cx)*camera_.pixelsPerWorld()+camera_.widthPx/2;
+            anchorY=(worldY-camera_.cy)*camera_.pixelsPerWorld()*camera_.groundCos()+camera_.heightPx/2;
+        }
         Push base{};std::copy(rotation,rotation+4,base.rotation);base.sdf[1]=alpha;
         // Only the world anchor moves. Glyph/icon pixel sizes stay fixed, including during hides;
         // viewport normalization compensates dimensions and is never a time-based scale channel.
