@@ -11,7 +11,9 @@
 //  - roads: exactly 2 vertices per road point (left/right), shared through an index list, 6 indices per segment
 //    (the iOS DaVinci ribbon contract), apart from shared boundary points duplicated between UInt16 chunks;
 //    joins use the miter direction stored per point (limit 2 = scale 1/cos <= 2).
-//  - areas: each ring's points once, triangle-fan indices for the nonzero stencil fill (unchanged drawing method).
+//  - areas: each feature's rings cut on a 64 x 64 tile grid and triangulated (libtess2 NONZERO), drawn directly as Fill
+//    batches. iOS fills areas with indexed ear-clipped triangles, not stencil fans (REA 24B156 addFillForSection
+//    0x1b75c7254 -> md::Triangulator::triangulate 0x1b733721c); the grid cut is OURS so the globe bend has short edges.
 //  - EVERY feature the stylesheet matches is kept, visible at the build zoom or not, so a later zoom can show it.
 // What changes with zoom (colour, width, casing, order, visibility) is NOT in the geometry: styleMesh() turns the small
 // per-feature table into a draw-batch list for one style zoom. iOS does the same kind of split: VectorKit updates styles on
@@ -119,6 +121,8 @@ struct TileMesh {
 void partitionMesh(TileMesh& mesh);
 void partitionMesh(SolidMesh& mesh);
 SolidMesh buildSolidMesh(const iosmaps::BuildingTopology&,const float quant[4]);
+// libtess2 NONZERO triangles of one area cell (solid_mesh.cpp, shared per-worker pool). contours/xy: x,y float pairs.
+void tessellateNonzero(const std::vector<std::vector<float>>& contours, std::vector<float>& xy, std::vector<std::uint32_t>& triangles);
 // Purpose: drop only the zero-height sliver parts seen in Central Park (s73 15/9651/12312: five 3-point parts, outline 32 raw
 // units^2 = 4.8e-7 tile^2, roof 61 m), never real buildings whose ring heights are all 0: sea-level Virginia tiles
 // (15/9451/12770, 15/9450/12771) carry 948 such parts, smallest outline 1133 raw^2 = 1.7e-5 tile^2, 3-26 m tall. The old rule
@@ -147,7 +151,7 @@ struct StyledTile {
     std::size_t features = 0, invisible = 0, baseLineInvisible = 0;
     std::vector<std::string> roadClasses;           // "class=<attr 1> features=<n> fill=#.. casing=#.. z16 fill=#.. casing=#.."
 };
-// Areas: per visible feature a Stencil batch (its fans) + a Cover batch (indices 0..5 = tile quad), stable-sorted by order.
+// Areas: per visible feature one Fill batch (its own triangles, no stencil), stable-sorted by order.
 // Lines in either source: casing pass then fill pass; opaque features with the same look and adjacent ranges share one batch;
 // translucent ones get LineMask + LineCover over the same range.
 StyledTile styleMesh(const MeshStyle& mesh, int zoom);

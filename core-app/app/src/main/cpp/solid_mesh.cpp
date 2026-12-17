@@ -131,4 +131,26 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
     }
     partitionMesh(out);return out;
 }
+
+// Purpose: NONZERO triangles for one cell of an area feature (mesh.cpp appendGridFill), through the same per-worker pool
+// as roofs. Invocation: local workers building base tiles. Contract: contours are x,y float pairs in tile units; output
+// xy pairs plus triangle indices into them; libtess2 NONZERO = the fill rule of the old stencil winding.
+// Verification: globe_check real-tile area gate (Codex) and the phone globe/flat captures.
+void tessellateNonzero(const std::vector<std::vector<float>>& contours, std::vector<float>& xy, std::vector<std::uint32_t>& triangles) {
+    xy.clear();triangles.clear();
+    thread_local TessPool pool;pool.reset();
+    auto alloc=pool.alloc();
+    std::unique_ptr<TESStesselator,decltype(&tessDeleteTess)> tess(tessNewTess(&alloc),tessDeleteTess);
+    if(!tess)throw DecodeError("area tessellator allocation");
+    for(const auto& c:contours)if(c.size()>=6)tessAddContour(tess.get(),2,c.data(),2*sizeof(float),static_cast<int>(c.size()/2));
+    const TESSreal normal[]={0,0,1};
+    if(!tessTesselate(tess.get(),TESS_WINDING_NONZERO,TESS_POLYGONS,3,2,normal))throw DecodeError("area tessellation status "+std::to_string(tessGetStatus(tess.get())));
+    const int vertices=tessGetVertexCount(tess.get());const auto* v=tessGetVertices(tess.get());
+    xy.assign(v,v+2*static_cast<std::size_t>(vertices));
+    const auto* elements=tessGetElements(tess.get());
+    for(int i=0;i<tessGetElementCount(tess.get());++i)for(unsigned j=0;j<3;++j) {
+        const auto index=elements[i*3+j];if(index==TESS_UNDEF||index<0||index>=vertices)throw DecodeError("area output index");
+        triangles.push_back(static_cast<std::uint32_t>(index));
+    }
+}
 }

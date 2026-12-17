@@ -286,6 +286,80 @@ TileMesh buildPointMesh(const VectorTile& points,std::shared_ptr<const style::Sh
     m.featuresIn=static_cast<std::uint32_t>(points.points.shapes.size());finishMesh(m,std::move(st),interner);return m;
 }
 
+namespace {
+// Purpose: area triangles that stay right on the bent globe (owner phone build 3: blue inside South America, straight beige
+// wedges, a beige equator seam; GLOBE_SPEC "00:40 phone build 3"). The old ring fans + stencil winding broke wherever the
+// globe's horizon cut sliced a fan triangle, and long ring edges stayed straight chords across the curved surface.
+// iOS VectorKit 24B156 fills areas with indexed ear-clipped triangles (addFillForSection 0x1b75c7254 ->
+// md::Triangulator<float>::triangulate 0x1b733721c -> geo::Triangulator::earclipPolygon 0x1b6b666d8), no stencil fans.
+// OURS: the feature's rings are first cut on a kFillGrid x kFillGrid tile grid (Sutherland-Hodgman; one crossing point is
+// computed per edge and given to both sides, so neighbouring cells share vertices), then each cell is triangulated with
+// libtess2 NONZERO (the old fill rule). Host replay on the phone's real z1 tiles: this "Pre64" removes the wedges, the
+// South America leak and the equator seam. Invocation: buildAreaMesh per feature. Contract: appends vertices (zero
+// normals) and indices to m; flat and globe draw the same triangles. Verification: Codex real-tile gate, phone captures.
+constexpr int kFillGrid = 64;
+using FillRing = std::vector<float>;   // x,y pairs, tile units
+void clipRing(const FillRing& in, int axis, float v, FillRing& lo, FillRing& hi) {
+    lo.clear(); hi.clear();
+    const std::size_t n = in.size() / 2;
+    for (std::size_t i = 0; i < n; ++i) {
+        const float* a = &in[2 * i];
+        const float* b = &in[2 * ((i + 1) % n)];
+        const float da = a[axis] - v, db = b[axis] - v;
+        if (da <= 0) lo.insert(lo.end(), a, a + 2);
+        if (da >= 0) hi.insert(hi.end(), a, a + 2);
+        if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+            const float t = da / (da - db);
+            float p[2] = {a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])};
+            p[axis] = v;   // exactly on the grid line for both sides
+            lo.insert(lo.end(), p, p + 2);
+            hi.insert(hi.end(), p, p + 2);
+        }
+    }
+    if (lo.size() < 6) lo.clear();
+    if (hi.size() < 6) hi.clear();
+}
+// Cells [cx0,cx1) x [cy0,cy1) in grid units; halves along the longer side until one cell, then triangulates.
+void fillCells(TileMesh& m, std::vector<FillRing>& rings, int cx0, int cy0, int cx1, int cy1,
+               std::vector<float>& xy, std::vector<std::uint32_t>& tri) {
+    if (rings.empty()) return;
+    if (cx1 - cx0 <= 1 && cy1 - cy0 <= 1) {
+        tessellateNonzero(rings, xy, tri);
+        const auto base = static_cast<std::uint32_t>(m.vertices.size());
+        for (std::size_t i = 0; i + 1 < xy.size(); i += 2) pushVertex(m, xy[i], xy[i + 1], 0, 0);
+        for (const auto t : tri) m.indices.push_back(base + t);
+        return;
+    }
+    const int axis = (cx1 - cx0) >= (cy1 - cy0) ? 0 : 1;
+    const int mid = axis == 0 ? cx0 + (cx1 - cx0) / 2 : cy0 + (cy1 - cy0) / 2;
+    const float v = static_cast<float>(mid) / kFillGrid;
+    std::vector<FillRing> lo, hi;
+    FillRing a, b;
+    for (const auto& r : rings) {
+        clipRing(r, axis, v, a, b);
+        if (!a.empty()) lo.push_back(a);
+        if (!b.empty()) hi.push_back(b);
+    }
+    rings.clear();
+    rings.shrink_to_fit();
+    if (axis == 0) { fillCells(m, lo, cx0, cy0, mid, cy1, xy, tri); fillCells(m, hi, mid, cy0, cx1, cy1, xy, tri); }
+    else { fillCells(m, lo, cx0, cy0, cx1, mid, xy, tri); fillCells(m, hi, cx0, mid, cx1, cy1, xy, tri); }
+}
+void appendGridFill(TileMesh& m, std::vector<FillRing> rings) {
+    if (rings.empty()) return;
+    float minX = rings[0][0], maxX = minX, minY = rings[0][1], maxY = minY;
+    for (const auto& r : rings) for (std::size_t i = 0; i + 1 < r.size(); i += 2) {
+        minX = std::min(minX, r[i]); maxX = std::max(maxX, r[i]); minY = std::min(minY, r[i + 1]); maxY = std::max(maxY, r[i + 1]);
+    }
+    const int cx0 = static_cast<int>(std::floor(minX * kFillGrid)), cy0 = static_cast<int>(std::floor(minY * kFillGrid));
+    const int cx1 = std::max(cx0 + 1, static_cast<int>(std::ceil(maxX * kFillGrid)));
+    const int cy1 = std::max(cy0 + 1, static_cast<int>(std::ceil(maxY * kFillGrid)));
+    std::vector<float> xy;
+    std::vector<std::uint32_t> tri;
+    fillCells(m, rings, cx0, cy0, cx1, cy1, xy, tri);
+}
+}  // namespace
+
 // Purpose: retain all matched style-1 area and line content in one immutable tile allocation.
 // Invocation: core local worker and legacy scene host adapter. Contract: shared quantization and interner, cover quad
 // remains indices 0..5; positive rings identify areas, zero rings identify lines. Polygon evidence stays separate.
@@ -305,16 +379,19 @@ TileMesh buildAreaMesh(const VectorTile& base, std::shared_ptr<const style::Shee
         MeshFeature f;
         f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
         f.style = c.style; f.attrs = c.attrs; f.source = c.feature;
+        std::vector<std::vector<float>> rings;   // this feature's rings (x,y tile units), filled together NONZERO
         for (const auto s : shapes[c.feature]) {
             const auto& r = layer.shapes[s];
             if (r.count < 3) continue;
             const float* p = layer.xy.data() + 2 * std::size_t{r.start};
-            const auto hub = static_cast<std::uint32_t>(m.vertices.size());
-            for (std::uint32_t i = 0; i < r.count; ++i) pushVertex(m, p[2 * i], p[2 * i + 1], 0, 0);
-            // Triangle fan per ring (first point as hub); nonzero stencil winding fills the union, opposite rings cancel.
-            for (std::uint32_t i = 1; i + 1 < r.count; ++i) { m.indices.push_back(hub); m.indices.push_back(hub + i); m.indices.push_back(hub + i + 1); }
+            std::vector<float> ring;
+            ring.reserve(2 * std::size_t{r.count});
+            for (std::uint32_t i = 0; i < r.count; ++i)
+                if (std::isfinite(p[2 * i]) && std::isfinite(p[2 * i + 1])) { ring.push_back(p[2 * i]); ring.push_back(p[2 * i + 1]); }
+            if (ring.size() >= 6) rings.push_back(std::move(ring));
             ++f.rings; ++m.rings;
         }
+        appendGridFill(m, std::move(rings));
         f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
         if (f.indexCount) st->features.push_back(f);
     }
@@ -646,10 +723,7 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
             areas.push_back({v.integer(style::kOrder), argb, f.firstIndex, f.indexCount});
         }
         std::stable_sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.order < b.order; });
-        for (const auto& a : areas) {
-            out.batches.push_back({DrawBatch::Kind::Stencil, a.first, a.count, 0, 0, a.order, 0});
-            out.batches.push_back({DrawBatch::Kind::Cover, 0, 6, a.argb, 0, a.order, 0});
-        }
+        for (const auto& a : areas) out.batches.push_back({DrawBatch::Kind::Fill, a.first, a.count, a.argb, 0, a.order, 0});
     }
     struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; };
     std::vector<Road> list;
@@ -718,7 +792,9 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
 // ---- disk form ------------------------------------------------------------------------------------------------------
 namespace {
 constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
-constexpr std::uint32_t kVersion = 2;
+// Version 3 (2026-12-17): base-tile areas are grid-cut NONZERO triangles instead of ring fans. Version-2 files of the
+// other kinds are unchanged and still read; a version-2 base file is refused (the caller rebuilds it).
+constexpr std::uint32_t kVersion = 3;
 struct Header {
     char magic[4];
     std::uint32_t version, kind;
@@ -852,7 +928,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || h.version != kVersion) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 2 && h.kind != 0))) { error = "bad header"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
     const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + std::uint64_t{h.indices} * h.indexSize +

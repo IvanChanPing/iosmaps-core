@@ -29,11 +29,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Globe maths host check
+      - name: Globe maths and area fill host check
         run: |
           set -euo pipefail
-          g++ -std=c++20 -O1 -ffp-contract=off -Icore-app/app/src/main/cpp core-app/hostcheck/globe_check.cpp \
-            core-app/app/src/main/cpp/globe.cpp core-app/app/src/main/cpp/camera.cpp -o "$RUNNER_TEMP/globe_check"
+          c="$PWD/core-app/app/src/main/cpp"
+          obj=$(mktemp -d "$RUNNER_TEMP/tess.XXXXXXXX")
+          (cd "$obj" && gcc -O1 -I"$c/third_party/libtess2/Include" -c "$c"/third_party/libtess2/Source/*.c)
+          g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/globe_check.cpp \
+            "$c"/{globe,camera,mesh,solid_mesh,style,vmp4,vertex_pool}.cpp \
+            "$c"/third_party/meshoptimizer/{allocator,indexgenerator}.cpp "$obj"/*.o -lz -o "$RUNNER_TEMP/globe_check"
           "$RUNNER_TEMP/globe_check"
 
       - name: Set up Java

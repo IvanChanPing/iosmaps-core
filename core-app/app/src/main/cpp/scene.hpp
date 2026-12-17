@@ -13,7 +13,8 @@
 
 namespace iosmaps::core {
 struct DrawBatch {
-    enum class Kind : std::uint8_t { Stencil, Cover, Line, LineMask, LineCover };
+    // Fill: plain triangles in the batch colour, no stencil (base-tile areas since the globe fix; mesh.cpp appendGridFill).
+    enum class Kind : std::uint8_t { Stencil, Cover, Line, LineMask, LineCover, Fill };
     Kind kind;
     std::uint32_t first, count;   // vertices
     std::uint32_t argb;           // Cover / Line colour

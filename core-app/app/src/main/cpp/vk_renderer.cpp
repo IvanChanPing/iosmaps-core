@@ -547,6 +547,7 @@ static void globeHorizon(const globe::View& v, float out[4]) {
 // Purpose: globe_base push data (F2). Contract: unproject = diag(1/a, 1/a, 1/b) * inverse(viewProj) (column-major, so
 // row r of the inverse is scaled), eye in the same scaled space, eye.w = tan(Mercator edge) * b/a, i.e. the geodetic
 // test |lat| > 85.0511 deg on the unit sphere. Computed in double, stored as float. False if viewProj is singular.
+constexpr double kGlobeCapStartDeg = 80.0;
 static bool globeBase(const globe::View& v, float unproject[16], float eye[4]) {
     constexpr double pi = 3.14159265358979323846, a = 6378137.0, e2 = 0.0066943799901413165;
     const double ba = std::sqrt(1 - e2), scale[3] = {1 / a, 1 / a, 1 / (a * ba)};
@@ -554,7 +555,9 @@ static bool globeBase(const globe::View& v, float unproject[16], float eye[4]) {
     if (!invert4(v.viewProj, inv)) return false;
     for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) unproject[c * 4 + r] = static_cast<float>(r < 3 ? scale[r] * inv[c * 4 + r] : inv[c * 4 + r]);
     for (int i = 0; i < 3; ++i) eye[i] = static_cast<float>(v.eye[i] * scale[i]);
-    eye[3] = static_cast<float>(std::tan(85.0511287798 * pi / 180) * ba);
+    // OURS: the cap starts at 80 deg, below where the bent top tile row can end, so no ring of land colour shows between
+    // the cap and the tiles (phone build 3, GLOBE_SPEC H5). Tiles draw over the cap wherever they reach.
+    eye[3] = static_cast<float>(std::tan(kGlobeCapStartDeg * pi / 180) * ba);
     return true;
 }
 

@@ -1,16 +1,18 @@
 // Purpose: gate map_globe.vert evaluation, area and globe_base.frag coverage, the Standard stop and selection.
-// Invocation: g++ -std=c++20 -O1 -ffp-contract=off -Icore-app/app/src/main/cpp core-app/hostcheck/globe_check.cpp
-//   core-app/app/src/main/cpp/{globe,camera}.cpp -o globe_check && ./globe_check
+// Invocation: .github/workflows/build.yml links the production area builders and bundled tessellator.
 // Contract: WGS84 approximation and the z13 flat switch are informational.
 // Verification: compare the packed polynomial in two precisions and reproduce
 // the rim at the fitted centre of frame 026 (GLOBE_SPEC.md 20:45).
 #include "globe.hpp"
-#include "scene.hpp"
+#include "mesh.hpp"
+#include <zlib.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <iomanip>
+#include <initializer_list>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -271,7 +273,7 @@ struct BaseShader {
         for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
             matrix[4*j+i] = float(scale[i]*rows[i][4+j]);
         for (int i = 0; i < 3; ++i) eye[i] = float(v.eye[i]*scale[i]);
-        eye[3] = float(std::tan(85.0511287798*pi/180)*ratio);
+        eye[3] = float(std::tan(80*pi/180)*ratio); // globeBase overlaps the top row
     }
 
     // Pixel centres, Vulkan depth 0..1. Keep the two homogeneous points so
@@ -509,6 +511,133 @@ bool checkCover(const char* name, double cx, double cy, bool& baseOk) {
     return ok;
 }
 
+// OURS: one unconditional style with a PID 92 fill. These tiny, hand-packed
+// STYL chapters use one-bit field widths (style.cpp Sheet::parse). No capture,
+// network access or private stylesheet is needed to exercise both builders.
+std::shared_ptr<const style::Sheet> fillSheet() {
+    using Bytes = std::vector<std::uint8_t>;
+    Bytes file{'S','T','Y','L',4,0};
+    file.resize(6+4*14);
+    unsigned offset = 6;
+    auto put = [&](unsigned value, int bytes) {
+        for (int i = 0; i < bytes; ++i) file[offset++] = std::uint8_t(value >> (8*i));
+    };
+    auto chapter = [&](unsigned id, const Bytes& raw) {
+        uLongf length = compressBound(raw.size());
+        const auto start = file.size();
+        file.resize(start+length);
+        if (compress(file.data()+start,&length,raw.data(),raw.size()) != Z_OK)
+            throw std::runtime_error("compressing globe test style");
+        file.resize(start+length);
+        put(id,2); put(start,4); put(file.size(),4); put(raw.size(),4);
+    };
+    chapter(1, {1,0,0,0,0,0,0xd0,0x40});      // property index 1, byte kind, length 4
+    chapter(20,{7,0xff,0x56,0x34,0x12});      // one set, one ABGR value
+    chapter(21,{0,0,0,2,2,0});                // one style, score 1, set 0
+    chapter(30,{0,0,0,2,0x80,0xf8});          // empty condition chain, terminal root
+    return style::Sheet::parse(file.data(),file.size());
+}
+
+// Check the real packed Fill across a chunk boundary. In flat space the
+// area is known exactly in signed 16-bit coordinates. On the globe the
+// reference samples the analytic rectangle minus its hole on a finer grid,
+// independently of the triangulator and of the choice of cell diagonals.
+void checkGridFill() {
+    VectorTile tile;
+    auto& p = tile.polygons;
+    p.attrs.emplace_back();
+    constexpr unsigned features = 5; // force a second UInt16 domain with Pre64
+    for (unsigned f = 1; f <= features; ++f) {
+        p.attrs.push_back({{1,f}});
+        auto ring = [&](std::initializer_list<float> xy) {
+            p.shapes.push_back({std::uint32_t(p.xy.size()/2),std::uint32_t(xy.size()/2)});
+            p.shapeAttrs.push_back(f);
+            p.xy.insert(p.xy.end(),xy);
+        };
+        ring({0,0, 1,0, 1,1, 0,1});
+        ring({.375f,.125f, .375f,.25f, .625f,.25f, .625f,.125f});
+    }
+    const auto mesh = buildAreaMesh(tile,fillSheet(),1);
+    const auto styled = styleMesh(*mesh.style,1);
+    if (styled.batches.size() != features || mesh.chunks.size() < 2)
+        throw std::runtime_error("missing globe fills or UInt16 split");
+    auto packed = [](double x) { return std::lround((2*x-1)*32767); };
+    const auto hole = (packed(.625)-packed(.375))*(packed(.25)-packed(.125));
+    const auto expected = 2*(65534LL*65534-hole);
+    std::vector<std::array<MeshVertex,3>> triangles;
+    unsigned next = 6; // reserved tile quad
+    for (const auto& batch : styled.batches) {
+        if (batch.kind != DrawBatch::Kind::Fill || batch.pass || batch.argb != 0xff123456 ||
+            batch.halfWidthPt != 0 || !batch.count || batch.count%3 || batch.first != next)
+            throw std::runtime_error("invalid base Fill batch");
+        next += batch.count;
+        triangles.clear();
+        long long area = 0;
+        for (const auto& chunk : mesh.chunks) {
+            const auto end = std::min(next,chunk.first+chunk.count);
+            for (auto i = std::max(batch.first,chunk.first); i < end; i += 3) {
+                std::array<MeshVertex,3> tri;
+                for (unsigned j = 0; j < 3; ++j) {
+                    const auto index = mesh.indices.at(i+j);
+                    if (index > 65535) throw std::runtime_error("wide globe index");
+                    tri[j] = mesh.vertices.at(chunk.vertexOffset+index);
+                    if (tri[j].nx || tri[j].ny) throw std::runtime_error("extruded Fill");
+                }
+                const auto& [a,b,c] = tri;
+                area += std::abs(1LL*(b.x-a.x)*(c.y-a.y)-1LL*(c.x-a.x)*(b.y-a.y));
+                triangles.push_back(tri);
+            }
+        }
+        if (area != expected || triangles.size()*3 != batch.count)
+            throw std::runtime_error("wrong packed Fill area or chunk coverage");
+    }
+    if (next != mesh.indices.size()) throw std::runtime_error("unsubmitted Fill indices");
+
+    constexpr int w = phoneWidth, h = phoneHeight, steps = 256;
+    const auto view = globe::makeView(.25,.43,2.062,w,h,3);
+    const Horizon horizon(view);
+    std::vector<unsigned char> mask(w*h);
+    for (unsigned row : {0u,1u}) {
+        const auto record = globe::tileRecord({1,0,row},view);
+        auto project = [&](float x, float y) { return horizon.project(shader(record,x,y)); };
+        auto vertex = [&](MeshVertex v) {
+            return project(v.x/32767.f*mesh.quant[0]+mesh.quant[2],
+                           v.y/32767.f*mesh.quant[1]+mesh.quant[3]);
+        };
+        // All five features have the same rings. Use the final batch so
+        // earlier draws cannot hide a missing chunk or a filled hole.
+        for (const auto& t : triangles)
+            markTriangle(mask,1,vertex(t[0]),vertex(t[1]),vertex(t[2]));
+        std::array<ScreenVertex,steps+1> lower{}, upper{};
+        for (int y = 0; y <= steps; ++y) {
+            for (int x = 0; x <= steps; ++x)
+                upper[x] = project(float(x)/steps,float(y)/steps);
+            if (y) for (int x = 0; x < steps; ++x) {
+                const bool insideHole = x >= 3*steps/8 && x < 5*steps/8 &&
+                                        y > steps/8 && y <= steps/4;
+                const unsigned char bit = insideHole ? 4 : 2;
+                markTriangle(mask,bit,lower[x],lower[x+1],upper[x+1]);
+                markTriangle(mask,bit,lower[x],upper[x+1],upper[x]);
+            }
+            lower.swap(upper);
+        }
+    }
+    // Exclude one pixel around the reference silhouette and hole boundary
+    // only. Eroding the tested mask would hide cracks along the equator.
+    int missed = 0, leaked = 0, water = 0, land = 0;
+    for (int y = 1; y < h-1; ++y) for (int x = 1; x < w-1; ++x) {
+        const int i = y*w+x;
+        const int ref = mask[i]&2;
+        if ((mask[i-w]&2) != ref || (mask[i+w]&2) != ref ||
+            (mask[i-1]&2) != ref || (mask[i+1]&2) != ref) continue;
+        if (ref) { ++water; missed += !(mask[i]&1); }
+        else { land += bool(mask[i]&4); leaked += mask[i]&1; }
+    }
+    std::cout << "grid Fill chunks=" << mesh.chunks.size() << " water=" << water
+              << " hole=" << land << " missed=" << missed << " leaked=" << leaked << '\n';
+    if (!water || !land || missed || leaked) throw std::runtime_error("globe Fill coverage");
+}
+
 void check() {
     std::string failures;
     auto require = [&](bool ok, const std::string& message) {
@@ -612,6 +741,7 @@ void check() {
     coverage("pinch",0.3519624,0.4767680,"at phone stop");
     coverage("pan",0.2563305,0.4725417,"after pan");
     coverage("review",0.5-60.0/360,mercY(50*pi/180),"at 50N 60W");
+    checkGridFill();
     if (!failures.empty()) throw std::runtime_error("globe check failures:"+failures);
     std::cout << "PASS shader precision, stop rim, selection, antimeridian, area and ground coverage\n";
 }
