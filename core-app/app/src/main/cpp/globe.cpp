@@ -362,6 +362,11 @@ TileRecord tileRecord(const TileKey& tile, const View& v) {
     return r;
 }
 
+void upClip(const TileKey& tile, const View& v, double out[4]) {
+    const Frame f(tile, 0);
+    for (int row = 0; row < 4; ++row) out[row] = rowDot(v.viewProj, row, f.axes[2]);
+}
+
 std::vector<TileKey> selectTiles(const View& v, int maxLevel) {
     std::vector<TileKey> tiles;
     if (!(v.distanceM > 0 && v.heightPx > 0 && v.density > 0)) return tiles;

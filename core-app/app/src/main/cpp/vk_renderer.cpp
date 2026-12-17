@@ -25,6 +25,9 @@ const std::uint32_t kSolidFragmentShader[] =
 const std::uint32_t kGlobeVertexShader[] =
 #include "map_globe.vert.inc"
 ;
+const std::uint32_t kSolidGlobeVertexShader[] =
+#include "solid_globe.vert.inc"
+;
 const std::uint32_t kGlobeBaseVertexShader[] =
 #include "globe_base.vert.inc"
 ;
@@ -126,7 +129,7 @@ VkRenderer::~VkRenderer() {
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
         tiles_.clear();
         destroyRetired(true);   // after vkDeviceWaitIdle: nothing is in flight
-        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, lineMaskPipe_,solidPipe_,fadeSurfacePipe_,
+        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,fadeSurfacePipe_,
                              globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeBasePipe_,
                              skyAtmoPipe_, skyStarsPipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
         if (skyLayout_) vkDestroyPipelineLayout(device_, skyLayout_, nullptr);
@@ -402,17 +405,17 @@ bool VkRenderer::attachSurface(ANativeWindow* window,std::string& error) {
 bool VkRenderer::createPipelines(std::string& error) {
     // Shader modules are local: destroyed on every exit path (the destructor does not own them).
     struct Modules {
-        VkDevice device; VkShaderModule m[11]{};
+        VkDevice device; VkShaderModule m[12]{};
         ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(device, x, nullptr); }
     } modules{device_};
-    const std::uint32_t* code[11] = {kVertexShader, kFragmentShader,kSolidVertexShader,kSolidFragmentShader,kGlobeVertexShader,
+    const std::uint32_t* code[12] = {kVertexShader, kFragmentShader,kSolidVertexShader,kSolidFragmentShader,kGlobeVertexShader,
                                     kGlobeBaseVertexShader, kGlobeBaseFragmentShader, kSkyAtmoVertexShader, kSkyAtmoFragmentShader,
-                                    kSkyStarsVertexShader, kSkyStarsFragmentShader};
-    const std::size_t sizes[11] = {sizeof kVertexShader, sizeof kFragmentShader,sizeof kSolidVertexShader,sizeof kSolidFragmentShader,
+                                    kSkyStarsVertexShader, kSkyStarsFragmentShader, kSolidGlobeVertexShader};
+    const std::size_t sizes[12] = {sizeof kVertexShader, sizeof kFragmentShader,sizeof kSolidVertexShader,sizeof kSolidFragmentShader,
                                   sizeof kGlobeVertexShader, sizeof kGlobeBaseVertexShader, sizeof kGlobeBaseFragmentShader,
                                   sizeof kSkyAtmoVertexShader, sizeof kSkyAtmoFragmentShader, sizeof kSkyStarsVertexShader,
-                                  sizeof kSkyStarsFragmentShader};
-    for (int i = 0; i < 11; ++i) {
+                                  sizeof kSkyStarsFragmentShader, sizeof kSolidGlobeVertexShader};
+    for (int i = 0; i < 12; ++i) {
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; mi.codeSize = sizes[i]; mi.pCode = code[i];
         const VkResult r = vkCreateShaderModule(device_, &mi, nullptr, &modules.m[i]);
         if (r != VK_SUCCESS) { error = vkError("vkCreateShaderModule", r); return false; }
@@ -579,6 +582,10 @@ bool VkRenderer::createPipelines(std::string& error) {
     vin.vertexAttributeDescriptionCount=4;vin.pVertexAttributeDescriptions=solidAttrs;
     stages[0].module=modules.m[2];stages[1].module=modules.m[3];
     if(r==VK_SUCCESS)r=make(4,&solidPipe_);
+    // Items 11-13: the same depth-tested solid state with solid_globe.vert and the globe record layout.
+    stages[0].module=modules.m[11];pipeLayout=globeLayout_;
+    if(r==VK_SUCCESS)r=make(4,&solidGlobePipe_);
+    stages[0].module=modules.m[2];pipeLayout=layout_;
     if (r != VK_SUCCESS) { error = vkError("vkCreateGraphicsPipelines", r); return false; }
     return true;
 }
@@ -1201,7 +1208,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Layer 5 (globe latitude lines) draws only on the globe; the flat map never shows it.
             // Items 11/12 near perspective (not splined): detail streets and POIs draw too; buildings (flat solid
             // pipeline) and the globe latitude lines do not.
-            if (globeOn_ ? (globeNearDraw ? item.id.layer == 3 || item.id.layer == 5 : item.id.layer >= 2 && item.id.layer != 5)
+            if (globeOn_ ? (globeNearDraw ? item.id.layer == 5 : item.id.layer >= 2 && item.id.layer != 5)
                          : item.id.layer == 5) continue;
             auto it = tiles_.find(item.id);
             if (it == tiles_.end() || !it->second.buffer || it->second.styled.empty()) continue;
@@ -1411,7 +1418,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // source clips, alpha and every draw sibling. Index lifetime matches the selected style generation.
         // Verification: content_check compares final visible batch identities with the old linear pass;
         // existing auto-uploaded record breakdown reports visited/total work from its correlated frame.
-        for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3&&(!camera_.oblique||l.tile->solidChunks.empty())) {
+        // Near perspective (items 11-13): buildings are the solid_globe pass below, never flat footprints (their culling
+        // view is the flat transform).
+        for(const auto& l:live)if(!globeOn_&&l.item->paintStage==paintStage&&l.item->id.layer==3&&(!camera_.oblique||l.tile->solidChunks.empty())) {
             const auto view=buildingView(l.item->transform,l.tile->quant,l.item->clip?l.item->rect:nullptr,
                                          w,h,density_,camera_.groundCos(),l.visibility->halfWidth());
             buildingWork[1]+=l.batches->size();
@@ -1475,6 +1484,25 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 else{vkCmdPushConstants(f.cmd,layout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
                 for(const auto& c:l.tile->solidChunks){vkCmdDrawIndexed(f.cmd,c.count,1,c.first,static_cast<std::int32_t>(c.vertexOffset),0);++stats.batches;stats.vertices+=c.count;stats.solidTriangles+=c.count/3;}
             }
+        } else if(globeNearDraw&&solidGlobePipe_) {
+            // Items 11-13: 3D buildings under the tilted/rotated camera. Each building tile already has its record (live
+            // index, written above); walls rise along the tile's geodetic up (globe::upClip) by heightScale metres.
+            auto& drawn=solidDrawn_;drawn.clear();
+            vkCmdBindPipeline(f.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,solidGlobePipe_);bound=solidGlobePipe_;setScissor(full);
+            for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3&&l.tile->solidIndexCount&&std::find(drawn.begin(),drawn.end(),l.item->id)==drawn.end()){
+                drawn.push_back(l.item->id);use(l);setScissor(full);
+                vkCmdBindVertexBuffers(f.cmd,0,1,&l.tile->buffer,&l.tile->solidVertexOffset);
+                vkCmdBindIndexBuffer(f.cmd,l.tile->buffer,l.tile->solidIndexOffset,VK_INDEX_TYPE_UINT16);
+                double up[4];globe::upClip(l.item->id.key,globeView_,up);
+                for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale);
+                std::uint32_t color=0xffd8d5cfu;
+                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover){color=b.argb;break;}
+                colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
+                if(havePush&&std::memcmp(&push,&pushed,sizeof push)==0)++stats.commandsSkipped;
+                else{vkCmdPushConstants(f.cmd,globeLayout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
+                for(const auto& c:l.tile->solidChunks){vkCmdDrawIndexed(f.cmd,c.count,1,c.first,static_cast<std::int32_t>(c.vertexOffset),0);++stats.batches;stats.vertices+=c.count;stats.solidTriangles+=c.count/3;}
+            }
+            current=nullptr;   // the solid buffers replaced the tile's map buffers
         }
             stageBegin=stageEnd;
         }

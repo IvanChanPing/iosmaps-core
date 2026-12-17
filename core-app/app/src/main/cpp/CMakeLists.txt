@@ -101,6 +101,14 @@ add_custom_command(OUTPUT "${output}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/map_globe.vert"
     VERBATIM)
 list(APPEND IOSMAPS_SHADERS "${output}")
+# Perspective (tilted / rotated) variant of the building vertex stage (shares solid.frag), items 11-13.
+set(output "${IOSMAPS_SHADER_OUT}/solid_globe.vert.inc")
+add_custom_command(OUTPUT "${output}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${IOSMAPS_SHADER_OUT}"
+    COMMAND "${IOSMAPS_GLSLC}" --target-env=vulkan1.1 -Werror -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/solid_globe.vert" -o "${output}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/solid_globe.vert"
+    VERBATIM)
+list(APPEND IOSMAPS_SHADERS "${output}")
 add_custom_target(iosmaps_core_shaders DEPENDS ${IOSMAPS_SHADERS})
 # Star catalogue for the globe sky (S2): VectorKit 24B156's embedded sky/stars.bin (10000 x 3 float32, extracted
 # 2026-12-17, sha256 ccbd07a8...), embedded as C bytes for globe::starVertices (vk_renderer.cpp kSkyStars).

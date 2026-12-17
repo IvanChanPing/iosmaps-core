@@ -189,7 +189,8 @@ private:
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline stencilPipe_ = VK_NULL_HANDLE, coverPipe_ = VK_NULL_HANDLE, linePipe_ = VK_NULL_HANDLE,
-               lineMaskPipe_ = VK_NULL_HANDLE,solidPipe_ = VK_NULL_HANDLE,fadeSurfacePipe_ = VK_NULL_HANDLE;
+               lineMaskPipe_ = VK_NULL_HANDLE,solidPipe_ = VK_NULL_HANDLE,fadeSurfacePipe_ = VK_NULL_HANDLE,
+               solidGlobePipe_ = VK_NULL_HANDLE;   // items 11-13: buildings under the perspective camera
     // Globe path (see setGlobe): own pipeline layout = map push block + one read-only storage buffer of tile records,
     // the four map pipelines with map_globe.vert, and one persistently mapped record buffer per frame in flight.
     static constexpr std::size_t kGlobeRecords = 1024;   // OURS: records per frame (384 B each); overflow is logged and skipped
