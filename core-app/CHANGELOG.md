@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-17 19:58 — The zoomed-out globe no longer shows thick pink country borders: like iOS, the map style hides them at the farthest zoom levels and they appear again as you zoom in.
 - 2026-12-17 19:17 — Dragging the zoomed-out globe north or south no longer makes it bigger: the camera keeps the same distance from the Earth while the globe turns, all the way to the poles, and the zoom shown on screen stays the same.
 - 2026-12-17 18:39 — The zoomed-out globe now sits in space like iOS: a thin light-blue glow around its edge and 10,000 stars (Apple's own star map) behind it, using the map style's sky colours.
 - 2026-12-17 18:27 — Dragging up or down on the zoomed-out globe was limited to the iOS flat-map edge (about 25 degrees from the equator on an iPhone, 43 on this phone); the globe still grew while dragging (fixed in the next entry).

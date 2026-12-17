@@ -732,6 +732,14 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
     for (const auto& f : mesh.features) {
         if (f.rings) continue;
         const auto& v = resolve(f);
+        // PID 91 Visible (absent = visible, same convention as style.cpp label visibility): VectorKit RoadStyle::layout
+        // 0x1b6b8b168 and PatternedLayer::layout 0x1b67e2ea0 drop a line whose 91 is false. Apple's country borders
+        // (styles 5045/5046, style-20 tiles) set it false at style z0-1, so the zoomed-out globe shows none, like iOS
+        // (owner 2026-12-17; Codex VectorKit trace, tmp/codex-globe-borders-answer.md).
+        if (v.has(91) && !v.integer(91)) {
+            if (mesh.kind == 0) ++out.baseLineInvisible; else ++out.invisible;
+            continue;
+        }
         std::uint32_t fill = 0, casing = 0;
         float width = 0, casingExtra = 0;
         const bool hasFill = v.colour(style::kFillColour, fill) && visible(fill);
