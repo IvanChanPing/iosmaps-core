@@ -9,6 +9,12 @@
     <!-- REA screens: Directions from here, the location button and the start camera on the user (ReaActivity). -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Live trip (nav/NavService.kt): GPS while the screen is off, the ongoing next-turn notification, and
+         "Directions Wake Device" lighting the screen for a spoken prompt (nav/NavTrip.kt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
     <!-- IosMapsApp (REA): ACRA crash reports + OpenTelemetry agent + Flyover rules refresh at process start. -->
     <application
@@ -27,5 +33,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Live trip GPS + ongoing "navigation" notification (nav/NavService.kt). -->
+        <service
+            android:name=".nav.NavService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
     </application>
 </manifest>

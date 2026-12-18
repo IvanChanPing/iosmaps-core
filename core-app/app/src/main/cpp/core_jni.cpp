@@ -1,6 +1,7 @@
 // core_jni.cpp — JNI entry points of NativeCore.kt (iOS Maps Core). Thin: converts arguments and calls core.hpp.
 #include "core.hpp"
 #include "apple_directions.hpp"
+#include "nav_session.hpp"
 #include "flyover.hpp"
 #include "diag.hpp"
 #include "text_engine.hpp"
@@ -261,3 +262,29 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_awaitStatu
     const auto value = iosmaps::core::awaitStatus(text(env, previous));
     return env->NewStringUTF(value.c_str());
 }
+
+// ---- live trip (nav_session.hpp, owner 2026-12-19: nav logic in C++). NavTrip.kt is the only caller; every call only
+// posts to the session thread except navAwaitState (blocks <= 1 s, called on NavTrip's own "nav-state" thread). ----
+namespace nav = iosmaps::core::nav;
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navStart(JNIEnv* env, jobject, jdouble lat, jdouble lng, jstring name,
+        jboolean stepsOnly) { nav::start(lat, lng, text(env, name), stepsOnly); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navSettings(JNIEnv*, jobject, jboolean avoidTolls, jboolean avoidHighways,
+        jboolean metric, jint voiceLevel) {
+    nav::Settings s; s.avoidTolls = avoidTolls; s.avoidHighways = avoidHighways; s.metric = metric; s.voiceLevel = voiceLevel;
+    nav::setSettings(s);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navFix(JNIEnv*, jobject, jdouble lat, jdouble lng, jdouble accuracy,
+        jdouble course, jdouble courseAccuracy, jdouble speed, jlong timeMs) {
+    nav::Fix f; f.lat = lat; f.lng = lng; f.accuracy = accuracy; f.course = course; f.courseAccuracy = courseAccuracy; f.speed = speed; f.timeMs = timeMs;
+    nav::onFix(f);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navPrecise(JNIEnv*, jobject, jboolean precise) { nav::setPrecise(precise); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navServiceFailed(JNIEnv* env, jobject, jstring reason) { nav::serviceFailed(text(env, reason)); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navRetry(JNIEnv*, jobject) { nav::retry(); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navSelectAlternate(JNIEnv*, jobject, jint index) { nav::selectAlternate(index); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navSpokenResult(JNIEnv*, jobject, jlong seq, jboolean ok) { nav::spokenResult(seq, ok); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navEnd(JNIEnv* env, jobject, jstring why) { nav::end(text(env, why)); }
+extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_navAwaitState(JNIEnv* env, jobject, jlong lastVersion) {
+    return env->NewStringUTF(nav::awaitState(lastVersion).c_str());   // ASCII-escaped JSON (NewStringUTF wants modified UTF-8)
+}
+extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_navRoutes(JNIEnv* env, jobject) { return env->NewStringUTF(nav::routesJson().c_str()); }

@@ -114,4 +114,23 @@ object NativeCore {
      *  car's course 0..360 or -1. On failure returns {"error": "..."} (also in the core log). */
     external fun directions(fromLat: Double, fromLng: Double, toLat: Double, toLng: Double, mode: String,
                             avoidTolls: Boolean, avoidHighways: Boolean, course: Double): String
+
+    // ---- live trip (C++ nav_session.cpp, owner 2026-12-19). Only com.iosmaps.core.nav.NavTrip calls these. ----
+    /** Starts a trip to [lat]/[lng] named [name] (replaces a running one); [stepsOnly] = iOS "Steps" trip, nothing spoken. */
+    external fun navStart(lat: Double, lng: Double, name: String, stepsOnly: Boolean)
+    /** Trip settings: avoid tolls/highways (next route request), metric spoken distances, voice level 0 all / 1 alerts / 2 none. */
+    external fun navSettings(avoidTolls: Boolean, avoidHighways: Boolean, metric: Boolean, voiceLevel: Int)
+    /** One GPS fix; negative accuracy / course / courseAccuracy / speed = unknown; [timeMs] wall clock when it was taken. */
+    external fun navFix(lat: Double, lng: Double, accuracy: Double, course: Double, courseAccuracy: Double, speed: Double, timeMs: Long)
+    external fun navPrecise(precise: Boolean)
+    external fun navServiceFailed(reason: String)
+    external fun navRetry()
+    external fun navSelectAlternate(index: Int)
+    /** The voice could not play prompt [seq] (audio focus refused): C++ may pick that line again while its window lasts. */
+    external fun navSpokenResult(seq: Long, ok: Boolean)
+    external fun navEnd(why: String)
+    /** Blocks until the trip state version differs from [lastVersion] (or 1 s): {"version":n,"state":{...}}. Own thread only. */
+    external fun navAwaitState(lastVersion: Long): String
+    /** {routeVersion, routes:[current, alternates...], voiceLines:[...]} of the running trip. */
+    external fun navRoutes(): String
 }

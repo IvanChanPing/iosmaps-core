@@ -1,0 +1,173 @@
+// nav_session_check — host check for nav_session.cpp (2026-12-19). The route source returns a golden compact route
+// (navport/dirport/fx/*.expected.json, the same replies the directions golden test checks) or a scripted error; the
+// clock and GPS are scripted. Checks: phases, 4xx not retried, transient retries, reroute (ok + failed keeps the route),
+// prompts once per window and their text, alerts-only voice, steps-only, end, spokenDistance. Exit 0 = all passed.
+// Run: tools/nav_session_check/run.sh <nlohmann single_include> <dirport fx dir>   (NAVCHECK_LOG=1 prints the session log)
+#include "apple_directions.hpp"
+#include "diag.hpp"
+#include "nav_session.hpp"
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+
+namespace iosmaps::core {
+namespace diag {
+void log(const char* format, ...) {
+    if (!std::getenv("NAVCHECK_LOG")) return;
+    va_list a; va_start(a, format); std::vfprintf(stderr, format, a); va_end(a); std::fputc('\n', stderr);
+}
+}  // namespace diag
+namespace directions { Json directions(const Request&) { throw std::runtime_error("network not used on host"); } }
+}  // namespace iosmaps::core
+
+using namespace iosmaps::core;
+using Json = directions::Json;
+static int failures = 0, checks = 0;
+#define CHECK(c, ...) do { ++checks; if (!(c)) { ++failures; std::printf("FAIL %s:%d ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
+
+static std::int64_t nowMs = 1'700'000'000'000;
+static std::string reply;                  // route text the source returns
+static std::vector<std::string> errors;    // scripted errors, used first (one per call)
+static int calls = 0;
+static Json state() { return Json::parse(nav::awaitState(-1))["state"]; }
+static void step(std::int64_t ms) { nowMs += ms; nav::testDrain(); }
+static std::string phase() { return state()["phase"].get<std::string>(); }
+
+struct Drive {   // scripted GPS along route 0 (a NavEngine is used only for its pointAt / courseAt geometry)
+    std::unique_ptr<nav::NavEngine> geo; double total = 0;
+    explicit Drive(const Json& r) {
+        std::vector<std::array<double, 2>> poly;
+        for (const auto& p : r["polyline"]) poly.push_back({p[0].get<double>(), p[1].get<double>()});
+        std::vector<int> e, s; std::vector<double> d;
+        for (const auto& st : r["steps"]) { e.push_back(st["endIndex"].get<int>()); d.push_back(st["distanceMeters"].get<double>()); s.push_back(st["expectedTime"].get<int>()); }
+        geo = std::make_unique<nav::NavEngine>(poly, e, d, s, std::nullopt, 0);
+        total = geo->totalMeters();
+    }
+    nav::Fix at(double along, double offsetM = 0) const {
+        const auto p = geo->pointAt(along); const double c = geo->courseAt(along);
+        nav::Fix f; f.lat = p[0]; f.lng = p[1]; f.accuracy = 5; f.course = c; f.courseAccuracy = 10; f.speed = 15; f.timeMs = nowMs;
+        if (offsetM != 0) {   // sideways, to the right of the route
+            const double b = (c + 90) * M_PI / 180;
+            f.lat += offsetM * std::cos(b) / 111320.0; f.lng += offsetM * std::sin(b) / (111320.0 * std::cos(p[0] * M_PI / 180));
+            f.course = -1;
+        }
+        return f;
+    }
+};
+
+int main(int argc, char** argv) {
+    if (argc < 2) { std::fprintf(stderr, "usage: nav_session_check <dirport fx dir>\n"); return 2; }
+    nav::testHooks([](double, double, double, double, bool, bool, double) -> std::string {
+        ++calls;
+        if (!errors.empty()) { const std::string e = errors.front(); errors.erase(errors.begin()); throw std::runtime_error(e); }
+        return reply;
+    }, [] { return nowMs; });
+
+    // spokenDistance (IosNavView) samples, worked by hand from the Java formulas
+    CHECK(nav::spokenDistance(30, true) == "50 metres", "%s", nav::spokenDistance(30, true).c_str());
+    CHECK(nav::spokenDistance(424, true) == "400 metres", "%s", nav::spokenDistance(424, true).c_str());
+    CHECK(nav::spokenDistance(1500, true) == "1.5 kilometres", "%s", nav::spokenDistance(1500, true).c_str());
+    CHECK(nav::spokenDistance(12600, true) == "13 kilometres", "%s", nav::spokenDistance(12600, true).c_str());
+    CHECK(nav::spokenDistance(20, false) == "100 feet", "%s", nav::spokenDistance(20, false).c_str());
+    CHECK(nav::spokenDistance(1609.344f, false) == "1 mile", "%s", nav::spokenDistance(1609.344f, false).c_str());
+    CHECK(nav::spokenDistance(4000, false) == "2.5 miles", "%s", nav::spokenDistance(4000, false).c_str());
+
+    for (const char* name : {"bk_long", "sf_drive"}) {
+        std::ifstream in(std::string(argv[1]) + "/" + name + ".expected.json");
+        std::stringstream ss; ss << in.rdbuf(); reply = ss.str();
+        const Json golden = Json::parse(reply);
+        const Json& r0 = golden["routes"][0];
+        Drive drive(r0);
+        const auto dest = drive.geo->pointAt(drive.total);
+        std::printf("%s: %zu routes, %.0f m, %zu steps\n", name, golden["routes"].size(), drive.total, r0["steps"].size());
+
+        // 1. whole drive with voice on
+        nav::Settings set; set.metric = true; nav::setSettings(set);
+        calls = 0; nav::start(dest[0], dest[1], name, false); step(0);
+        CHECK(phase() == "LOCATING", "%s start phase %s", name, phase().c_str());
+        nav::onFix(drive.at(0)); step(0);
+        Json s = state();
+        CHECK(s["phase"] == "GUIDING", "%s phase after first fix %s", name, s["phase"].dump().c_str());
+        CHECK(calls == 1, "%s calls %d", name, calls);
+        CHECK(s["routeVersion"] == 1 && s["alternates"] == golden["routes"].size() - 1, "%s %s", name, s.dump().c_str());
+        const Json routes = Json::parse(nav::routesJson());
+        CHECK(routes["routes"].size() == golden["routes"].size() && routes["routes"][0] == r0, "%s routesJson differs", name);
+        std::set<std::int64_t> seqs; std::vector<std::string> texts; std::int64_t lastSeq = 0;
+        for (double a = 15; a < drive.total + 40; a += 15) {
+            nav::onFix(drive.at(std::min(a, drive.total))); step(1000);
+            s = state();
+            for (const auto& p : s["prompts"]) {
+                const auto q = p["seq"].get<std::int64_t>();
+                if (q > lastSeq) { lastSeq = q; texts.push_back(p["text"].get<std::string>()); CHECK(seqs.insert(q).second, "dup seq"); }
+            }
+            if (s["phase"] == "ARRIVED") break;
+        }
+        CHECK(s["phase"] == "ARRIVED", "%s end phase %s", name, s["phase"].dump().c_str());
+        CHECK(texts.size() + 1 >= r0["steps"].size(), "%s only %zu prompts for %zu steps", name, texts.size(), r0["steps"].size());
+        for (const auto& t : texts) CHECK(!t.empty() && t.find('{') == std::string::npos, "%s bad prompt text '%s'", name, t.c_str());
+        std::printf("  drive: %zu prompts, route calls %d; first \"%s\", last \"%s\"\n", texts.size(), calls,
+                    texts.empty() ? "" : texts.front().c_str(), texts.empty() ? "" : texts.back().c_str());
+
+        // 2. 4xx is not retried; Try Again asks once more
+        calls = 0; errors = {"HTTP 403"}; nav::start(dest[0], dest[1], name, false); step(0);
+        nav::onFix(drive.at(0)); step(0);
+        s = state();
+        CHECK(s["phase"] == "FAILED" && calls == 1 && s["failReason"] == "HTTP 403", "%s 4xx: %s calls %d", name, s.dump().c_str(), calls);
+        nav::retry(); step(0);
+        CHECK(phase() == "GUIDING" && calls == 2, "%s retry: %s calls %d", name, phase().c_str(), calls);
+
+        // 3. transient errors are retried (2 retries), then success
+        calls = 0; errors = {"timeout", "timeout"}; nav::start(dest[0], dest[1], name, false); step(0);
+        nav::onFix(drive.at(0)); step(0);
+        CHECK(phase() == "LOADING", "%s transient 1: %s", name, phase().c_str());
+        for (int i = 0; i < 10 && phase() != "GUIDING"; ++i) step(1000);
+        CHECK(phase() == "GUIDING" && calls == 3, "%s transient: %s calls %d", name, phase().c_str(), calls);
+        // 4. more transient errors than retries -> FAILED
+        calls = 0; errors = {"timeout", "timeout", "timeout"}; nav::start(dest[0], dest[1], name, false); step(0);
+        nav::onFix(drive.at(0)); step(0);
+        for (int i = 0; i < 12 && phase() != "FAILED"; ++i) step(1000);
+        CHECK(phase() == "FAILED" && calls == 3, "%s transient fail: %s calls %d", name, phase().c_str(), calls);
+        errors.clear();
+
+        // 5. reroute: 400 m off the route until the engine asks; a failed reroute keeps the old route, a later one replaces it
+        calls = 0; nav::start(dest[0], dest[1], name, false); step(0);
+        nav::onFix(drive.at(0)); step(0);
+        for (double a = 15; a <= 300; a += 15) { nav::onFix(drive.at(a)); step(1000); }
+        errors = {"HTTP 500", "HTTP 500", "HTTP 500"};
+        int before = calls;
+        for (int i = 0; i < 12 && calls == before; ++i) { nav::onFix(drive.at(300, 400)); step(1000); }
+        for (int i = 0; i < 12 && calls < before + 3; ++i) step(1000);
+        s = state();
+        CHECK(calls == before + 3 && s["phase"] == "GUIDING" && s["routeVersion"] == 1, "%s failed reroute: calls %d->%d %s", name, before, calls, s.dump().c_str());
+        before = calls;
+        for (int i = 0; i < 60 && calls == before; ++i) { nav::onFix(drive.at(300 + 15.0 * i, 400)); step(1000); }   // moving on: iOS blocks a reroute within 25 m of the last one
+        step(0);
+        s = state();
+        CHECK(calls == before + 1 && s["routeVersion"] == 2 && s["phase"] == "GUIDING", "%s reroute: calls %d->%d %s", name, before, calls, s.dump().c_str());
+
+        // 6. alerts-only voice: no turn lines; steps-only trip: no prompts either
+        set.voiceLevel = 1; nav::setSettings(set);
+        nav::start(dest[0], dest[1], name, false); step(0);
+        nav::onFix(drive.at(0)); step(0);
+        for (double a = 15; a < 2000 && a < drive.total; a += 15) { nav::onFix(drive.at(a)); step(1000); }
+        CHECK(state()["prompts"].empty(), "%s alerts-only spoke", name);
+        set.voiceLevel = 0; nav::setSettings(set);
+        nav::start(dest[0], dest[1], name, true); step(0);
+        nav::onFix(drive.at(0)); step(0);
+        for (double a = 15; a < 2000 && a < drive.total; a += 15) { nav::onFix(drive.at(a)); step(1000); }
+        CHECK(state()["prompts"].empty(), "%s stepsOnly spoke", name);
+
+        // 7. End Route
+        nav::end("check"); step(0);
+        s = state();
+        CHECK(s["active"] == false && s["ended"] == true, "%s end: %s", name, s.dump().c_str());
+    }
+    std::printf("%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

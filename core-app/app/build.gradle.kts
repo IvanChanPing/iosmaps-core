@@ -17,6 +17,10 @@ val buildId = providers.environmentVariable("GITHUB_SHA").orElse("local").get().
 // REA screens port: the REA log/crash/trace uploads need the collector host; taken from the same CI secret, never written
 // into this public repo (empty -> those uploads are off).
 val boxBase = Regex("^https://[^/]+").find(diagBase)?.value ?: ""
+// Nav voice relay token (CI secret NAV_TTS_TOKEN, nav/NavVoice.kt); empty = the phone's Google voice only. The Gemini key
+// itself stays on the box relay.
+val navTtsToken = providers.environmentVariable("NAV_TTS_TOKEN").orElse("").get()
+require(navTtsToken.matches(Regex("[A-Za-z0-9._~+/=-]*")))
 // -PnativeAbis=arm64-v8a,x86_64 limits the C++ build to the phone + the CI emulator (each ABI builds BoringSSL and curl).
 val nativeAbis = providers.gradleProperty("nativeAbis").orElse("").get().split(',').map { it.trim() }.filter { it.isNotEmpty() }
 require(nativeAbis.all { it in setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") })
@@ -35,6 +39,7 @@ android {
         buildConfigField("String", "DIAG_URL", "\"$diagUrl\"")
         buildConfigField("String", "BUILD_ID", "\"$buildId\"")
         buildConfigField("String", "BOX_BASE", "\"$boxBase\"")
+        buildConfigField("String", "NAV_TTS_TOKEN", "\"$navTtsToken\"")
         buildConfigField("boolean", "DIAG", (project.findProperty("iosmapsDiag")?.toString() ?: "true"))   // REA DiagLog switch
         // CI scenario 3 drives real pan / pinch gestures through UiAutomator (adb input has no multi-touch).
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
