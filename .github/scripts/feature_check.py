@@ -30,7 +30,10 @@ def lag(cap):
         try:
             code, marker = run("adb logcat -v brief -s coreci:I -e LAG_START -m 1", timeout=300)
             (cap / "lag-start.txt").write_bytes(marker)
-            code, prof = run(f"python3 {ndk}/app_profiler.py -p com.iosmaps.core "
+            # --disable_adb_root: by default app_profiler restarts adbd as root, which kills the `am instrument` shell that
+            # owns UiAutomation (run 50346744928: "adbd restarting as root" 0.56 s after LAG_START, then every touch failed).
+            # The debug app is profiled through run-as, so root is not needed.
+            code, prof = run(f"python3 {ndk}/app_profiler.py --disable_adb_root -p com.iosmaps.core "
                              f"-r '-e task-clock:u -f 1000 -g --duration 60' "
                              f"-lib core-app/app/build/intermediates/cxx -o {cap}/perf.data", timeout=600)
             (cap / "profiler.txt").write_bytes(prof)
