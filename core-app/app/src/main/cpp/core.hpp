@@ -36,6 +36,8 @@ void trimMemory(int level);
 // Purpose: immediate persisted UI option -> next demanded frame, no tile work. Invocation: NativeCore switch.
 // Contract: atomic display flag and existing bounded uploader; Verification: Actions real UI off/on captures.
 void setMarkingsVisible(bool visible);
+// 3D switch: raised buildings, landmark models and (in satellite mode) Flyover only while on; tilt alone stays flat.
+void setBuildings3d(bool on);
 // Purpose: persisted orthographic3D mode; invocation: Kotlin control, atomic camera update/wake only.
 // Contract: no tile rebuild/upload on mode change. Verification: Actions UI/camera/cache/solid draw phases.
 void setOblique(bool enabled);

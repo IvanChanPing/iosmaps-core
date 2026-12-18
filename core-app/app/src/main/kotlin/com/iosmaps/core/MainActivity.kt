@@ -219,6 +219,7 @@ private fun CoreScreen(firstMapReady: () -> Unit) {
         NativeCore.setMarkingsVisible(stored.second)
         markingsVisible = stored.second
         NativeCore.setOblique(stored.third)
+        NativeCore.setBuildings3d(stored.third)
         oblique = stored.third
         val storedSatellite = withContext(Dispatchers.IO) { stored.first.getBoolean("satellite", false) }
         NativeCore.setSatellite(storedSatellite)
@@ -258,6 +259,7 @@ private fun CoreScreen(firstMapReady: () -> Unit) {
                         oblique = checked
                         preferences?.edit()?.putBoolean("oblique", checked)?.apply()
                         NativeCore.setOblique(checked)
+                        NativeCore.setBuildings3d(checked)
                     }
                 }
             },

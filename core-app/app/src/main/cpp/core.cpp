@@ -99,6 +99,9 @@ ANativeWindow* currentWindow = nullptr;
 bool resized = false, goneRequested = false, goneDone = false;
 bool dirty = false;   // camera moved or new tile geometry arrived: the render thread draws a frame
 std::atomic<bool> markingsVisible{true}; // UI changes visibility only; immutable source data remains resident
+// 3D switch (owner 2026-12-18 "u never fixed the 3d buildin always on prob"): raised buildings, landmark models and
+// Flyover only while it is on - a two-finger tilt with it off stays flat (REA app rule: Flyover = Satellite + 3D on).
+std::atomic<bool> buildings3d{false};
 float density = 1.f;  // screen pixels per point (AConfiguration dpi / 160), set in start()
 Camera camera((START_X + 0.5) / (1 << START_Z), (START_Y + 0.5) / (1 << START_Z), START_ZOOM);   // own mutex
 
@@ -1686,7 +1689,7 @@ void renderLoop() {
             const double iosZ = globe::iosZoom(cam.zoom + cam.zoomShift, cam.widthPx, cam.density);
             // Flyover only under a real two-finger tilt: Satellite on (flat or only rotated) = flat photos (owner 2026-12-18
             // "when I turn on satellite it's automatic flyo").
-            const bool planOn = sat && !cam.oblique && cam.tilted() && iosZ >= flyover::kMinZ;   // OURS: style 98 starts at z13
+            const bool planOn = sat && buildings3d.load() && !cam.oblique && cam.tilted() && iosZ >= flyover::kMinZ;   // OURS: style 98 starts at z13
             std::vector<TileKey> view;
             if (planOn) view = flyover::selectTiles(globeView, cam.cx, cam.cy);
             const auto tileDist = [&](const TileKey& k) {   // centre distance in units of the tile's own size
@@ -2037,7 +2040,7 @@ void renderLoop() {
 
         double cpuMs = 0;
         VkRenderer::FrameStats stats;
-        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setCamera(cam);
+        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildings3d(buildings3d.load());renderer->setCamera(cam);
         frameItems=fallback;
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetZoom,
@@ -2408,6 +2411,11 @@ void networkChanged() {
     }
     changed.notify_all();
     if (epoch <= 20) diag::log("network: default network usable (event %llu)", static_cast<unsigned long long>(epoch));
+}
+void setBuildings3d(bool on) {
+    if(buildings3d.exchange(on)==on)return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    diag::log("map buildings3d enabled=%d",on?1:0);changed.notify_all();
 }
 void setMarkingsVisible(bool visible) {
     if(markingsVisible.exchange(visible)==visible)return;
