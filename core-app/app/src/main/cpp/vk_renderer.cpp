@@ -1610,8 +1610,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 for(const auto& c:l.tile->solidChunks){vkCmdDrawIndexed(f.cmd,c.count,1,c.first,static_cast<std::int32_t>(c.vertexOffset),0);++stats.batches;stats.vertices+=c.count;stats.solidTriangles+=c.count/3;}
             }
         } else if(globeNearDraw&&solidGlobePipe_) {
-            // Items 11-13: 3D buildings under the tilted/rotated camera. Each building tile already has its record (live
-            // index, written above); walls rise along the tile's geodetic up (globe::upClip) by heightScale metres.
+            // Items 11-13: 3D buildings under the TILTED camera. Only rotated (pitch 0) = flat like the flat map: this path is
+            // the only one that draws buildings on the rotated globe (the footprint pass above skips globeOn_), so walls are
+            // squashed to 1% of their height (roofs = footprints, kept a hair above the ground for the depth test) and
+            // landmark models are left out (owner 2026-12-18: "3D buildings stay on even when I turn them off").
+            const double rise=camera_.tilted()?1.0:0.01;
+            // Each building tile already has its record (live index, written above); walls rise along the tile's geodetic up (globe::upClip) by heightScale metres.
             auto& drawn=solidDrawn_;drawn.clear();
             vkCmdBindPipeline(f.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,solidGlobePipe_);bound=solidGlobePipe_;setScissor(full);
             for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3&&l.tile->solidIndexCount&&std::find(drawn.begin(),drawn.end(),l.item->id)==drawn.end()){
@@ -1619,7 +1623,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 vkCmdBindVertexBuffers(f.cmd,0,1,&l.tile->buffer,&l.tile->solidVertexOffset);
                 vkCmdBindIndexBuffer(f.cmd,l.tile->buffer,l.tile->solidIndexOffset,VK_INDEX_TYPE_UINT16);
                 double up[4];globe::upClip(l.item->id.key,globeView_,up);
-                for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale);
+                for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale*rise);
                 std::uint32_t color=0xffd8d5cfu;
                 for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover){color=b.argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
@@ -1631,7 +1635,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Item 13: 3D landmark models (style-73 ch147) placed on the WGS84 ground of their building tile, depth-tested
             // with the buildings. One MVP per instance (double): anchor ECEF + east/north turned by yaw + up, scaled by the
             // tile's metres per tile unit (instance scale is tile units per model unit). OURS: ground height 0, LOD 0.
-            if(landmarks_){
+            if(landmarks_&&camera_.tilted()){
                 constexpr double pi=3.14159265358979323846;
                 std::vector<TileId> placed;
                 for(const auto& l:live){

@@ -34,6 +34,11 @@ struct CameraState {
     // zoom (core.cpp); 0/0 keeps the original north-up paths unchanged.
     double bearing = 0, pitch = 0;
     bool perspective() const { return bearing != 0 || pitch != 0; }
+    // Purpose: "really tilted" (two-finger tilt), as opposed to only rotated. 3D building walls, landmarks and Flyover need
+    // this: owner 2026-12-18 phone log (build 8b11675) showed 31986-88194 building triangles and Flyover with pitch 0 and
+    // only a heading, because both used perspective(). Threshold 0.5 degree (OURS) so a settle that ends a hair above 0
+    // still counts as flat. Verification: hostcheck/camera_check.cpp, "buildings presented" log line.
+    bool tilted() const { return pitch > 0.5 * 3.141592653589793 / 180; }
     float widthPx = 0, heightPx = 0, density = 1.f;
     // Purpose: one orthographic oblique transform shared by geometry, labels, touches and source demand.
     // Invocation: persisted3D mode; contract:45degrees, no animation, tile projected area never grows.

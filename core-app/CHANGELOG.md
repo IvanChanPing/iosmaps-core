@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-18 17:08 — Turning the map with two fingers no longer makes buildings 3D: buildings now stand up only when you actually tilt the map (or use the 3D switch); just rotating keeps them flat, like iOS. Satellite now shows flat photos when you switch it on; the 3D photo city (Flyover) appears only when you tilt.
 - 2026-12-18 03:10 — Satellite now really shows the photos: switching Satellite on used to leave the old map shapes on screen over the imagery (grey land, and the 3D Flyover city only visible far away). The map is now cleared when Satellite is on, so the photos and Flyover show everywhere. Also stopped satellite, globe-ground and landmark pieces being prepared again and again while they waited to be shown.
 - 2026-12-18 02:44 — Globe continent and ocean names now look like iOS: continents in wide-spaced small capitals on two lines (NORTH / AMERICA), oceans in spaced italics one word per line (North / Atlantic / Ocean), using Apple's own letter-spacing and line-height settings.
 - 2026-12-18 01:45 — Globe hill shading: mountains, ridges and valleys on the zoomed-out globe now catch Apple's daytime sun and sky light by their real slope (iOS's own terrain normals), instead of every spot being lit as flat ground. Subtle at globe zoom, exactly as iOS draws it with terrain mode off.

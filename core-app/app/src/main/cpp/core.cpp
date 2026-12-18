@@ -1684,7 +1684,9 @@ void renderLoop() {
             }
             const bool sat = satelliteMode.load();
             const double iosZ = globe::iosZoom(cam.zoom + cam.zoomShift, cam.widthPx, cam.density);
-            const bool planOn = sat && !cam.oblique && iosZ >= flyover::kMinZ;   // OURS: style 98 starts at z13
+            // Flyover only under a real two-finger tilt: Satellite on (flat or only rotated) = flat photos (owner 2026-12-18
+            // "when I turn on satellite it's automatic flyo").
+            const bool planOn = sat && !cam.oblique && cam.tilted() && iosZ >= flyover::kMinZ;   // OURS: style 98 starts at z13
             std::vector<TileKey> view;
             if (planOn) view = flyover::selectTiles(globeView, cam.cx, cam.cy);
             const auto tileDist = [&](const TileKey& k) {   // centre distance in units of the tile's own size

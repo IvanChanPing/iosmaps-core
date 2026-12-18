@@ -57,5 +57,9 @@ int main(){try{
      double t=0;int n=0;while(f.step(t+=1.0/120)&&n<6000)++n;const double movedPt=(0.5-f.snapshot().cx)*s0/3;
      std::cout<<"fling 1000 pt/s: moved "<<movedPt<<" pt in "<<t<<" s, flinging="<<f.flinging()<<"\n";
      if(f.flinging()||movedPt<499.4||movedPt>499.5+1e-9||std::abs(t-4.25)>0.02)throw std::runtime_error("fling does not match the published model");}
-    std::cout<<"camera: oblique inverse, mode anchor, complete ground view, iOS small-tile limit, iOS edge limit and fling passed\n";return 0;
+    // Only rotated (owner 2026-12-18 phone log: pitch 0, bearing -24) is NOT tilted: no 3D walls, landmarks or Flyover.
+    {CameraState c;c.bearing=-0.42;if(!c.perspective()||c.tilted())throw std::runtime_error("heading-only camera counted as tilted");
+     c.pitch=0.004;if(c.tilted())throw std::runtime_error("0.23 degree settle remainder counted as tilted");
+     c.pitch=0.6;if(!c.tilted())throw std::runtime_error("two-finger tilt not counted as tilted");}
+    std::cout<<"camera: oblique inverse, mode anchor, complete ground view, iOS small-tile limit, iOS edge limit, fling and tilted() passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
