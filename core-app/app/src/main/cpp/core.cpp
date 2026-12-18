@@ -2039,6 +2039,19 @@ void renderLoop() {
         VkRenderer::FrameStats stats;
         const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setCamera(cam);
         frameItems=fallback;
+        {   // DBG/roadsel: per frame, which road-layer (layer 1) sources were selected and why the view selects them
+            char keys[700] = ""; std::size_t kn = 0; std::size_t roads = 0, base = 0;
+            for (const auto& item : frameItems) {
+                if (item.id.layer == 0) ++base;
+                if (item.id.layer != 1) continue;
+                ++roads;
+                if (kn < sizeof keys - 40)
+                    kn += std::snprintf(keys + kn, sizeof keys - kn, "%d/%u/%u@%d,", item.id.key.z, item.id.key.x, item.id.key.y, item.region.z);
+            }
+            diag::log("DBG/roadsel zoom=%.3f bearing=%.4f pitch=%.4f globe=%d splined=%d data=%zu dataZ=%d exact=%zu desc=%zu anc=%zu blank=%zu "
+                      "base=%zu roads=%zu keys=%s", cam.zoom, cam.bearing, cam.pitch, globeOn ? 1 : 0, globeSplined ? 1 : 0, data.size(),
+                      data.empty() ? -1 : data.front().z, cov.exact, cov.descendants, cov.ancestorRegions, cov.blankRegions, base, roads, keys);
+        }
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetZoom,
                                                 satelliteMode ? 0xFF7F7F7Fu : 0xFFF9F5EDu, error, cpuMs, stats);
