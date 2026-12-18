@@ -54,5 +54,14 @@ int main(){try{
     changed.select({coarse,building},camera,1,totals);changed.advance(camera,1.25);
     bool base=false;changed.each([&](const Item& item){base|=item.id.key==parent&&item.opacity==1;});
     require(base,"changed family blanked its unchanged base layer");
+    // Satellite mode: an empty selection keeps every presented piece (nothing covers it); the renderer then clears the
+    // owner so no map piece stays over the opaque imagery (emulator run 50212806964), and the map returns fresh after.
+    TileFades<Item> satellite;satellite.select({coarse},camera,0,totals);satellite.advance(camera,0);satellite.presented();
+    satellite.select({},camera,1,totals);satellite.advance(camera,1);
+    unsigned kept=0;satellite.each([&](const Item&){++kept;});require(kept==1,"empty selection no longer keeps the presented piece");
+    satellite.clear();satellite.advance(camera,1);kept=0;satellite.each([&](const Item&){++kept;});
+    require(kept==0&&satellite.size()==0,"clear() left a map piece over the satellite imagery");satellite.presented();
+    satellite.select({coarse},camera,2,totals);satellite.advance(camera,2);kept=0;
+    satellite.each([&](const Item& item){kept+=item.id.key==parent&&item.opacity==1;});require(kept==1,"map did not return after clear()");
     std::cout<<"production fades: clamps, easing, reversals, zoom cutoff, instant tile arrival, identical source, retained refinement/coarsening passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

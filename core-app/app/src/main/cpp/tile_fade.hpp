@@ -95,5 +95,9 @@ public:
     std::size_t active()const{std::size_t count=0;for(const auto& g:groups_)if(g.alpha<1)++count;return count;}
     std::size_t size()const{return paint_.size();}
     void presented(){shown_.assign(paint_.begin(),paint_.end());haveShown_=true;}
+    // Purpose: forget every kept piece (satellite mode: the core hands no vector items, and an empty selection covers
+    // nothing, so select() alone would keep all pre-switch pieces on screen for as long as the mode lasts).
+    // Invocation: VkRenderer::drawTiles while satellite mode has an empty selection. Verification: hostcheck/fade_check.cpp.
+    void clear(){groups_.clear();wanted_.clear();paint_.clear();shown_.clear();haveShown_=false;}
 };
 } // namespace iosmaps::core

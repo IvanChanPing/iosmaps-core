@@ -1157,6 +1157,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             diag::log("layer fade done layer=%s direction=%s elapsedMs=%.1f configuredMs=500",kMeshLayerNames[layer],fade.present?"in":"out",(clock_.now-fade.started)*1000);
         layerFadeWasActive_[k]=fade.active();
     }
+    // Satellite mode: the core passes no vector items. TileFades keeps earlier pieces wherever no admitted source covers
+    // them, and an empty selection covers nothing, so every pre-switch map tile stayed on screen over the imagery (globe /
+    // tilted path: each kept tile's background grid painted in the satellite grey 0x7F7F7F, hiding imagery and near
+    // Flyover; emulator run 50212806964 f-SATELLITE_FLYOVER.png). The imagery is opaque, so nothing is kept under it.
+    if(satelliteOn_&&items.empty()){tileFades_.clear();for(auto& kept:layerRetained_)kept.clear();paintItems_.clear();}
     const bool cameraChanged=layoutCamera_.cx!=camera_.cx||layoutCamera_.cy!=camera_.cy||layoutCamera_.zoom!=camera_.zoom||
         layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||layoutCamera_.oblique!=camera_.oblique||
         layoutCamera_.pitch!=camera_.pitch||layoutCamera_.bearing!=camera_.bearing;

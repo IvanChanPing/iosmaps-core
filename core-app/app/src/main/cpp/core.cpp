@@ -863,6 +863,14 @@ std::vector<TileKey> globeDataTiles(const globe::View& view) {
     return out;
 }
 
+// Purpose: a key whose finished result already waits in a worker's *Built list (not yet uploaded by the render thread)
+// is not built again. Without it the ground/landmark/satellite workers rebuilt a still-wanted key from disk every few
+// ms until the next render iteration (emulator run 50212806964: sat 13/2411/3079 built 65x, ground 6/19/24 27x).
+// Contract: caller holds `mutex`. Verification: "satellite built"/"ground built" counts per key in the auto-uploaded log.
+template <class K, class V> bool arriving(const std::vector<std::pair<K, V>>& built, const K& key) {
+    return std::any_of(built.begin(), built.end(), [&](const auto& b) { return b.first == key; });
+}
+
 // ---- globe ground (item 5, owner "do al" list, 2026-12-17) ---------------------------------------------------------
 // Purpose: iOS DaVinci land/ocean colours on the globe (ground.hpp builds, ground_gpu.hpp draws). Style-58 ground tiles +
 // their DvMt (style-60) material assets. OURS: one dedicated worker so ground never waits behind or delays map tiles; the
@@ -917,7 +925,7 @@ void groundWorker() {
         {
             std::unique_lock<std::mutex> l(mutex);
             const auto next = [&]() -> const TileKey* {
-                for (const auto& k : groundWanted) if (!groundBusy.count(k) && !groundFailed.count(k)) return &k;
+                for (const auto& k : groundWanted) if (!groundBusy.count(k) && !groundFailed.count(k) && !arriving(groundBuilt, k)) return &k;
                 return nullptr;
             };
             changed.wait(l, [&] { return service && !manifestRefreshWanted && next(); });
@@ -1027,7 +1035,7 @@ void landmarkWorker() {
         {
             std::unique_lock<std::mutex> l(mutex);
             const auto next = [&]() -> const std::pair<std::uint64_t, std::uint64_t>* {
-                for (const auto& k : landmarkWanted) if (!landmarkBusy.count(k) && !landmarkFailed.count(k)) return &k;
+                for (const auto& k : landmarkWanted) if (!landmarkBusy.count(k) && !landmarkFailed.count(k) && !arriving(landmarkBuilt, k)) return &k;
                 return nullptr;
             };
             changed.wait(l, [&] { return service && !manifestRefreshWanted && next(); });
@@ -1111,7 +1119,7 @@ void satelliteWorker() {
         {
             std::unique_lock<std::mutex> l(mutex);
             const auto next = [&]() -> const TileKey* {
-                for (const auto& k : satWanted) if (!satBusy.count(k) && !satFailed.count(k) && !satEmpty.count(k)) return &k;
+                for (const auto& k : satWanted) if (!satBusy.count(k) && !satFailed.count(k) && !satEmpty.count(k) && !arriving(satBuilt, k)) return &k;
                 return nullptr;
             };
             changed.wait(l, [&] { return service && !manifestRefreshWanted && next(); });
@@ -1598,6 +1606,12 @@ void renderLoop() {
                         t = t.parent();
                     }
                 }
+            }
+            // Receipt: how much imagery this frame draws (own image or ancestor stand-in) and what is still on its way.
+            static std::size_t lastPlan = SIZE_MAX, lastMissing = SIZE_MAX;
+            if (sat && (plan.size() != lastPlan || missing.size() != lastMissing)) {
+                diag::log("satellite plan draws=%zu missing=%zu resident=%zu", plan.size(), missing.size(), renderer->satelliteTiles());
+                lastPlan = plan.size(); lastMissing = missing.size();
             }
             renderer->setSatelliteDraws(std::move(plan), sat);
             std::lock_guard<std::mutex> l(mutex);
