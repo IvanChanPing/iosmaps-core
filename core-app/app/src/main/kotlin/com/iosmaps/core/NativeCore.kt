@@ -85,4 +85,16 @@ object NativeCore {
     external fun fling(vx: Float, vy: Float)
     /** One line into the core's uploaded log (crash reports from MainActivity.reportPreviousExits). Call after start(). */
     external fun log(line: String)
+
+    // ---- Map API for the app UI (REA screens port, owner 2026-12-18: search, place cards, pins, directions) ----
+    /** Animate the map to [lat]/[lon] (degrees) at [zoom] (Core zoom = Google Maps zoom numerically; < 0 keeps the
+     *  zoom) over [seconds] (<= 0 jumps). Any finger on the map stops it. */
+    external fun flyTo(lat: Double, lon: Double, zoom: Double, seconds: Double)
+    /** [latLon] pairs -> [xy] pairs in map-surface pixels for the last frame on screen; NaN where not visible.
+     *  Returns that frame's id (0 = no frame yet); the id changes whenever the map moves. */
+    external fun project(latLon: DoubleArray, xy: FloatArray): Long
+    /** Map-surface pixel -> {lat, lon} on the ground of the last frame on screen, or null (sky / no frame yet). */
+    external fun unproject(x: Float, y: Float): DoubleArray?
+    /** {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last frame. */
+    external fun mapCamera(): DoubleArray
 }

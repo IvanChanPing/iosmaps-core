@@ -159,6 +159,37 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_fling(JNIEnv*
     iosmaps::core::fling(vx, vy);
 }
 
+// ---- Map API (core.hpp) for the app UI: fly to a place, project pins/route points, unproject a tap, read the camera ----
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_flyTo(JNIEnv*, jobject, jdouble lat, jdouble lon, jdouble zoom,
+                                                                          jdouble seconds) {
+    iosmaps::core::flyTo(lat, lon, zoom, seconds);
+}
+// project(latLon pairs, out xy pairs): returns the presented frame id the points were projected with (0 = none yet).
+extern "C" JNIEXPORT jlong JNICALL Java_com_iosmaps_core_NativeCore_project(JNIEnv* env, jobject, jdoubleArray latLon, jfloatArray xy) {
+    const jsize n = env->GetArrayLength(latLon) / 2;
+    if (env->GetArrayLength(xy) < 2 * n) return 0;
+    std::vector<jdouble> in(static_cast<std::size_t>(2 * n));
+    std::vector<jfloat> out(static_cast<std::size_t>(2 * n));
+    if (n) env->GetDoubleArrayRegion(latLon, 0, 2 * n, in.data());
+    const auto id = iosmaps::core::project(in.data(), static_cast<std::size_t>(n), out.data());
+    if (n) env->SetFloatArrayRegion(xy, 0, 2 * n, out.data());
+    return static_cast<jlong>(id);
+}
+// unproject(x, y): {lat, lon}, or null when the point is not on the ground.
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_unproject(JNIEnv* env, jobject, jfloat x, jfloat y) {
+    double ll[2];
+    if (!iosmaps::core::unproject(x, y, ll[0], ll[1])) return nullptr;
+    jdoubleArray out = env->NewDoubleArray(2);
+    if (out) env->SetDoubleArrayRegion(out, 0, 2, ll);
+    return out;
+}
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_mapCamera(JNIEnv* env, jobject) {
+    const auto c = iosmaps::core::mapCamera();
+    jdoubleArray out = env->NewDoubleArray(static_cast<jsize>(c.size()));
+    if (out) env->SetDoubleArrayRegion(out, 0, static_cast<jsize>(c.size()), c.data());
+    return out;
+}
+
 // log(line): one line into the uploaded log (crash reports read by MainActivity on the next launch).
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_log(JNIEnv* env, jobject, jstring line) {
     iosmaps::core::diag::log("%s", text(env, line).c_str());

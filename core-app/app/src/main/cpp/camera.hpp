@@ -72,8 +72,13 @@ public:
     // touch-down stops it. Thread safety: same mutex as touch()/snapshot().
     void fling(float vxPxPerS, float vyPxPerS, double nowS);
     bool step(double nowS);
-    bool flinging() const;   // also true while pitch/heading settle back (step() keeps the frames coming)
+    bool flinging() const;   // also true while pitch/heading settle back or animateTo runs (step() keeps the frames coming)
     CameraState snapshot() const;
+    // Purpose: move the map to a place for the app UI (REA screens port, owner 2026-12-18: search result, place card,
+    // route overview). Invocation: core::flyTo from the UI thread; step() advances it on the render thread.
+    // Contract: centre in world units (x wraps the short way), zoom < 0 keeps the current zoom; durationS <= 0 jumps.
+    // Ease-in-out cubic tween (OURS stand-in: iOS's own camera animation curve is not read yet). A touch-down stops it.
+    void animateTo(double cx, double cy, double zoom, double durationS, double nowS);
 
 private:
     struct Pointer { int id; float x, y; };
@@ -96,6 +101,8 @@ private:
     // north once zoomed out to where iOS does not rotate (canRotate needs iOS zoom > 6).
     bool settling_ = false;
     double settleStart_ = 0, settleFrom_[2] = {}, settleTo_[2] = {};
+    bool animating_ = false;   // animateTo: cx, cy, zoom from/to
+    double animStart_ = 0, animDuration_ = 0, animFrom_[3] = {}, animTo_[3] = {};
     bool globeActive() const;
     double iosZoomNow() const;
     bool canRotate() const;

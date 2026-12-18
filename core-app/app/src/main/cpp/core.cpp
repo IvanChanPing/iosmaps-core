@@ -166,6 +166,9 @@ struct Counters {
 } counters;
 unsigned long long diskWritesTotal = 0;   // guarded by mutex; trims the disk cache every 64 writes
 std::atomic<bool> touching{false};        // a finger is on the map (frame-gap measurement)
+// Map API (core.hpp project/unproject/mapCamera): the camera of the last presented frame, guarded by `mutex`.
+struct PresentedView { CameraState cam; bool globe = false; std::uint64_t id = 0; };
+PresentedView presentedView;
 std::uint64_t renderFrame = 0;     // render-thread frame counter (store bookkeeping)
 Clock::time_point startClock = Clock::now();   // set again in start(); "tile frame ms since start" (charter rule 5)
 // OURS (no iOS source for the count): after this many refusals in a row (401/403/429/5xx) the tile request stops reusing
@@ -2058,6 +2061,7 @@ void renderLoop() {
             std::lock_guard<std::mutex> lock(mutex);
             if (frameGeneration == surfaceGeneration && !goneRequested)
                 completeSurfaceRedrawLocked(frameRedrawTicket, "presented");
+            presentedView.cam = cam; presentedView.globe = globeOn; ++presentedView.id;   // map API (project/unproject)
             for(const auto& id:shown){auto it=store.find(id);if(it==store.end()||!it->second.waiting)continue;
                 it->second.waiting=false;const double waited=msSince(it->second.wantedSince);++secShown;secWaitMax=std::max(secWaitMax,waited);
                 if(waited>1000&&slowLogs<10){++slowLogs;diag::log("slow tile %s on screen after ms=%.0f builds=%u",tileName(id).c_str(),waited,it->second.builds);}
@@ -2398,6 +2402,83 @@ void fling(float vxPxPerS, float vyPxPerS) {
         { std::lock_guard<std::mutex> l(mutex); dirty = true; }
         changed.notify_all();
     }
+}
+
+// ---- Map API (core.hpp): Web Mercator world (0..1, y down) <-> WGS84, flat and globe/perspective projection ----------
+namespace {
+constexpr double kMapPi = 3.141592653589793;
+void worldFromLatLon(double lat, double lon, double& wx, double& wy) {
+    const double s = std::sin(std::clamp(lat, -85.05112878, 85.05112878) * kMapPi / 180);
+    wx = (lon + 180) / 360;
+    wy = 0.5 - std::log((1 + s) / (1 - s)) / (4 * kMapPi);
+}
+void latLonFromWorld(double wx, double wy, double& lat, double& lon) {
+    wx -= std::floor(wx);
+    lon = wx * 360 - 180;
+    lat = std::atan(std::sinh(kMapPi * (1 - 2 * wy))) * 180 / kMapPi;
+}
+PresentedView presentedCopy() { std::lock_guard<std::mutex> l(mutex); return presentedView; }
+}  // namespace
+
+void flyTo(double lat, double lon, double zoom, double durationS) {
+    double wx, wy;
+    worldFromLatLon(lat, lon, wx, wy);
+    const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    camera.animateTo(wx, wy, zoom, durationS, nowS);
+    diag::log("map flyTo lat=%.6f lon=%.6f zoom=%.2f seconds=%.2f", lat, lon, zoom, durationS);
+    { std::lock_guard<std::mutex> l(mutex); dirty = true; }
+    changed.notify_all();
+}
+
+std::uint64_t project(const double* latLon, std::size_t count, float* xy) {
+    const PresentedView v = presentedCopy();
+    const CameraState& c = v.cam;
+    if (!v.id || !(c.widthPx > 0)) { for (std::size_t i = 0; i < 2 * count; ++i) xy[i] = NAN; return 0; }
+    globe::View view;
+    if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
+    const double s = c.pixelsPerWorld();
+    for (std::size_t i = 0; i < count; ++i) {
+        float& x = xy[2 * i]; float& y = xy[2 * i + 1];
+        if (v.globe) {
+            bool visible = false;
+            globe::project(view, latLon[2 * i], latLon[2 * i + 1], 0, x, y, visible);
+            if (!visible) { x = NAN; y = NAN; }
+            continue;
+        }
+        double wx, wy;
+        worldFromLatLon(latLon[2 * i], latLon[2 * i + 1], wx, wy);
+        double dx = wx - c.cx; dx -= std::floor(dx + 0.5);   // the nearer copy across the antimeridian
+        x = static_cast<float>(dx * s + c.widthPx / 2);
+        // Flat path: ground y, compressed about the centre by the 3D (oblique) mode exactly as Camera::touch inverts it.
+        y = static_cast<float>((wy - c.cy) * s * c.groundCos() + c.heightPx / 2);
+    }
+    return v.id;
+}
+
+bool unproject(float x, float y, double& lat, double& lon) {
+    const PresentedView v = presentedCopy();
+    const CameraState& c = v.cam;
+    if (!v.id || !(c.widthPx > 0)) return false;
+    double wx, wy;
+    if (v.globe) {
+        const globe::View view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
+        if (!globe::groundPoint(view, x, y, wx, wy)) return false;
+    } else {
+        const double s = c.pixelsPerWorld();
+        wx = c.cx + (x - c.widthPx / 2) / s;
+        wy = c.cy + ((y - c.heightPx / 2) / c.groundCos()) / s;
+        if (wy < 0 || wy > 1) return false;
+    }
+    latLonFromWorld(wx, wy, lat, lon);
+    return true;
+}
+
+std::vector<double> mapCamera() {
+    const PresentedView v = presentedCopy();
+    const CameraState& c = v.cam;
+    double lat = 0, lon = 0;
+    latLonFromWorld(c.cx, c.cy, lat, lon);
+    return {double(v.id), lat, lon, c.zoom, c.bearing * 180 / kMapPi, c.pitch * 180 / kMapPi, c.widthPx, c.heightPx, c.density};
 }
 
 void networkChanged() {

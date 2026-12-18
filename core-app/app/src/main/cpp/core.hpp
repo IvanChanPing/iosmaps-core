@@ -53,4 +53,16 @@ int flyoverOffer(std::shared_ptr<flyover::Tile> tile);
 void touch(int action, int count, const int* ids, const float* xs, const float* ys);
 // One-finger pan lifted with this release speed (px/s, Android VelocityTracker): the camera slides on (Camera::fling).
 void fling(float vxPxPerS, float vyPxPerS);
+// ---- Map API for the app UI (port of the iOS Maps REA screens: search, place cards, pins, directions; owner 2026-12-18) ----
+// Coordinates are WGS84 degrees; screen points are the map surface's pixels (the same space as touch()).
+// flyTo: animate the camera to lat/lon (zoom < 0 keeps the zoom) over durationS (<= 0 jumps). UI thread; wakes the render.
+void flyTo(double lat, double lon, double zoom, double durationS);
+// project: lat/lon pairs -> screen x/y pairs of the LAST PRESENTED frame (so pins match the pixels on screen); a point that
+// is not visible (behind the globe, outside a tilted view's ground) gets NaN. Returns that frame's id (0 = none presented).
+std::uint64_t project(const double* latLon, std::size_t count, float* xy);
+// unproject: screen point -> lat/lon on the ground of the last presented frame; false off the ground or before any frame.
+bool unproject(float x, float y, double& lat, double& lon);
+// mapCamera: {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last
+// presented frame (frame id 0 = nothing presented yet).
+std::vector<double> mapCamera();
 }

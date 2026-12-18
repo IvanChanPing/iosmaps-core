@@ -123,7 +123,7 @@ bool Camera::setOblique(bool enabled) {
 
 bool Camera::touch(int action, int count, const int* ids, const float* xs, const float* ys) {
     std::lock_guard<std::mutex> l(mutex_);
-    if (action == kDown || action == kPointerDown) flingActive_ = false;   // a new touch catches the sliding map
+    if (action == kDown || action == kPointerDown) { flingActive_ = false; animating_ = false; }   // a new touch catches the moving map
     std::vector<Pointer> now;
     for (int i = 0; i < count; ++i) now.push_back({ids[i], xs[i], (ys[i]-state_.heightPx/2)/state_.groundCos()+state_.heightPx/2});
     std::sort(now.begin(), now.end(), [](const Pointer& a, const Pointer& b) { return a.id < b.id; });
@@ -257,6 +257,16 @@ bool Camera::step(double nowS) {
         if (t >= 1) { state_.pitch = settleTo_[0]; state_.bearing = settleTo_[1]; settling_ = false; }
         moved = true;
     }
+    if (animating_) {   // animateTo (UI fly-to): ease-in-out cubic over cx (short way round), cy, zoom
+        const double t = animDuration_ > 0 ? std::clamp((nowS - animStart_) / animDuration_, 0.0, 1.0) : 1.0;
+        const double e = t < 0.5 ? 4 * t * t * t : 1 - std::pow(-2 * t + 2, 3) / 2;
+        state_.cx = animFrom_[0] + (animTo_[0] - animFrom_[0]) * e;
+        state_.cy = animFrom_[1] + (animTo_[1] - animFrom_[1]) * e;
+        state_.zoom = animFrom_[2] + (animTo_[2] - animFrom_[2]) * e;
+        clamp();
+        if (t >= 1) animating_ = false;
+        moved = true;
+    }
     if (!flingActive_) return moved;
     const double dt = std::clamp(nowS - flingLast_, 0.0, 0.1);   // OURS: a stalled frame never jumps further than 100 ms
     flingLast_ = nowS;
@@ -276,7 +286,18 @@ bool Camera::step(double nowS) {
     return true;
 }
 
-bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_ || settling_; }
+bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_ || settling_ || animating_; }
+
+void Camera::animateTo(double cx, double cy, double zoom, double durationS, double nowS) {
+    std::lock_guard<std::mutex> l(mutex_);
+    flingActive_ = false;
+    animFrom_[0] = state_.cx; animFrom_[1] = state_.cy; animFrom_[2] = state_.zoom;
+    animTo_[0] = state_.cx + wrapHalf(cx - state_.cx);   // clamp() wraps x back into 0..1 afterwards
+    animTo_[1] = std::clamp(cy, 0.0, 1.0);
+    animTo_[2] = zoom >= 0 ? std::clamp(zoom, minZoomHere(), kMaxZoom) : state_.zoom;
+    animStart_ = nowS; animDuration_ = std::max(0.0, durationS);
+    animating_ = true;   // step() applies it (a zero duration lands on the next frame)
+}
 
 CameraState Camera::snapshot() const {
     std::lock_guard<std::mutex> l(mutex_);
