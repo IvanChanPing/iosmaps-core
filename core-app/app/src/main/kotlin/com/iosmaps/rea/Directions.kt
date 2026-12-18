@@ -1,0 +1,879 @@
+package com.iosmaps.rea
+
+import com.iosmaps.core.R
+
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+
+/**
+ * Directions — the iOS Directions sheet (user template screenshot 2026-11-30): "Directions" title + X circle,
+ * travel-mode segmented control (car · walk · bicycle · transit · rideshare, selected = white pill),
+ * From/To group (Your Location / destination / Add Stop with mic + reorder handles), then route rows
+ * ("N min", "h:mm ETA · X mi", via-description) each with a green GO that starts turn-by-turn on the same map (MainActivity.startNavigation).
+ *
+ * Routes come from the Routes API computeRoutes (contract read 2026-11-30 with curl: placeId destination
+ * accepted for DRIVE/WALK/BICYCLE/TRANSIT; duration "414s", distanceMeters, description, encodedPolyline;
+ * languageCode must be set or instructions come back in a local language). Rideshare has no API → message.
+ * The map side (route lines, camera fit, tap-a-line-to-select) lives in MainActivity via [onRoutesChanged].
+ * Logs: "dir ..." to DiagLog (imelog iosmaps-map). Icons: original CoreGlyphs @3x previews (journal).
+ *
+ * Stops (user 2026-11-30 "all of it"): [Directions.stops] = ordered list, Your Location first by default.
+ * Add Stop opens an inline search (Places autocomplete) and appends the picked place as the new destination;
+ * drag a row's three-line handle up/down to reorder; long-press a row to remove it (min two stops). Grey dots
+ * join the stop icons. Routes API: first = origin, last = destination, middle = intermediates (contract curl
+ * 2026-11-30: placeId intermediates OK for DRIVE/WALK incl. alternatives; TRANSIT → 400 "Intermediate waypoints
+ * are not supported for TRANSIT travel mode", so the sheet says so instead of requesting).
+ */
+data class Stop(val name: String, val placeId: String?, val uid: Long = nextStopUid++,
+    val lat: Double? = null, val lon: Double? = null) // placeId null = Your Location; lat/lon = marked spot (isMarkedId)
+private var nextStopUid = 1L
+enum class TravelMode(val api: String?, val icon: Int, val label: String) {
+    Drive("DRIVE", R.drawable.sf_car_fill, "Drive"),
+    Walk("WALK", R.drawable.sf_figure_walk, "Walk"),
+    Cycle("BICYCLE", R.drawable.sf_bicycle, "Cycle"),
+    Transit("TRANSIT", R.drawable.sf_tram_fill, "Transit"),
+    Ride(null, R.drawable.sf_figure_wave, "Ride"),
+}
+
+/** Purpose: carry each alternative's opaque Drive token with its displayed geometry.
+ * Invocation: Routes parsing, route row GO. Contract: token stays in memory/NavigationRequest, never diagnostics;
+ * userPosition is the request's coordinate snapshot for any reordered Your Location stop, not a new fix.
+ * Absent tokens do not imply exact route parity. Verification: SDK8.1 signatures; runtime pending. */
+data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<RouteStepDetail> = emptyList()) {
+    // Purpose/Invocation: compute constructs alternatives on fetch's worker before main publication.
+    // Contract: immutable value geometry and cumulative distances; no native map/View access off main.
+    // Verification: constructor/caller review and PSI; perf: geometry preparation span on next phone use.
+    internal val geometry = RouteGeometry(points)
+    // Optional presentation-only enrichment: route identity, geometry and the GO token stay unchanged.
+    // The fetch generation owns publication on the main thread; null never means zero elevation.
+    var elevation by mutableStateOf<RouteElevation?>(null)
+    var elevationFinished by mutableStateOf(false)
+}
+
+/**
+ * Purpose: distinguish request outcomes without interpreting display strings as control state.
+ * Invocation: fetch/close publish this value; DirectionsPresentation retains it during panel exit.
+ * Contract: null messages mean idle/ready only; missing location does not diagnose denied permission.
+ * Retry is available for failed/empty requests and a missing fix, never while loading or unsupported.
+ * Permission recovery is explicit; loading is not an error and never requests permission automatically.
+ * Visual: existing grey status line, with a blue Retry action below recoverable outcomes.
+ * Verification: source review only; Android compilation and real retry/exit acceptance remain pending.
+ */
+enum class DirectionsStatus(val message: String?, val canRetry: Boolean = false) {
+    Idle(null),
+    Loading("Finding routes…"),
+    LocationLoading("Finding your location…"),
+    LocationPermission("Allow location access to get directions from your location"),
+    NoLocation("Your location isn't available yet", true),
+    Failed("Directions failed", true),
+    Empty("No routes", true),
+    Ready(null),
+    RideUnavailable("Ride booking isn't available"),
+    TransitStopsUnavailable("Stops aren't available for Transit"),
+}
+
+/**
+ * Purpose: stable Directions content during exit after logical requests have been cancelled.
+ * Invocation: presentation() copies live lists; close() retains the final value for the sliding panel.
+ * Contract: value objects and copied lists only; no mutable state-list aliases or request ownership.
+ * Visual: destination, modes, stops, search suggestions, status and route rows remain until exit completes.
+ * Verification: source/syntax review only; interrupted close/reopen and rendered exit remain unverified.
+ */
+data class DirectionsPresentation(
+    val place: PlaceResult, val mode: TravelMode, val routes: List<RouteOption>, val selected: Int,
+    val status: DirectionsStatus, val stops: List<Stop>, val addingStop: Boolean, val suggestions: List<PlaceSuggestion>,
+)
+
+object Directions {
+    var place by mutableStateOf<PlaceResult?>(null); private set
+    var mode by mutableStateOf(TravelMode.Drive); private set
+    // Mode switch keeps the previous rows on screen (dimmed, not tappable) until the new mode's routes arrive,
+    // so the card does not collapse and rebuild (user 2026-12-01). routesMode = mode those rows were fetched for.
+    var routesStale by mutableStateOf(false); private set
+    var routesMode by mutableStateOf(TravelMode.Drive); private set
+    // Now / Avoid pills (ported from applemaps-consumer-nav DirectionsSheet NowPill/AvoidPill, user 2026-12-01).
+    // departAtMs = 0 means leave now. Both re-fetch through Routes API departureTime / routeModifiers.
+    var departAtMs by mutableStateOf(0L); private set
+    var avoidTolls by mutableStateOf(false); private set
+    var avoidHighways by mutableStateOf(false); private set
+    fun setDeparture(atMs: Long) { if (atMs != departAtMs) { departAtMs = atMs; DiagLog.post("dir depart ${if (atMs == 0L) "now" else "+" + (atMs - System.currentTimeMillis()) / 60000 + "min"}"); fetch(keepOld = true) } }
+    fun setAvoid(tolls: Boolean, highways: Boolean) { if (tolls != avoidTolls || highways != avoidHighways) { avoidTolls = tolls; avoidHighways = highways; DiagLog.post("dir avoid tolls=$tolls highways=$highways"); fetch(keepOld = true) } }
+    val routes = mutableStateListOf<RouteOption>()
+    var selected by mutableStateOf(0); private set
+    var status by mutableStateOf(DirectionsStatus.Idle); private set
+    val stops = mutableStateListOf<Stop>()
+    var addingStop by mutableStateOf(false); private set
+    val stopSuggestions = mutableStateListOf<PlaceSuggestion>()
+    private var suggestGen = 0
+    /** MainActivity redraws route lines + camera whenever routes / selection / open state change. */
+    var onRoutesChanged: () -> Unit = {}
+    /** GO hand-off: MainActivity turns the shared map into turn-by-turn in place (no new screen, user 2026-12-01). */
+    internal var onStartNavigation: (NavigationRequest) -> Unit = {}
+    private var gen = 0
+    private val main = Handler(Looper.getMainLooper())
+    private var closedPresentation by mutableStateOf<DirectionsPresentation?>(null)
+    private var locationOwner: Any? = null
+    private var locationStatus: () -> DirectionsStatus = { DirectionsStatus.NoLocation }
+    private var recoverLocation: (Boolean) -> Unit = {}
+
+    /** Purpose: bind existing foreground location/permission recovery without retaining obsolete Activities.
+     * Invocation: MainActivity onCreate/onDestroy and STARTED cache observer.
+     * Contract: opaque identity protects replacement/unbind; provider reads memory only, actions run on main.
+     * Verification: source ownership review; recreation/permission and real UI acceptance pending. */
+    internal fun bindLocation(owner: Any, statusProvider: () -> DirectionsStatus, recovery: (Boolean) -> Unit) {
+        locationOwner = owner; locationStatus = statusProvider; recoverLocation = recovery
+    }
+    internal fun unbindLocation(owner: Any) {
+        if (locationOwner !== owner) return
+        locationOwner = null; locationStatus = { DirectionsStatus.NoLocation }; recoverLocation = {}
+    }
+    private fun waitingForLocation() = status == DirectionsStatus.NoLocation ||
+        status == DirectionsStatus.LocationLoading || status == DirectionsStatus.LocationPermission
+
+    /** Purpose: resume one waiting origin once a fix arrives, without rerouting on every GPS update.
+     * Invocation: current MainActivity's lifecycle-bound cache observation.
+     * Contract: only waiting states participate; fetch synchronously leaves them before launching work.
+     * Close, route errors, ready routes and unsupported modes never auto-retry.
+     * Verification: source guards reviewed; delayed seed/close/reopen runtime acceptance pending. */
+    internal fun locationChanged(owner: Any) {
+        if (locationOwner !== owner || place == null || !waitingForLocation()) return
+        if (PlaceSearch.userProvider() != null) fetch() else status = locationStatus()
+    }
+    /** Purpose/Visual: blue Allow location/Retry/Settings actions invoke the current Activity's existing UI flow.
+     * Invocation: DirectionsPanel. Contract: closed/loading sessions reject stale taps; no background prompt.
+     * Verification: source action/state guards reviewed; actual permission/settings UI acceptance pending. */
+    fun requestLocationRecovery(settings: Boolean = false) {
+        if (place != null && (status == DirectionsStatus.NoLocation || status == DirectionsStatus.LocationPermission)) recoverLocation(settings)
+    }
+
+    /** Purpose: supply live or retained exit content. Invocation: MainScreen composition and close().
+     * Contract: copies each mutable list while open; after close returns the captured immutable presentation.
+     * Verification: caller/read ordering reviewed; runtime transition acceptance pending. */
+    fun presentation(): DirectionsPresentation? = place?.let {
+        DirectionsPresentation(it, mode, routes.toList(), selected, status, stops.toList(), addingStop, stopSuggestions.toList())
+    } ?: closedPresentation
+
+    /** Purpose: release completed exit content. Invocation: AnimatedVisibility content disposal.
+     * Contract: an interrupted exit must not clear a newly open session; logical place is authoritative.
+     * Verification: source guard reviewed; rapid reopen acceptance pending. */
+    fun releaseClosedPresentation() { if (place == null) closedPresentation = null }
+
+    fun open(p: PlaceResult) {
+        closedPresentation = null
+        // Starting mode + Driving avoids come from Profile > Preferences (RoutePrefs, iOS sim 2026-12-05); was always Drive.
+        DiagLog.post("dir open mode=${RoutePrefs.defaultMode.name}"); place = p; mode = RoutePrefs.defaultMode
+        avoidTolls = RoutePrefs.avoidTolls; avoidHighways = RoutePrefs.avoidHighways
+        stops.clear(); stops.add(Stop("Your Location", null)); stops.add(Stop(p.name, p.id, lat = p.lat, lon = p.lon)); endAddStop(); fetch()
+    }
+    /** Purpose: cancel logical Directions immediately while preserving its outgoing appearance.
+     * Invocation: explicit Close/Back. Contract: capture before any clears; repeated close keeps that value.
+     * Visual: route rows/status/stops remain during the existing slide-out, without delaying cancellation.
+     * Verification: source ordering reviewed; rendered exit pending. */
+    fun close() {
+        closedPresentation = presentation()
+        DiagLog.post("dir close"); gen++; place = null; departAtMs = 0L; hideStaleRoutes = false; routes.clear(); status = DirectionsStatus.Idle; endAddStop(); onRoutesChanged()
+    }
+
+    fun beginAddStop() { DiagLog.post("dir addStop begin"); addingStop = true; stopSuggestions.clear() }
+    fun endAddStop() { suggestGen++; addingStop = false; stopSuggestions.clear() }
+    fun addStop(s: PlaceSuggestion) {
+        val id = s.placeId ?: return
+        stops.add(Stop(s.main, id)); DiagLog.post("dir addStop n=${stops.size}"); endAddStop(); fetch()
+    }
+    fun removeStop(uid: Long) {
+        if (stops.size <= 2) return
+        stops.removeAll { it.uid == uid }; DiagLog.post("dir removeStop n=${stops.size}"); fetch()
+    }
+    fun moveStop(from: Int, to: Int) {
+        if (from !in stops.indices || to !in stops.indices || from == to) return
+        stops.add(to, stops.removeAt(from)); DiagLog.post("dir moveStop $from->$to"); fetch()
+    }
+
+    /** Add Stop search: Places autocomplete (same contract as PlaceSearch.autocomplete), debounced 250 ms. */
+    fun suggestStops(query: String) {
+        val g = ++suggestGen
+        val q = query.trim()
+        if (q.isEmpty()) { stopSuggestions.clear(); return }
+        main.postDelayed({
+            if (g != suggestGen) return@postDelayed
+            Thread {
+                val list = autocomplete(q)
+                main.post { if (g == suggestGen) { stopSuggestions.clear(); stopSuggestions.addAll(list.take(5)) } }
+            }.start()
+        }, 250)
+    }
+
+    private fun autocomplete(q: String): List<PlaceSuggestion> = try {
+        val body = JSONObject().put("input", q)
+        PlaceSearch.biasProvider()?.let { (lat, lon) ->
+            body.put("locationBias", JSONObject().put("circle", JSONObject().put("center", JSONObject().put("latitude", lat).put("longitude", lon)).put("radius", 5000.0)))
+        }
+        val c = URL("https://places.googleapis.com/v1/places:autocomplete").openConnection() as HttpURLConnection
+        c.requestMethod = "POST"; c.connectTimeout = 10_000; c.readTimeout = 10_000; c.doOutput = true
+        c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("X-Goog-Api-Key", PlaceSearch.apiKeyForRoutes())
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        try {
+            if (c.responseCode != 200) { DiagLog.post("dir stop autocomplete http ${c.responseCode}"); emptyList() }
+            else {
+                val arr = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optJSONArray("suggestions") ?: JSONArray()
+                (0 until arr.length()).mapNotNull { i ->
+                    val pp = arr.optJSONObject(i)?.optJSONObject("placePrediction") ?: return@mapNotNull null
+                    val id = pp.optString("placeId").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    val sf = pp.optJSONObject("structuredFormat")
+                    val full = pp.optJSONObject("text")?.optString("text").orEmpty()
+                    PlaceSuggestion(id, sf?.optJSONObject("mainText")?.optString("text")?.takeIf { it.isNotEmpty() } ?: full,
+                        sf?.optJSONObject("secondaryText")?.optString("text")?.takeIf { it.isNotEmpty() }, full)
+                }
+            }
+        } finally { c.disconnect() }
+    } catch (e: Exception) { DiagLog.post("dir stop autocomplete failed ${e.javaClass.simpleName}"); emptyList() }
+    /** Purpose/Invocation: mode-tab selection closes the Drive-only stop editor before requesting routes.
+     * Contract: retained stops are preserved; autocomplete generation is invalidated, not reused by another mode.
+     * Visual: original car editor returns unchanged when Drive is selected. Verification: source/syntax. */
+    fun chooseMode(m: TravelMode) { if (m != mode) { endAddStop(); mode = m; DiagLog.post("dir mode ${m.name}"); fetch(keepOld = true) } }
+    fun select(i: Int) { if (i in routes.indices && i != selected) { selected = i; DiagLog.post("dir select $i"); onRoutesChanged() } }
+
+    /** Purpose: retry the current mode/stops without toggling modes. Invocation: blue Retry action.
+     * Contract: main-thread state gate rejects loading, unsupported and closed sessions; fetch owns generation.
+     * Verification: source paths reviewed; duplicate taps, delayed replies and close/reopen UI unverified. */
+    fun retry() {
+        if (place == null || !status.canRetry) return
+        if (status == DirectionsStatus.NoLocation && PlaceSearch.userProvider() == null) requestLocationRecovery()
+        else fetch()
+    }
+
+    /** Purpose: obtain fresh alternatives/tokens for the next trip. Invocation: navigation Activity result.
+     * Contract: reuse fetch's generation, location and worker ownership; closed Directions stays closed.
+     * Visual: existing Finding routes state then new choices; no automatic launch or guessed alternative.
+     * Verification: Activity Result contract/source review; return/recreation UI acceptance pending. */
+    /** After a trip the map draws routes once, from the fresh refetch (trace: redrawing the stale set then the fresh set = 2 draws + restarted reveal). */
+    var hideStaleRoutes by mutableStateOf(false); private set
+    fun navigationReturned() { if (place != null) { hideStaleRoutes = true; fetch(keepOld = true) } } // keep rows during refetch: no clear+rebuild right after X
+
+    /** Purpose: publish typed route state through the existing request owner. Invocation: open, stops, mode, Retry.
+     * Contract: loading is set before starting work; generation rejects superseded replies, including after close.
+     * Missing location uses the bound cache's loading/permission/no-fix state; no service read occurs here.
+     * Verification: source ordering reviewed; no Android compilation or runtime request test. */
+    private fun fetch(keepOld: Boolean = false) {
+        val p = place ?: return
+        val g = ++gen
+        val reqMode = mode
+        if (keepOld && routes.isNotEmpty()) routesStale = true else { routes.clear(); selected = 0; routesStale = false; onRoutesChanged() }
+        fun dropStale() { hideStaleRoutes = false; if (routesStale) { routes.clear(); selected = 0; routesStale = false; onRoutesChanged() } }
+        val api = mode.api ?: run { dropStale(); status = DirectionsStatus.RideUnavailable; return }
+        if (api == "TRANSIT" && stops.size > 2) { dropStale(); status = DirectionsStatus.TransitStopsUnavailable; DiagLog.post("dir transit with stops"); return }
+        val snapshot = stops.toList()
+        val from = PlaceSearch.userProvider()
+        if (from == null && snapshot.any { it.placeId == null }) { dropStale(); status = locationStatus(); DiagLog.post("dir no location"); return }
+        status = DirectionsStatus.Loading
+        Thread {
+            val list = compute(from, snapshot, api)
+            main.post {
+                if (g != gen) return@post
+                routes.clear(); routes.addAll(list.orEmpty()); selected = 0; routesStale = false; routesMode = reqMode; hideStaleRoutes = false
+                status = when { list == null -> DirectionsStatus.Failed; list.isEmpty() -> DirectionsStatus.Empty; else -> DirectionsStatus.Ready }
+                DiagLog.post("dir routes mode=$api n=${list?.size}")
+                onRoutesChanged()
+            }
+            // Purpose: add the original Walk/Cycle profile after routes are already usable.
+            // Invocation: this same fetch worker. Contract: no main-thread I/O, no route replacement,
+            // and the existing request generation rejects results after close/mode/stop changes.
+            // Visual: real climb/profile appears below the non-car summary; failed data stays absent.
+            // Verification: provider sample and source review; Android execution remains unverified.
+            if ((api == "WALK" || api == "BICYCLE") && !list.isNullOrEmpty()) {
+                val profiles = RouteEnrichment.elevations(list)
+                main.post {
+                    if (g == gen) {
+                        profiles.forEach { (route, profile) -> route.elevation = profile }
+                        list.forEach { it.elevationFinished = true }
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** Purpose: obtain route alternatives and their individual Drive tokens. Invocation: fetch worker.
+     * Contract: blocking worker only; existing traffic-aware Drive request supports tokens and intermediates.
+     * Other modes omit token field; no token or successful response body is logged. null = request failed.
+     * Verification: saved real API contract and SDK8.1 signatures; new handoff runtime pending. */
+    private fun compute(from: Pair<Double, Double>?, stops: List<Stop>, api: String): List<RouteOption>? {
+        val key = PlaceSearch.apiKeyForRoutes()
+        if (key.isEmpty()) { DiagLog.post("dir no API key"); return null }
+        if (stops.size < 2) return emptyList()
+        fun latLng(lat: Double, lon: Double) = JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", lat).put("longitude", lon)))
+        fun wp(s: Stop): JSONObject = when {
+            s.placeId == null -> latLng(from!!.first, from.second)
+            isMarkedId(s.placeId) && s.lat != null && s.lon != null -> latLng(s.lat, s.lon) // Mark My Location: no place ID
+            else -> JSONObject().put("placeId", s.placeId)
+        }
+        val body = JSONObject()
+            .put("origin", wp(stops.first()))
+            .put("destination", wp(stops.last()))
+            .put("travelMode", api).put("languageCode", "en-US").put("units", DistanceUnits.apiUnits())
+        if (stops.size > 2) body.put("intermediates", JSONArray(stops.subList(1, stops.size - 1).map(::wp)))
+        if (api == "DRIVE") body.put("routingPreference", "TRAFFIC_AWARE")
+        if (api != "TRANSIT") body.put("computeAlternativeRoutes", true)
+        // routeModifiers apply only to DRIVE/TWO_WHEELER; departureTime may be in the past only for TRANSIT (Routes API ref,
+        // read 2026-12-01), so a pick that is already reached is sent as "now" (field omitted).
+        if (api == "DRIVE" && (avoidTolls || avoidHighways)) body.put("routeModifiers", JSONObject().put("avoidTolls", avoidTolls).put("avoidHighways", avoidHighways))
+        // Profile > Preferences > Transit kinds (Routes API transitPreferences, TRANSIT only; docs read 2026-12-06).
+        if (api == "TRANSIT") RoutePrefs.transitModes()?.let { body.put("transitPreferences", JSONObject().put("allowedTravelModes", JSONArray(it))); DiagLog.post("dir transit modes=$it") }
+        if ((api == "DRIVE" || api == "TRANSIT") && departAtMs > System.currentTimeMillis() + 60_000) body.put("departureTime", java.time.Instant.ofEpochMilli(departAtMs).toString())
+        return try {
+            val c = URL("https://routes.googleapis.com/directions/v2:computeRoutes").openConnection() as HttpURLConnection
+            c.requestMethod = "POST"; c.connectTimeout = 10_000; c.readTimeout = 15_000; c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.setRequestProperty("X-Goog-Api-Key", key)
+            c.setRequestProperty("X-Goog-FieldMask", "routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline" + if (api == "DRIVE") ",routes.routeToken" else ",routes.legs.steps.navigationInstruction,routes.legs.steps.distanceMeters,routes.legs.steps.travelMode,routes.legs.steps.transitDetails")
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            try {
+                if (c.responseCode != 200) {
+                    val err = c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    DiagLog.post("dir http ${c.responseCode} ${err.replace(Regex("\\s+"), " ").take(600)}"); null
+                } else {
+                    val arr = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optJSONArray("routes")
+                    (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                        val r = arr!!.optJSONObject(i) ?: return@mapNotNull null
+                        val enc = r.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
+                        RouteOption(
+                            seconds = r.optString("duration").removeSuffix("s").toDoubleOrNull()?.toLong() ?: 0L,
+                            meters = r.optInt("distanceMeters"),
+                            description = r.optString("description").ifEmpty { null },
+                            points = decode(enc),
+                            routeToken = r.optString("routeToken").takeIf { it.isNotBlank() },
+                            userPosition = from,
+                            steps = if (api == "DRIVE") emptyList() else RouteEnrichment.steps(r),
+                        )
+                    }
+                }
+            } finally { c.disconnect() }
+        } catch (e: Exception) {
+            DiagLog.post("dir failed ${e.javaClass.simpleName} ${e.message}"); null
+        }
+    }
+
+    /** Google encoded-polyline decoder (precision 5). */
+    fun decode(enc: String): List<Pair<Double, Double>> {
+        val out = ArrayList<Pair<Double, Double>>()
+        var i = 0; var lat = 0; var lng = 0
+        while (i < enc.length) {
+            var shift = 0; var result = 0; var b: Int
+            do { b = enc[i++].code - 63; result = result or ((b and 0x1f) shl shift); shift += 5 } while (b >= 0x20 && i < enc.length)
+            lat += if (result and 1 != 0) (result shr 1).inv() else result shr 1
+            shift = 0; result = 0
+            do { b = enc[i++].code - 63; result = result or ((b and 0x1f) shl shift); shift += 5 } while (b >= 0x20 && i < enc.length)
+            lng += if (result and 1 != 0) (result shr 1).inv() else result shr 1
+            out += lat / 1e5 to lng / 1e5
+        }
+        return out
+    }
+}
+
+private val dirBlue = Color(0xFF0A84FF)
+private val dirGray get() = MapsAppearance.secondary
+private val dirGroup get() = ExtrasProvisional.groupColor // follows dark mode (user 2026-12-04)
+private val dirDivider get() = MapsAppearance.divider
+private val dirGreen = Color(0xFF34C759)
+
+/** Shared route duration text for the Directions row and native on-map time label; rounding unchanged. */
+internal fun durationText(s: Long): String {
+    val m = ((s + 30) / 60).coerceAtLeast(1)
+    return if (m < 60) "$m min" else "${m / 60} hr ${m % 60} min"
+}
+
+/**
+ * Purpose: render one complete Directions presentation through the floating glass sheet's exit.
+ * Invocation: MainScreen AnimatedVisibility passes live or retained presentation.
+ * Contract: displayed values come only from presentation; close disables actions, scroll, text and semantics.
+ * Visual: same title, mode pills, stops and route rows; closing no longer empties their content early.
+ * Recoverable typed status adds blue Retry below the grey message; exit retains it but disables interaction.
+ * Location permission shows Allow location / App settings; no fix also offers Location settings.
+ * GO uses the existing Activity Result pattern; returning refreshes alternatives before another trip.
+ * Verification: source/syntax review only; real touch/focus/accessibility and rendered acceptance pending.
+ */
+@Composable
+internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: Boolean, modifier: Modifier) {
+    val place = presentation.place
+    val context = LocalContext.current
+    Column(modifier.then(if (LiveTune.dirResizeMs > 0) Modifier.animateContentSize(tween(LiveTune.dirResizeMs, easing = FastOutSlowInEasing)) else Modifier).then(if (interactive) Modifier else Modifier.clearAndSetSemantics {}).glass(RoundedCornerShape(ChromeGlass.panelCorner), fill = 0.97f) /* near-opaque: nothing behind shows through (user 2026-11-30) */.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        // directionsTitleRow — "Directions" large bold left, grey X circle right.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BasicText("Directions", Modifier.weight(1f), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
+            CircleIconButton(R.drawable.sf_xmark, "Close", { if (interactive) Directions.close() }, iconHeight = 13.dp, size = 36.dp)
+        }
+        Spacer(Modifier.height(12.dp))
+        ModeSegment(presentation.mode, interactive)
+        Spacer(Modifier.height(12.dp))
+        StopsGroup(presentation, interactive)
+        Spacer(Modifier.height(12.dp))
+        if (presentation.mode == TravelMode.Drive || presentation.mode == TravelMode.Transit) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                NowPill(interactive)
+                if (presentation.mode == TravelMode.Drive) AvoidPill(interactive)
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        Column(Modifier.verticalScroll(rememberScrollState(), enabled = interactive), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            presentation.status.message?.takeUnless { Directions.routesStale && presentation.status == DirectionsStatus.Loading }?.let { BasicText(it, Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray)) }
+            if (presentation.status.canRetry) {
+                // directionsRetryAction — blue text below the grey status, full-width 48 dp touch target.
+                Box(Modifier.fillMaxWidth().height(48.dp).clickable(enabled = interactive, role = Role.Button) { Directions.retry() }.padding(start = 4.dp), contentAlignment = Alignment.CenterStart) {
+                    BasicText("Retry", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = dirBlue))
+                }
+            }
+            if (presentation.status == DirectionsStatus.LocationPermission) {
+                Box(Modifier.fillMaxWidth().height(48.dp).clickable(enabled = interactive, role = Role.Button) { Directions.requestLocationRecovery() }.padding(start = 4.dp), contentAlignment = Alignment.CenterStart) {
+                    BasicText("Allow location", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirBlue))
+                }
+            }
+            if (presentation.status == DirectionsStatus.LocationPermission || presentation.status == DirectionsStatus.NoLocation) {
+                // locationSettingsAction — blue 48 dp row opens Android's existing permission/location UI.
+                Box(Modifier.fillMaxWidth().height(48.dp).clickable(enabled = interactive, role = Role.Button) { Directions.requestLocationRecovery(settings = true) }.padding(start = 4.dp), contentAlignment = Alignment.CenterStart) {
+                    BasicText(if (presentation.status == DirectionsStatus.LocationPermission) "App settings" else "Location settings", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirBlue))
+                }
+            }
+            val stale = Directions.routesStale
+            presentation.routes.forEachIndexed { i, r ->
+                Box(Modifier.graphicsLayer { alpha = if (stale) 0.45f else 1f }) {
+                RouteRow(r, mode = if (stale) Directions.routesMode else presentation.mode, interactive = interactive && !stale, selected = i == presentation.selected, onSelect = { if (interactive) Directions.select(i) }, onGo = {
+                    if (!interactive || Directions.place == null || Directions.mode != presentation.mode || Directions.routes.none { it === r }) return@RouteRow
+                    // Purpose: GO hands off this row, not a freshly selected/default alternative.
+                    // Contract: stale rows cannot launch; mode/token travel together. Unsupported modes stay
+                    // on Directions. Visual: existing GO; Transit explains availability without opening Drive.
+                    // Verification: all GO callers reviewed; device navigation acceptance pending.
+                    if (presentation.mode == TravelMode.Transit || presentation.mode == TravelMode.Ride) {
+                        Toast.makeText(context, "Turn-by-turn navigation isn't available for ${presentation.mode.label}", Toast.LENGTH_LONG).show()
+                        return@RouteRow
+                    }
+                    DiagLog.post("dir go route=$i mode=${Directions.mode.name}")
+                    // SDK starts at the phone; omit only the planned origin, preserving every later stop.
+                    // Empty ID denotes a coordinate stop; parallel arrays retain the route's original fix.
+                    val destinationStops = presentation.stops.drop(1)
+                    val last = destinationStops.lastOrNull() ?: return@RouteRow
+                    if (Directions.stops.first().placeId != null) Toast.makeText(context, "Navigation starts from your location", Toast.LENGTH_SHORT).show()
+                    val lastCoordinates = if (last.placeId == null) r.userPosition else if (last.placeId == place.id) place.lat to place.lon else null
+                    val multi = destinationStops.size > 1
+                    Directions.onStartNavigation(NavigationRequest.forGo(last.placeId?.takeUnless(::isMarkedId), last.name, lastCoordinates, presentation.mode, r.routeToken,
+                        if (multi) destinationStops.map { it.placeId?.takeUnless(::isMarkedId).orEmpty() } else emptyList(),
+                        if (multi) destinationStops.map { it.name } else emptyList(),
+                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.first ?: Double.NaN else if (isMarkedId(it.placeId)) it.lat ?: Double.NaN else Double.NaN } else emptyList(),
+                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.second ?: Double.NaN else if (isMarkedId(it.placeId)) it.lon ?: Double.NaN else Double.NaN } else emptyList(),
+                        Directions.avoidTolls, Directions.avoidHighways))
+                })
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Purpose/Visual: grey mode capsule with a white selected pill, soft shadow and existing 200 ms colour tween.
+ * Invocation: DirectionsPanel passes its presentation mode, including during exit.
+ * Contract: selection appearance reads the argument; only interactive taps request a live mode change.
+ * Foundation selectableGroup/selectable expose mutually exclusive tabs, selected state and disabled exit state;
+ * existing icon labels name each tab. Focus alone never changes mode or starts a route request.
+ * Verification: source/syntax review; rendered close/reopen and input gating acceptance pending.
+ */
+@Composable
+private fun ModeSegment(mode: TravelMode, interactive: Boolean) {
+    val modes = TravelMode.entries
+    val idx = modes.indexOf(mode).coerceAtLeast(0)
+    BoxWithConstraints(Modifier.fillMaxWidth().height(50.dp).clip(CircleShape).background(dirGroup).padding(4.dp)) {
+        val segW = maxWidth / modes.size
+        val pillX by animateDpAsState(segW * idx, tween(260, easing = FastOutSlowInEasing), label = "modePill")
+        // modeSelectorPill — one white capsule with a soft shadow that SLIDES under the selected mode icon (no per-tab fade).
+        Box(Modifier.offset(x = pillX).width(segW).fillMaxHeight()
+            .shadow(4.dp, CircleShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.20f))
+            .clip(CircleShape).background(MapsAppearance.panel))
+        Row(Modifier.fillMaxSize().selectableGroup()) {
+            modes.forEach { m ->
+                val sel = m == mode
+                val tint by animateColorAsState(if (sel) MapsAppearance.foreground else dirGray, tween(200), label = "modeTint")
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clip(CircleShape).selectable(selected = sel, enabled = interactive, role = Role.Tab) { Directions.chooseMode(m) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(painterResource(m.icon), contentDescription = m.label, modifier = Modifier.height(20.dp), colorFilter = ColorFilter.tint(tint))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * stopsGroup — rounded grey group: one row per stop (Your Location = blue arrow circle, last = red pin dot, middle =
+ * orange dot), grey connector dots between the icons, three-line drag handle on each stop row (drag up/down to
+ * reorder, the dragged row lifts above the others), long-press a row to remove it; last row = blue "Add Stop" (+ mic),
+ * which turns into an inline search field with place suggestions under the group.
+ * Contract: reads presentation copies through exit; interactive=false cancels gestures and gates mutations.
+ * Invocation: DirectionsPanel. Verification: source/syntax only, rendered transition pending.
+ */
+@Composable
+private fun StopsGroup(presentation: DirectionsPresentation, interactive: Boolean) {
+    val rowPx = with(LocalDensity.current) { StopProvisional.rowHeight.toPx() }
+    var dragIndex by remember { mutableIntStateOf(-1) }
+    var dragDy by remember { mutableFloatStateOf(0f) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(dirGroup)) {
+        val stops = presentation.stops
+        stops.forEachIndexed { i, stop ->
+            key(stop.uid) {
+                val dragging = i == dragIndex
+                StopRow(
+                    icon = { StopIcon(stop, isLast = i == stops.lastIndex) },
+                    text = stop.name, textColor = MapsAppearance.foreground,
+                    rowModifier = Modifier
+                        .zIndex(if (dragging) 1f else 0f)
+                        .graphicsLayer { translationY = if (dragging) dragDy else 0f; shadowElevation = if (dragging) 8f else 0f }
+                        .background(if (dragging) MapsAppearance.panel else Color.Transparent)
+                        .pointerInput(stop.uid, interactive) { if (interactive) detectTapGestures(onLongPress = { Directions.removeStop(stop.uid) }) }
+                        .drawBehind { connectorLine(below = i < stops.lastIndex || presentation.mode == TravelMode.Drive) },
+                    handleModifier = Modifier.pointerInput(stop.uid, interactive) {
+                        if (interactive) detectDragGestures(
+                            onDragStart = { dragIndex = Directions.stops.indexOfFirst { it.uid == stop.uid }; dragDy = 0f },
+                            onDrag = { change, amount -> change.consume(); dragDy += amount.y },
+                            onDragEnd = {
+                                val from = dragIndex
+                                val to = (from + (dragDy / rowPx).roundToInt()).coerceIn(0, Directions.stops.lastIndex)
+                                dragIndex = -1; dragDy = 0f
+                                Directions.moveStop(from, to)
+                            },
+                            onDragCancel = { dragIndex = -1; dragDy = 0f },
+                        )
+                    },
+                )
+                Box(Modifier.fillMaxWidth().padding(start = 54.dp).height(0.5.dp).background(dirDivider))
+            }
+        }
+        if (presentation.mode == TravelMode.Drive) StopRow(
+            icon = { Image(painterResource(R.drawable.sf_plus_circle_fill), null, Modifier.size(26.dp), colorFilter = ColorFilter.tint(dirBlue)) },
+            text = "Add Stop", textColor = dirBlue, mic = true, showHandle = false, onClick = { if (interactive) Directions.beginAddStop() },
+        )
+    }
+}
+
+/** stopRowTuning — row height (drag step) + connector-line geometry around the 26 dp icon. */
+private object StopProvisional {
+    val rowHeight = 54.dp
+    val iconCenterX = 27.dp // 14 dp row padding + half of the 26 dp icon
+    val lineWidth = 3.5.dp
+    val lineGap = 5.dp // clear space between an icon edge and the line end
+    val lineColor = Color(0x4D3C3C43)
+}
+
+/** connectorLine — iOS 26 look (user screenshot 2026-12-01): one solid grey rounded bar from below this row's icon to
+ * just above the next row's icon (drawn past this row's bottom, across the 0.5 dp divider). Replaces the old dot pairs. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.connectorLine(below: Boolean) {
+    if (!below) return
+    val x = StopProvisional.iconCenterX.toPx(); val w = StopProvisional.lineWidth.toPx()
+    val iconBottom = (StopProvisional.rowHeight / 2 + 13.dp).toPx()
+    val nextIconTop = (StopProvisional.rowHeight + 0.5.dp + StopProvisional.rowHeight / 2 - 13.dp).toPx()
+    val gap = StopProvisional.lineGap.toPx() + w / 2
+    drawLine(StopProvisional.lineColor, Offset(x, iconBottom + gap), Offset(x, nextIconTop - gap), strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+}
+
+/** stopIcon — blue circle + white arrow (Your Location), red circle + white dot (destination), orange circle + white dot (stop). */
+@Composable
+private fun StopIcon(stop: Stop, isLast: Boolean) {
+    if (stop.placeId == null) {
+        Box(Modifier.size(26.dp).clip(CircleShape).background(dirBlue), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.drawable.sf_location_fill), null, Modifier.height(13.dp), colorFilter = ColorFilter.tint(Color.White))
+        }
+    } else {
+        Box(Modifier.size(26.dp).clip(CircleShape).background(if (isLast) Color(0xFFFF3B30) else Color(0xFFFF9500)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(Color.White))
+        }
+    }
+}
+
+/** Purpose/Visual: Add Stop search row with grey +, text field and grey cancel X.
+ * Invocation: StopsGroup, including its retained exit. Contract: close disables editing/cancel and releases focus;
+ * reopening requests focus again. Verification: source/syntax only; IME and interrupted exit pending. */
+@Composable
+private fun StopRow(
+    icon: @Composable () -> Unit, text: String, textColor: Color, mic: Boolean = false, onClick: (() -> Unit)? = null,
+    showHandle: Boolean = true, rowModifier: Modifier = Modifier, handleModifier: Modifier = Modifier,
+) {
+    Row(
+        rowModifier.fillMaxWidth().height(StopProvisional.rowHeight).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        icon()
+        Spacer(Modifier.width(14.dp))
+        BasicText(text, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = textColor))
+        if (mic) {
+            Image(painterResource(R.drawable.sf_microphone_fill), null, Modifier.height(18.dp), colorFilter = ColorFilter.tint(dirGray))
+            Spacer(Modifier.width(16.dp))
+        }
+        // reorderHandle — three grey lines (line.3.horizontal); drag up/down to reorder (padded touch target).
+        if (showHandle) Box(handleModifier.padding(start = 8.dp, top = 12.dp, bottom = 12.dp), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.drawable.sf_line_3_horizontal), null, Modifier.height(10.dp), colorFilter = ColorFilter.tint(Color(0x993C3C43)))
+        }
+    }
+}
+
+/** Purpose/Visual: routeRow shows duration, ETA and shared-policy distance, via-description and green GO.
+ * Invocation: DirectionsPanel alternatives. Contract: numeric distanceMeters is converted only for display
+ * through DistanceUnits; same units/thresholds as the place card. Selection tint/actions unchanged.
+ * Verification: source/syntax review; rendered locale and route acceptance pending. */
+/** Purpose/Visual: route row's existing grey selected fill fades over 200 ms, retaining geometry and GO.
+ * Invocation: DirectionsPanel selection. Contract: explicit tween changes colour only; callbacks/data unchanged.
+ * Verification: source review; Android compilation and rendered selection acceptance pending. */
+@Composable
+private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit, onGo: () -> Unit) {
+    val fill by animateColorAsState(if (selected) dirGroup else Color.Transparent, tween(200), label = "routeSelection")
+    val eta = LocalTime.now().plusSeconds(r.seconds).format(DateTimeFormatter.ofPattern("h:mm a"))
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(fill)
+            .clickable(onClick = onSelect).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            BasicText(durationText(r.seconds), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
+            BasicText("$eta ETA · ${DistanceUnits.format(r.meters.toDouble())}", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray))
+            r.description?.let { BasicText("Via $it", maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray)) }
+        }
+        Spacer(Modifier.width(12.dp))
+        Box(
+            Modifier.size(width = 64.dp, height = 48.dp).clip(RoundedCornerShape(12.dp)).background(dirGreen).clickable(onClick = onGo),
+            contentAlignment = Alignment.Center,
+        ) { BasicText("GO", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White)) }
+    }
+}
+
+/** Purpose: add mode-specific cards without changing the existing car card.
+ * Invocation: DirectionsPanel's retained presentation. Contract: Drive delegates to the unchanged
+ * CarRouteRow body with gated callbacks; stale/closing car rows cannot launch or select. Other modes
+ * receive their actual mode and gated callbacks. No inferred driving fallback.
+ * Visual: car keeps its grey selection and green GO; Walk/Cycle add profiles, Transit shows its itinerary.
+ * Verification: baseline body comparison and syntax checks; rendered acceptance pending. */
+@Composable
+private fun RouteRow(r: RouteOption, mode: TravelMode, interactive: Boolean, selected: Boolean, onSelect: () -> Unit, onGo: () -> Unit) {
+    if (mode == TravelMode.Drive) CarRouteRow(r, selected, { if (interactive) onSelect() }, { if (interactive) onGo() })
+    else ModeRouteCard(r, mode, selected, interactive, onSelect, onGo)
+}
+
+/**
+ * Now / Avoid pills — ported from applemaps-consumer-nav ui/DirectionsSheet.kt (NowPill, AvoidPill, AvoidRow, MenuPill;
+ * user 2026-12-01 "copied from consumer map on GitHub"), restyled to the iOS 26 screenshot: filled grey capsule (dirGroup),
+ * 17 sp label + small down chevron. Dialog pop = consumer AppleEasing.Overshoot cubic (y>1, tween, no physics).
+ * Now: Material3 time picker, Leave Now / Set -> Directions.setDeparture (Routes API departureTime, Drive + Transit).
+ * Avoid: Tolls / Highways switches -> Directions.setAvoid (Routes API routeModifiers, Drive only; GO passes them to the
+ * Nav SDK fallback RoutingOptions). Verification: compile + source review; on-device look UNVERIFIED.
+ */
+private val pillOvershoot = androidx.compose.animation.core.CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.3f)
+private val pillStandard = androidx.compose.animation.core.CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
+
+@Composable
+private fun DirPill(text: String, interactive: Boolean, onClick: () -> Unit) {
+    Row(Modifier.height(40.dp).clip(CircleShape).background(dirGroup).clickable(enabled = interactive, role = Role.Button, onClick = onClick).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        BasicText(text, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = MapsAppearance.foreground))
+        Spacer(Modifier.width(6.dp))
+        Image(painterResource(R.drawable.sf_chevron_right), null, Modifier.height(11.dp).graphicsLayer { rotationZ = 90f }, colorFilter = ColorFilter.tint(dirGray))
+    }
+}
+
+/** Shared pop-in dialog shell (consumer: scaleIn 200 ms overshoot from 0.92, scaleOut 150 ms standard). */
+@Composable
+private fun PillDialog(open: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val vis = remember { androidx.compose.animation.core.MutableTransitionState(false) }
+    vis.targetState = open
+    if (vis.currentState || vis.targetState) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+            androidx.compose.animation.AnimatedVisibility(visibleState = vis,
+                enter = androidx.compose.animation.scaleIn(tween(200, easing = pillOvershoot), initialScale = 0.92f),
+                exit = androidx.compose.animation.scaleOut(tween(150, easing = pillStandard), targetScale = 0.92f)) { content() }
+        }
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun NowPill(interactive: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    val at = Directions.departAtMs
+    val label = if (at == 0L) "Now" else "Depart " + java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date(at))
+    DirPill(label, interactive) { open = true }
+    PillDialog(open, { open = false }) {
+        val now = remember { java.util.Calendar.getInstance() }
+        val state = androidx.compose.material3.rememberTimePickerState(now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE), false)
+        Column(Modifier.clip(RoundedCornerShape(20.dp)).background(MapsAppearance.panel).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            BasicText("Depart at", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = MapsAppearance.foreground))
+            Spacer(Modifier.height(14.dp))
+            androidx.compose.material3.TimePicker(state = state)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.compose.material3.TextButton(onClick = { Directions.setDeparture(0L); open = false }) { androidx.compose.material3.Text("Leave Now") }
+                androidx.compose.material3.TextButton(onClick = {
+                    val picked = java.util.Calendar.getInstance().apply {
+                        set(java.util.Calendar.HOUR_OF_DAY, state.hour); set(java.util.Calendar.MINUTE, state.minute)
+                        set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
+                    }
+                    if (picked.timeInMillis <= System.currentTimeMillis()) picked.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    Directions.setDeparture(picked.timeInMillis); open = false
+                }) { androidx.compose.material3.Text("Set", fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AvoidPill(interactive: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    val tolls = Directions.avoidTolls; val highways = Directions.avoidHighways
+    val label = when { tolls && highways -> "Avoid: Tolls, Hwys"; tolls -> "Avoid: Tolls"; highways -> "Avoid: Hwys"; else -> "Avoid" }
+    DirPill(label, interactive) { open = true }
+    PillDialog(open, { open = false }) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (MapsAppearance.night) MapsAppearance.panel else Color(0xFFF2F2F2)).padding(20.dp)) {
+            BasicText("Avoid", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
+            Spacer(Modifier.height(16.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MapsAppearance.panel)) {
+                AvoidRow("Avoid Tolls", tolls) { Directions.setAvoid(it, highways) }
+                Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp).background(dirDivider))
+                AvoidRow("Avoid Highways", highways) { Directions.setAvoid(tolls, it) }
+            }
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                BasicText("Done", Modifier.clip(RoundedCornerShape(8.dp)).clickable { open = false }.padding(horizontal = 20.dp, vertical = 6.dp),
+                    style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = dirBlue))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AvoidRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        BasicText(label, Modifier.weight(1f), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = MapsAppearance.foreground))
+        androidx.compose.material3.Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/**
+ * addStopSheet — iOS 26 "Add Stop" (user screenshot 2026-12-01): slides up over Directions like search. Title + grey X,
+ * grey search capsule (magnifier, "Search Maps", mic), then Recents (saved place recents) or live Places suggestions while
+ * typing. Tap = Directions.addStop (inserted before the destination by existing logic), X/Back = endAddStop.
+ * Invocation: MainScreen AnimatedVisibility(Directions.addingStop). Verification: compile only; on-device look UNVERIFIED.
+ */
+@Composable
+internal fun AddStopSheet(modifier: Modifier) {
+    var text by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    androidx.activity.compose.BackHandler(enabled = Directions.addingStop) { Directions.endAddStop() }
+    Column(modifier.glass(RoundedCornerShape(ChromeGlass.panelCorner), fill = 0.97f).padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BasicText("Add Stop", Modifier.weight(1f), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
+            CircleIconButton(R.drawable.sf_xmark, "Close", { Directions.endAddStop() }, iconHeight = 13.dp, size = 36.dp)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(12.dp)).background(dirGroup).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.sf_magnifyingglass), null, Modifier.height(16.dp), colorFilter = ColorFilter.tint(dirGray))
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f)) {
+                if (text.isEmpty()) BasicText("Search Maps", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = dirGray))
+                BasicTextField(value = text, onValueChange = { text = it; Directions.suggestStops(it) }, singleLine = true,
+                    textStyle = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = MapsAppearance.foreground),
+                    cursorBrush = SolidColor(dirBlue), modifier = Modifier.fillMaxWidth().focusRequester(focus))
+            }
+            Image(painterResource(R.drawable.sf_microphone_fill), null, Modifier.height(18.dp), colorFilter = ColorFilter.tint(dirGray))
+        }
+        Spacer(Modifier.height(14.dp))
+        val rows: List<Triple<PlaceSuggestion, Int, String?>> = if (text.isBlank())
+            RecentSearches.items.mapNotNull { e -> e.placeId?.let { Triple(PlaceSuggestion(it, e.label, null, e.label), R.drawable.sf_magnifyingglass, null) } }
+        else Directions.stopSuggestions.map { Triple(it, R.drawable.sf_location_fill, it.secondary) }
+        if (text.isBlank() && rows.isNotEmpty()) {
+            BasicText("Recents", Modifier.padding(start = 4.dp, bottom = 8.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = dirGray))
+        }
+        if (rows.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(dirGroup).verticalScroll(rememberScrollState())) {
+            rows.forEachIndexed { i, (sug, icon, sub) ->
+                if (i > 0) Box(Modifier.fillMaxWidth().padding(start = 58.dp).height(0.5.dp).background(dirDivider))
+                Row(Modifier.fillMaxWidth().clickable { Directions.addStop(sug) }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFF8E8E93)), contentAlignment = Alignment.Center) {
+                        Image(painterResource(icon), null, Modifier.height(14.dp), colorFilter = ColorFilter.tint(Color.White))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        BasicText(sug.main, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = MapsAppearance.foreground))
+                        sub?.let { BasicText(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 14.sp, color = dirGray)) }
+                    }
+                }
+            }
+        }
+    }
+}

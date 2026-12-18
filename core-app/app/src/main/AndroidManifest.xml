@@ -1,10 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- REA screens port 2026-12-18: the REA blur engines declare higher minSdk than the REA app used; same override as there. -->
+    <uses-sdk tools:overrideLibrary="io.github.suqi8.coui.kmp.blur,dev.blurengine.mrsluffy.compose,dev.blurengine.mrsluffy.view,dev.blurengine.mrsluffy.capture,dev.blurengine.mrsluffy.render,dev.blurengine.mrsluffy.platform" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- registerDefaultNetworkCallback requires it (MainActivity.networkWatch: retry the tile load when the network comes up). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- REA screens: Directions from here, the location button and the start camera on the user (ReaActivity). -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
+    <!-- IosMapsApp (REA): ACRA crash reports + OpenTelemetry agent + Flyover rules refresh at process start. -->
     <application
+        android:name="com.iosmaps.rea.IosMapsApp"
         android:label="iOS Maps Core"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false">
@@ -12,6 +20,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

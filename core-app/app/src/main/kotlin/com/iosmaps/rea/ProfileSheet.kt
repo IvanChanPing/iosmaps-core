@@ -1,0 +1,457 @@
+package com.iosmaps.rea
+
+import com.iosmaps.core.R
+
+import android.content.Context
+import android.view.WindowManager
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import kotlinx.coroutines.launch
+
+/**
+ * RoutePrefs — iOS Profile > Preferences: default travel mode (Driving / Walking / Transit / Cycling) and the Driving
+ * "Avoid" switches. Stored in prefs "route_prefs"; Directions.open() starts with this mode and these avoids (it was
+ * always Drive with no avoids). 2026-12-06 (user: 'and the settings', iOS sim frames): full iOS list added.
+ * Transit Bus / Subway & Light Rail / Commuter Rail -> Routes API transitPreferences.allowedTravelModes (BUS / SUBWAY+
+ * LIGHT_RAIL / TRAIN, docs read 2026-12-06). Ferry has no TransitTravelMode value and Walking/Cycling Hills / Busy
+ * Roads / Stairs have no routeModifiers field, so those are stored + logged only (no effect on Google routes yet).
+ */
+object RoutePrefs {
+    var defaultMode by mutableStateOf(TravelMode.Drive); private set
+    var avoidTolls by mutableStateOf(false); private set
+    var avoidHighways by mutableStateOf(false); private set
+    private fun prefs(c: Context) = c.getSharedPreferences("route_prefs", Context.MODE_PRIVATE)
+    // Walking / Cycling avoids + Transit kinds (keys -> default). Stored only, except transit (see transitModes()).
+    val flagDefaults = linkedMapOf("walk_hills" to false, "walk_busy" to false, "walk_stairs" to false,
+        "cycle_hills" to false, "cycle_busy" to false, "t_bus" to true, "t_subway" to true, "t_rail" to true, "t_ferry" to true)
+    private val flags = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    fun flag(k: String) = flags[k] ?: flagDefaults[k] ?: false
+    fun setFlag(c: Context, k: String, v: Boolean) { flags[k] = v; prefs(c).edit().putBoolean(k, v).apply(); DiagLog.post("route prefs $k=$v") }
+    /** null = all kinds (field omitted). Ferry cannot be expressed in allowedTravelModes. */
+    fun transitModes(): List<String>? {
+        val bus = flag("t_bus"); val sub = flag("t_subway"); val rail = flag("t_rail")
+        if (bus && sub && rail) return null
+        return buildList { if (bus) add("BUS"); if (sub) { add("SUBWAY"); add("LIGHT_RAIL") }; if (rail) add("TRAIN") }.ifEmpty { null }
+    }
+    fun load(c: Context) {
+        val p = prefs(c)
+        flagDefaults.forEach { (k, d) -> flags[k] = p.getBoolean(k, d) }
+        defaultMode = runCatching { TravelMode.valueOf(p.getString("mode", TravelMode.Drive.name)!!) }.getOrDefault(TravelMode.Drive)
+        avoidTolls = p.getBoolean("tolls", false); avoidHighways = p.getBoolean("highways", false)
+    }
+    fun setMode(c: Context, m: TravelMode) { defaultMode = m; prefs(c).edit().putString("mode", m.name).apply(); DiagLog.post("route prefs mode=${m.name}") }
+    fun setAvoid(c: Context, tolls: Boolean, highways: Boolean) {
+        avoidTolls = tolls; avoidHighways = highways
+        prefs(c).edit().putBoolean("tolls", tolls).putBoolean("highways", highways).apply(); DiagLog.post("route prefs avoid tolls=$tolls highways=$highways")
+    }
+}
+
+private enum class ProfilePage { Main, Places, Reports, Offline, Preferences }
+
+/**
+ * ProfileSheet — what the round profile button opens (was a small Appearance dialog). Copies the iOS 26 sim
+ * (2026-12-05, iPhone 17 Pro light, 001_C_profile_open + element dump): a floating rounded sheet at the bottom over the
+ * dimmed map; grey round X top-right; big grey person avatar (92 pt); bold "Account" (iOS: "Apple Account") and
+ * "Sign in to your account ›"; one grouped box of 50 pt rows with a 31 pt coloured circle icon, title, grey value and ›:
+ *   Places (purple, count of pinned places) / Reports (red) / Offline Maps (grey, "Download") / Preferences (grey,
+ *   default travel mode). Each row opens its page as its own sheet rising over the profile sheet (as on iOS):
+ *   - Places: Pinned / Guides counts + the pinned places list (tap -> place card).
+ *   - Reports: "No Reports" empty state (iOS also has "Report a New Issue"; no report backend here -> left out).
+ *   - Offline Maps: "No Offline Maps" (the Google map SDK cannot download areas -> no Download button).
+ *   - Preferences: Directions default mode + Driving Avoid Tolls / Highways (RoutePrefs), then Appearance
+ *     (Night/Day/Auto) and the developer "Search look" switch that used to be the only things in the old menu.
+ * Sign in: Google sign-in is planned last (user decision) -> tapping shows a short "not available yet" note.
+ * Logs "profile ...". Status: unbuilt, uncompiled.
+ */
+/** Motion from the iOS 26 sim recording (user frames 2026-12-06, 1000749666/67): the profile sheet rises from below the
+ * screen while the map dims (light road 237 -> 191 = black at ~0.2, same in every settled frame); about half way at the
+ * first frame, ~90% by the third (decelerating). Each row's page (Preferences etc.) rises as its own full-height sheet
+ * over the profile sheet, title + X pinned while the list scrolls. iOS uses a physics sheet; here tween + decelerate easing
+ * (no physics). Close / page X = the same motion reversed (iOS close not in the frames -> UNVERIFIED). Hooks:
+ * LiveTune.profileOpenMs / profileCloseMs / profilePageMs / profileDimAlpha. Platform dialog dim + window animation are
+ * turned off so only this motion shows (logged if the dialog window is not reachable). Unbuilt. */
+private val ProfileEnterEase = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
+private val ProfileExitEase = CubicBezierEasing(0.4f, 0f, 1f, 1f)
+
+@Composable
+internal fun ProfileSheet(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sheet = remember { Animatable(0f) }    // 0 = below the screen, 1 = in place
+    val pageAnim = remember { Animatable(0f) } // page sheet over the profile sheet
+    var page by remember { mutableStateOf<ProfilePage?>(null) }
+    var closing by remember { mutableStateOf(false) }
+    val close: () -> Unit = {
+        if (!closing) {
+            closing = true; DiagLog.post("profile close")
+            scope.launch { sheet.animateTo(0f, tween(LiveTune.profileCloseMs, easing = ProfileExitEase)); onDismiss() }
+        }
+    }
+    val openPage: (ProfilePage) -> Unit = { p ->
+        DiagLog.post("profile open ${p.name}"); page = p
+        scope.launch { pageAnim.snapTo(0f); pageAnim.animateTo(1f, tween(LiveTune.profilePageMs, easing = ProfileEnterEase)) }
+    }
+    val backToMain: () -> Unit = {
+        scope.launch { pageAnim.animateTo(0f, tween(LiveTune.profileCloseMs, easing = ProfileExitEase)); page = null }
+    }
+    LaunchedEffect(Unit) { sheet.animateTo(1f, tween(LiveTune.profileOpenMs, easing = ProfileEnterEase)) }
+    Dialog(onDismissRequest = { if (page != null) backToMain() else close() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.run { setDimAmount(0f); clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setWindowAnimations(0) }
+        }
+        LaunchedEffect(window) { if (window == null) DiagLog.post("profile sheet: dialog window not found, platform dim/animation kept") }
+        Box(Modifier.fillMaxSize()
+            .drawBehind { drawRect(Color.Black, alpha = (LiveTune.profileDimAlpha * sheet.value).coerceIn(0f, 1f)) }
+            .clickable(interactionSource = null, indication = null, onClick = close), contentAlignment = Alignment.BottomCenter) {
+            Column(Modifier.graphicsLayer { translationY = (1f - sheet.value) * (size.height + 40.dp.toPx()) }
+                .navigationBarsPadding().padding(horizontal = 10.dp, vertical = 10.dp).fillMaxWidth()
+                .heightIn(max = 640.dp).clip(RoundedCornerShape(LiveTune.profileSheetCornerDp.dp)).background(MapsAppearance.panel)
+                .clickable(interactionSource = null, indication = null) {} // taps inside do not close
+                .verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    CloseButton(close)
+                }
+                MainPage(ctx, openPage)
+            }
+            page?.let { p ->
+                Column(Modifier.fillMaxSize().graphicsLayer { translationY = (1f - pageAnim.value) * size.height }
+                    .clip(RoundedCornerShape(topStart = LiveTune.profileSheetCornerDp.dp, topEnd = LiveTune.profileSheetCornerDp.dp))
+                    .background(MapsAppearance.panel)
+                    .clickable(interactionSource = null, indication = null) {}
+                    .statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { PageTitle(pageTitle(p)) }
+                        CloseButton(backToMain)
+                    }
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 24.dp)) {
+                        when (p) {
+                            ProfilePage.Main -> Unit
+                            ProfilePage.Places -> PlacesPage { pl -> DiagLog.post("profile pinned place tap"); onDismiss(); PlaceSearch.openPlace(pl) }
+                            ProfilePage.Reports -> EmptyPage("No Reports", "Problems you report about the map show up here.")
+                            ProfilePage.Offline -> EmptyPage("No Offline Maps", "Downloading map areas isn't available in this app yet.")
+                            ProfilePage.Preferences -> PreferencesPage(ctx)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun pageTitle(p: ProfilePage) = when (p) {
+    ProfilePage.Main -> ""; ProfilePage.Places -> "Places"; ProfilePage.Reports -> "Reports"
+    ProfilePage.Offline -> "Offline Maps"; ProfilePage.Preferences -> "Preferences"
+}
+
+@Composable
+private fun CloseButton(onClick: () -> Unit) {
+    Box(Modifier.size(42.dp).clip(CircleShape).background(ExtrasProvisional.groupColor).clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
+        Image(painterResource(R.drawable.sf_xmark), "Close", Modifier.size(15.dp), colorFilter = ColorFilter.tint(MapsAppearance.foreground))
+    }
+}
+
+private val title17 @Composable get() = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = MapsAppearance.foreground)
+private val grey17 @Composable get() = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = MapsAppearance.secondary)
+
+@Composable
+private fun ColumnScope.MainPage(ctx: Context, open: (ProfilePage) -> Unit) {
+    Image(painterResource(R.drawable.sf_person_crop_circle), "Account", Modifier.align(Alignment.CenterHorizontally).size(92.dp),
+        colorFilter = ColorFilter.tint(Color(0xFF8E8E93)))
+    Spacer(Modifier.height(14.dp))
+    BasicText("Account", Modifier.align(Alignment.CenterHorizontally),
+        style = TextStyle(fontFamily = MapsTypography.family, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
+    BasicText("Sign in to your account ›", Modifier.align(Alignment.CenterHorizontally).clickable(role = Role.Button) {
+        DiagLog.post("profile sign in (not available)"); Toast.makeText(ctx, "Sign-in isn't available yet", Toast.LENGTH_SHORT).show()
+    }.padding(4.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MapsAppearance.foreground))
+    Spacer(Modifier.height(24.dp))
+    GroupBox {
+        ProfileRow(Color(0xFF7D7AFF), { Image(painterResource(R.drawable.sf_star_fill), null, Modifier.size(15.dp), colorFilter = ColorFilter.tint(Color.White)) },
+            "Places", FavouritePlaces.items.size.toString()) { open(ProfilePage.Places) }
+        RowDivider()
+        ProfileRow(Color(0xFFFF453A), { BasicText("!", style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)) },
+            "Reports", "") { open(ProfilePage.Reports) }
+        RowDivider()
+        ProfileRow(Color(0xFF8E8E93), { Image(painterResource(R.drawable.sf_cloud_fill), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(Color.White)) },
+            "Offline Maps", "Download") { open(ProfilePage.Offline) }
+        RowDivider()
+        ProfileRow(Color(0xFF8E8E93), { Image(painterResource(R.drawable.sf_line_3_horizontal), null, Modifier.size(15.dp), colorFilter = ColorFilter.tint(Color.White)) },
+            "Preferences", modeName(RoutePrefs.defaultMode)) { open(ProfilePage.Preferences) }
+    }
+}
+
+@Composable
+private fun ColumnScope.PlacesPage(onPick: (PlaceResult) -> Unit) {
+    GroupBox {
+        ValueRow("Pinned", FavouritePlaces.items.size.toString())
+        RowDivider()
+        ValueRow("Guides", PlaceCollections.items.size.toString())
+    }
+    if (FavouritePlaces.items.isNotEmpty()) {
+        Spacer(Modifier.height(20.dp))
+        BasicText("Pinned", Modifier.padding(start = 4.dp, bottom = 8.dp), style = title17.copy(fontWeight = FontWeight.SemiBold))
+        GroupBox {
+            FavouritePlaces.items.forEachIndexed { i, p ->
+                if (i > 0) RowDivider()
+                Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { onPick(p) }.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    BasicText(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = title17)
+                    (p.type ?: p.address)?.let { BasicText(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = grey17.copy(fontSize = 15.sp)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.EmptyPage(headline: String, body: String) {
+    Spacer(Modifier.height(40.dp))
+    BasicText(headline, Modifier.align(Alignment.CenterHorizontally), style = title17.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold))
+    Spacer(Modifier.height(6.dp))
+    BasicText(body, Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 24.dp), style = grey17.copy(fontSize = 15.sp))
+    Spacer(Modifier.height(40.dp))
+}
+
+/** Purpose/Invocation: profile Preferences includes the persisted blur comparison controls.
+ * Contract: header selection is exclusive; each renderer is disabled below its required SDK. Photo blur is an
+ * independent on/off switch, and Off selects the original Dialog rather than a zero-alpha renderer.
+ * Visual: existing grouped rows/checkmarks/switch styling, below Appearance; header text/size unchanged.
+ * Verification: preference load/set and both renderer call paths reviewed; device comparison pending. */
+@Composable
+private fun ColumnScope.PreferencesPage(ctx: Context) {
+    SectionHeader("Directions")
+    GroupBox {
+        listOf(TravelMode.Drive, TravelMode.Walk, TravelMode.Transit, TravelMode.Cycle).forEachIndexed { i, m ->
+            if (i > 0) RowDivider()
+            Row(Modifier.fillMaxWidth().height(50.dp).clickable(role = Role.RadioButton) { RoutePrefs.setMode(ctx, m) }.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                BasicText(modeName(m), Modifier.weight(1f), style = title17)
+                if (RoutePrefs.defaultMode == m) BasicText("✓", style = title17.copy(color = ChromeGlass.blue, fontWeight = FontWeight.SemiBold))
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionHeader("Driving")
+    GroupBox {
+        SwitchRow("Avoid Tolls", RoutePrefs.avoidTolls) { RoutePrefs.setAvoid(ctx, it, RoutePrefs.avoidHighways) }
+        RowDivider()
+        SwitchRow("Avoid Highways", RoutePrefs.avoidHighways) { RoutePrefs.setAvoid(ctx, RoutePrefs.avoidTolls, it) }
+    }
+    // iOS sim frames 2026-12-06: Walking / Cycling avoid switches, Transit kind checkmarks, then Maps Settings +
+    // Enable Notifications links. Only Transit changes Google routes (see RoutePrefs).
+    Spacer(Modifier.height(20.dp))
+    SectionHeader("Walking")
+    GroupBox {
+        FlagSwitch(ctx, "Avoid Hills", "walk_hills"); RowDivider()
+        FlagSwitch(ctx, "Avoid Busy Roads", "walk_busy"); RowDivider()
+        FlagSwitch(ctx, "Avoid Stairs", "walk_stairs")
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionHeader("Cycling")
+    GroupBox {
+        FlagSwitch(ctx, "Avoid Hills", "cycle_hills"); RowDivider()
+        FlagSwitch(ctx, "Avoid Busy Roads", "cycle_busy")
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionHeader("Transit")
+    GroupBox {
+        listOf("Bus" to "t_bus", "Subway & Light Rail" to "t_subway", "Commuter Rail" to "t_rail", "Ferry" to "t_ferry").forEachIndexed { i, (label, key) ->
+            if (i > 0) RowDivider()
+            Row(Modifier.fillMaxWidth().height(50.dp).clickable(role = Role.Checkbox) { RoutePrefs.setFlag(ctx, key, !RoutePrefs.flag(key)) }.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                BasicText(label, Modifier.weight(1f), style = title17)
+                if (RoutePrefs.flag(key)) BasicText("✓", style = title17.copy(color = ChromeGlass.blue, fontWeight = FontWeight.SemiBold))
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    GroupBox {
+        LinkRow("Maps Settings") {
+            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + ctx.packageName))
+        }
+        RowDivider()
+        LinkRow("Enable Notifications") {
+            android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionHeader("Appearance")
+    GroupBox {
+        AppearanceMode.entries.forEachIndexed { i, choice ->
+            if (i > 0) RowDivider()
+            Row(Modifier.fillMaxWidth().height(50.dp).clickable(role = Role.RadioButton) { MapsAppearance.select(ctx, choice) }.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                BasicText(choice.label, Modifier.weight(1f), style = title17)
+                if (MapsAppearance.mode == choice) BasicText("✓", style = title17.copy(color = ChromeGlass.blue, fontWeight = FontWeight.SemiBold))
+            }
+        }
+        RowDivider()
+        // Developer A/B moved here from the old Appearance menu (user 2026-12-04 search pull-up lag test).
+        SwitchRow("iOS search look", LiveTune.iosSearchLook) {
+            LiveTune.iosSearchLook = it
+            ctx.getSharedPreferences("iosmaps_dev", Context.MODE_PRIVATE).edit().putBoolean("ios_search_look", it).apply()
+            DiagLog.post("devflag toggle iosSearchLook=$it")
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionHeader("Header blur")
+    GroupBox {
+        HeaderBlurEngine.entries.forEachIndexed { index, engine ->
+            if (index > 0) RowDivider()
+            val available = engine.available
+            Row(Modifier.fillMaxWidth().height(50.dp)
+                .clickable(enabled = available, role = Role.RadioButton) { BlurPreferences.selectHeader(ctx, engine) }
+                .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(if (available) engine.label else "${engine.label} · API ${engine.minSdk}+", Modifier.weight(1f),
+                    style = if (available) title17 else grey17)
+                if (BlurPreferences.header == engine) BasicText("✓", style = title17.copy(color = ChromeGlass.blue, fontWeight = FontWeight.SemiBold))
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    SectionHeader("Photo backdrop")
+    GroupBox {
+        SwitchRow("Background blur", BlurPreferences.photoBackdrop) { BlurPreferences.setPhotoBackdrop(ctx, it) }
+        PhotoBackdropEngine.entries.forEach { engine ->
+            RowDivider()
+            Row(Modifier.fillMaxWidth().height(50.dp)
+                .clickable(enabled = engine.available, role = Role.RadioButton) { BlurPreferences.selectPhotoEngine(ctx, engine) }
+                .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(if (engine.available) engine.label else "${engine.label} · API ${engine.minSdk}+",
+                    Modifier.weight(1f), style = if (engine.available) title17 else grey17)
+                if (BlurPreferences.photoEngine == engine) BasicText("✓", style = title17.copy(color = ChromeGlass.blue, fontWeight = FontWeight.SemiBold))
+            }
+        }
+    }
+    if (BlurPreferences.photoEngine == PhotoBackdropEngine.NativeWindow) {
+        BasicText("Native blur follows the device's blur and power-saving support.",
+            Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = grey17.copy(fontSize = 13.sp))
+    }
+}
+
+private fun modeName(m: TravelMode) = when (m) {
+    TravelMode.Drive -> "Driving"; TravelMode.Walk -> "Walking"; TravelMode.Transit -> "Transit"; TravelMode.Cycle -> "Cycling"; TravelMode.Ride -> "Ride"
+}
+
+/** iOS grouped-list section label: small grey text above each box (sim frames 2026-12-06). */
+@Composable
+private fun SectionHeader(text: String) {
+    BasicText(text, Modifier.padding(start = 16.dp, bottom = 6.dp), style = grey17.copy(fontSize = 13.sp))
+}
+
+@Composable
+private fun FlagSwitch(ctx: Context, title: String, key: String) = SwitchRow(title, RoutePrefs.flag(key)) { RoutePrefs.setFlag(ctx, key, it) }
+
+/** Blue link row (Maps Settings / Enable Notifications) -> opens the matching Android settings screen. */
+@Composable
+private fun LinkRow(title: String, intent: () -> android.content.Intent) {
+    val ctx = LocalContext.current
+    BasicText(title, Modifier.fillMaxWidth().height(50.dp).clickable(role = Role.Button) {
+        try { ctx.startActivity(intent().addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); DiagLog.post("profile link $title") }
+        catch (e: android.content.ActivityNotFoundException) { DiagLog.post("profile link $title failed: ${e.message}") }
+    }.padding(horizontal = 14.dp).wrapContentHeight(Alignment.CenterVertically), style = title17.copy(color = ChromeGlass.blue))
+}
+
+@Composable
+private fun PageTitle(text: String) {
+    BasicText(text, Modifier.padding(start = 4.dp, top = 4.dp, bottom = 16.dp),
+        style = TextStyle(fontFamily = MapsTypography.family, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
+}
+
+@Composable
+private fun GroupBox(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(ExtrasProvisional.groupColor), content = content)
+}
+
+@Composable
+private fun RowDivider() {
+    Box(Modifier.padding(start = 58.dp, end = 14.dp).fillMaxWidth().height(0.5.dp).background(MapsAppearance.secondary.copy(alpha = 0.3f)))
+}
+
+/** profileRow — 50 pt row: 31 pt coloured circle icon, title, grey value, grey ›. */
+@Composable
+private fun ProfileRow(circle: Color, icon: @Composable () -> Unit, title: String, value: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(50.dp).clickable(role = Role.Button, onClick = onClick).padding(start = 10.dp, end = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(31.dp).clip(CircleShape).background(circle), contentAlignment = Alignment.Center) { icon() }
+        Spacer(Modifier.width(10.dp))
+        BasicText(title, Modifier.weight(1f), style = title17)
+        if (value.isNotEmpty()) BasicText(value, style = grey17)
+        Spacer(Modifier.width(8.dp))
+        Image(painterResource(R.drawable.sf_chevron_right), null, Modifier.height(12.dp), colorFilter = ColorFilter.tint(MapsAppearance.secondary))
+    }
+}
+
+@Composable
+private fun ValueRow(title: String, value: String) {
+    Row(Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        BasicText(title, Modifier.weight(1f), style = title17); BasicText(value, style = grey17)
+    }
+}
+
+/** switchRow — title + iOS-style green capsule switch (51x31). */
+@Composable
+private fun SwitchRow(title: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(50.dp).clickable(role = Role.Switch) { onChange(!on) }.padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        BasicText(title, Modifier.weight(1f), style = title17)
+        Box(Modifier.width(51.dp).height(31.dp).clip(CircleShape).background(if (on) Color(0xFF34C759) else Color(0x29787880)).padding(2.dp),
+            contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
+            Box(Modifier.size(27.dp).clip(CircleShape).background(Color.White))
+        }
+    }
+}

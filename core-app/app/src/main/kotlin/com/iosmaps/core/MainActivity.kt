@@ -42,9 +42,16 @@ import kotlinx.coroutines.withContext
 /**
  * MainActivity — the only screen of "iOS Maps Core" (launcher label). Compose shell only: all map work (network, decode,
  * Vulkan drawing) is native, in libiosmapscore (app/src/main/cpp). This file hosts the map surface and shows the core's status.
+ * Since 2026-12-18 it also hosts the iOS Maps REA screens (search, place cards, pins, routes; ReaActivity) over the map:
+ * CoreMapOverlay draws their pins/lines, every map touch also goes to it (taps/long presses), and the REA map wiring
+ * starts once the first map frame is on screen (CoreMap camera calls need a presented frame).
  * Status: slice 1 (one Apple tile), CI-emulator checked only.
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : com.iosmaps.rea.ReaActivity() {
+    // REA screens port (owner 2026-12-18): the REA map object (CoreMap) and its pin/line layer over the map surface.
+    private lateinit var coreMap: com.iosmaps.rea.coremap.CoreMap
+    private var coreOverlay: com.iosmaps.rea.coremap.CoreMapOverlay? = null
+    private var reaMapWired = false
     // Purpose: own first-window readiness before asynchronous preference composition can draw a status-only frame.
     // Invocation: onCreate -> CoreScreen -> MapSurface's UI-ready callback; close in onDestroy.
     // Contract: Activity-local gate, no renderer/cache ownership. Verification: unchanged Actions recreate captures.
@@ -79,8 +86,20 @@ class MainActivity : ComponentActivity() {
         installJavaCrashNote()
         if (savedInstanceState == null) Thread({ reportPreviousExits() }, "exit-report").start()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkWatch)
+        reaInit()
+        coreMap = com.iosmaps.rea.coremap.CoreMap(this)
         firstMapDraw=FirstMapDraw(window.decorView)
-        setContent { CoreScreen { firstMapDraw.ready() } }
+        setContent {
+            Box(Modifier.fillMaxSize()) {
+                CoreScreen(
+                    firstMapReady = { firstMapDraw.ready(); if (!reaMapWired) { reaMapWired = true; reaMapReady(coreMap) } },
+                    onMapView = { mapView = it },
+                    onMapTouch = { e -> coreOverlay?.onTouch(e.actionMasked, e.x, e.y, e.pointerCount) },
+                    overlay = { context -> com.iosmaps.rea.coremap.CoreMapOverlay(context, coreMap).also { coreOverlay = it } },
+                )
+                ReaContent()
+            }
+        }
     }
 
     // Retry admission follows the activity lifecycle (resumed = in front of the user), not the surface: screen-off can
@@ -203,7 +222,8 @@ private fun trackFling(event: MotionEvent) {
 }
 
 @Composable
-private fun CoreScreen(firstMapReady: () -> Unit) {
+private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View) -> Unit, onMapTouch: (MotionEvent) -> Unit,
+                       overlay: (Context) -> android.view.View) {
     val app = LocalContext.current.applicationContext
     var preferences by remember { mutableStateOf<SharedPreferences?>(null) }
     var markingsVisible by remember { mutableStateOf(true) }
@@ -234,16 +254,20 @@ private fun CoreScreen(firstMapReady: () -> Unit) {
         if (preferences != null) AndroidView(modifier = Modifier.fillMaxSize(), factory = { context ->
             MapSurface(context,firstMapReady).apply {
                 contentDescription = "Map"
-                setOnTouchListener { view, event -> forwardTouch(event); if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick(); true }
+                setOnTouchListener { view, event -> forwardTouch(event); onMapTouch(event); if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick(); true }
+                onMapView(this)
             }
         })
+        // coreMapOverlay — transparent full-size layer over the map: REA result pins, favourite stars, Home/Work badges,
+        // route lines and route time labels (CoreMap.kt). Takes no touches itself.
+        if (preferences != null) AndroidView(modifier = Modifier.fillMaxSize(), factory = overlay)
         CoreStatus(Modifier.align(Alignment.TopStart))
         // Purpose: user-controlled2D/3D view, restored before Surface creation; no new work on the UI thread.
         // Invocation: independent platform Switch, consumes its own touches. Contract: platform preferences persist;
         // camera synchronization resets finger anchors and demands one frame, never rebuilds retained geometry.
         // Visual: small white "3D" switch above the lane control. Verification: Actions real click/recreate/3D captures.
         if (preferences != null) AndroidView(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 96.dp),
+            modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = 160.dp),
             factory = { context ->
                 Switch(context).apply {
                     text = "3D"
@@ -265,7 +289,7 @@ private fun CoreScreen(firstMapReady: () -> Unit) {
         // satelliteSwitch — Satellite map mode (Apple style-7 imagery, iOS mode 3). Same platform Switch pattern as "3D":
         // persisted in preferences, native receives only a boolean. Verification: phone use (log lines "satellite ...").
         if (preferences != null) AndroidView(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 144.dp),
+            modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = 112.dp),
             factory = { context ->
                 Switch(context).apply {
                     text = "Satellite"
@@ -290,7 +314,7 @@ private fun CoreScreen(firstMapReady: () -> Unit) {
         // changes asynchronously in order. Native logs/wakes one frame; immutable tile data and downloads are untouched.
         // Verification: Actions UI clicks, unchanged camera receipt and off/on draw screenshots.
         if (preferences != null) AndroidView(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 48.dp),
+            modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = 208.dp),
             factory = { context ->
                 Switch(context).apply {
                     text = "Lanes & crosswalks"

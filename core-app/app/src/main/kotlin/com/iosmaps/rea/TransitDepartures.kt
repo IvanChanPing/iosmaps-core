@@ -1,0 +1,315 @@
+package com.iosmaps.rea
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.applemaps.map.TransitDeparture
+import com.example.applemaps.map.TransitDetails
+import com.example.applemaps.map.TransitDirection
+import com.example.applemaps.map.TransitGroup
+import com.example.applemaps.map.TransitIncident
+import com.example.applemaps.map.TransitShield
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/**
+ * TransitDepartures — iOS transit station screens (user 2026-12-07 "Transit", look from Codex sim captures
+ * simrc-2379/2381/2383 station card, 2397/2399 line sheet, 2403 Advisories; NOTES.md maps-ui-20261206).
+ *  - transitDeparturesSection: card section "Departures": one white box per line ("6 Train") with its round line badge,
+ *    rows "Downtown to Brooklyn Bridge–City Hall   Now, 6 min ((·" (countdown + green live-signal icon), or one row
+ *    "Service resumes 1:00 AM" / "Service resumes tomorrow" when nothing leaves in Apple's countdown window; then
+ *    "Transit information provided by <operator>" (operator in blue).
+ *  - transitLineSheet: tap a row -> bottom sheet with badge + "6 Train" + direction, "Upcoming Departures" + "Every 9 min",
+ *    sideways time chips ("4 min" + live icon over "On-time" green / "Delays" red), yellow incidents banner -> Advisories.
+ *    The iOS Stops list is NOT shown: Apple's station data has no trip stops (needs a separate trip request).
+ *  - transitAdvisoriesSheet: "3 Advisories" full sheet, one white card per alert (yellow ! badge, title, "Last updated:
+ *    12/06/2026, 1:44 AM", full text with links in blue).
+ * Data: Place.transit (ApplePlaceClient.parseTransit). Countdowns tick every 15 s from the device clock; the data itself
+ * is not refreshed while the card stays open (Apple ttl 30 s) — reopen the card for fresh times.
+ * Logs (auto-uploaded DiagLog): "transit card groups=..", "transit line open ..", "transit advisories open ..".
+ * Verification: compile only; on-device look and the Google-station -> Apple-station match are UNVERIFIED.
+ */
+
+private val TransitText get() = if (MapsAppearance.night) Color.White else Color(0xFF1D1D1F)
+private val TransitMuted get() = MapsAppearance.secondary
+private val TransitLink = Color(0xFF007AFF)
+private val TransitLive = Color(0xFF34C759)
+private val TransitDelay = Color(0xFFFF3B30)
+private val TransitTile get() = if (MapsAppearance.night) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = LiveTune.platterTileAlpha)
+private val TransitSheetFill get() = if (MapsAppearance.night) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+
+private fun ts(size: Float, color: Color = TransitText, weight: FontWeight = FontWeight.Normal) =
+    TextStyle(fontFamily = MapsTypography.family, fontSize = size.sp, color = color, fontWeight = weight)
+
+/** Departures still ahead (missed by under 30 s still count), soonest first. */
+private fun upcoming(d: TransitDirection, now: Long) = d.departures.filter { !it.canceled && it.timeMs >= now - 30_000 }
+
+/** iOS countdown text: "Now, 6 min" / "7, 15 min" / "Now" (first two departures). */
+private fun countdown(deps: List<TransitDeparture>, now: Long): String {
+    val mins = deps.take(2).map { ((it.timeMs - now) / 60_000).coerceAtLeast(0) }
+    if (mins.isEmpty()) return ""
+    val parts = mins.map { if (it < 1) "Now" else it.toString() }
+    return if (mins.last() < 1) parts.joinToString(", ") else parts.joinToString(", ") + " min"
+}
+
+private fun liveColor(d: TransitDeparture?): Color? = when (d?.status) {
+    "ON_TIME" -> TransitLive
+    "DELAYS", "DELAYED" -> TransitDelay
+    else -> if (d?.liveMs != null) TransitLive else null
+}
+
+/** "Service resumes 1:00 AM" (same day) / "Service resumes tomorrow" (later day), in the station's time zone. */
+private fun resumesText(t: TransitDetails, group: TransitGroup, now: Long): String? {
+    val next = group.directions.flatMap { upcoming(it, now) }.minOfOrNull { it.timeMs } ?: return null
+    val zone = runCatching { ZoneId.of(t.timezone) }.getOrDefault(ZoneId.systemDefault())
+    val at = Instant.ofEpochMilli(next).atZone(zone)
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    return if (at.toLocalDate() == today) "Service resumes " + at.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+    else "Service resumes tomorrow"
+}
+
+@Composable
+private fun rememberNow(): Long {
+    val now by produceState(System.currentTimeMillis()) { while (true) { delay(15_000); value = System.currentTimeMillis() } }
+    return now
+}
+
+/** transitLineBadge — round coloured line badge with the white line letter/number; express lines are a diamond (6 Express). */
+@Composable
+internal fun TransitBadge(shield: TransitShield?, sizeDp: Float) {
+    if (shield == null) return
+    val fill = shield.color?.let { Color(it) } ?: Color(0xFF8E8E93)
+    Box(Modifier.size(sizeDp.dp), contentAlignment = Alignment.Center) {
+        if (shield.express) Box(Modifier.size((sizeDp * 0.74f).dp).rotate(45f).clip(RoundedCornerShape((sizeDp * 0.08f).dp)).background(fill))
+        else Box(Modifier.size(sizeDp.dp).clip(CircleShape).background(fill))
+        BasicText(shield.text, style = ts(sizeDp * 0.6f, Color.White, FontWeight.Bold))
+    }
+}
+
+/** liveSignalIcon — small dot with two arcs opening up-right (iOS "dot.radiowaves.up.forward"): green live / red delayed. */
+@Composable
+private fun LiveIcon(color: Color, sizeDp: Float) {
+    Canvas(Modifier.size(sizeDp.dp)) {
+        val w = size.width
+        val c = Offset(w * 0.22f, w * 0.78f)
+        drawCircle(color, radius = w * 0.1f, center = c)
+        val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round)
+        for (r in listOf(0.38f, 0.66f)) {
+            val rad = w * r
+            drawArc(color, startAngle = -90f, sweepAngle = 90f, useCenter = false,
+                topLeft = Offset(c.x - rad, c.y - rad), size = Size(rad * 2, rad * 2), style = stroke)
+        }
+    }
+}
+
+/** transitDeparturesSection — "Departures" title, one white box per line, provider credit; rows open the line sheet. */
+@Composable
+internal fun TransitDeparturesSection(t: TransitDetails) {
+    val now = rememberNow()
+    var openLine by remember(t) { mutableStateOf<Pair<TransitGroup, TransitDirection>?>(null) }
+    LaunchedEffect(t) { DiagLog.post("transit card groups=${t.groups.size} dirs=${t.groups.sumOf { it.directions.size }} incidents=${t.incidents.size} window=${t.windowSec}") }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LiveTune.transitBoxGap.dp)) {
+        BasicText("Departures", Modifier.padding(top = 10.dp, bottom = 2.dp), style = ts(LiveTune.platterTitleSize, weight = FontWeight.SemiBold))
+        t.groups.forEach { g ->
+            // transitLineBox — white rounded box: badge + "6 Train" header, then direction rows
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(LiveTune.platterCorner.dp)).background(TransitTile)
+                .padding(horizontal = LiveTune.transitBoxPadH.dp, vertical = LiveTune.transitBoxPadV.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TransitBadge(g.shield, LiveTune.transitBadgeDp)
+                    Spacer(Modifier.width(8.dp))
+                    BasicText(g.title, style = ts(LiveTune.transitHeaderSize, weight = FontWeight.SemiBold))
+                }
+                val window = now + t.windowSec * 1000
+                val live = g.directions.filter { d -> upcoming(d, now).any { it.timeMs <= window } }
+                if (live.isEmpty()) {
+                    resumesText(t, g, now)?.let { BasicText(it, Modifier.padding(top = LiveTune.transitRowGap.dp), style = ts(LiveTune.transitRowSize)) }
+                } else live.forEach { d ->
+                    val deps = upcoming(d, now)
+                    // transitDirectionRow — "Downtown to …" on the left, "Now, 6 min" + live icon on the right
+                    Row(Modifier.fillMaxWidth().clickable { openLine = g to d; DiagLog.post("transit line open \"${g.title}\" \"${d.name}\"") }
+                        .padding(top = LiveTune.transitRowGap.dp), verticalAlignment = Alignment.Top) {
+                        BasicText(d.name, Modifier.weight(1f), style = ts(LiveTune.transitRowSize))
+                        Spacer(Modifier.width(12.dp))
+                        BasicText(countdown(deps, now), style = ts(LiveTune.transitRowSize))
+                        liveColor(deps.firstOrNull())?.let { Spacer(Modifier.width(3.dp)); LiveIcon(it, LiveTune.transitLiveDp) }
+                    }
+                }
+            }
+        }
+        t.provider?.let { p ->
+            // transitProviderCredit — small grey "Transit information provided by" + operator name in blue
+            BasicText(buildAnnotatedString {
+                append("Transit information provided by ")
+                withStyle(SpanStyle(color = TransitLink)) { append(p) }
+            }, Modifier.padding(horizontal = 4.dp), style = ts(LiveTune.transitCreditSize, TransitMuted))
+        }
+    }
+    openLine?.let { (g, d) -> TransitLineSheet(t, g, d) { openLine = null } }
+}
+
+/** Shared bottom sheet frame: no platform dim, slides up (tween), tap outside / back closes. */
+@Composable
+private fun TransitSheet(fullHeight: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+    val anim = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    val close: () -> Unit = { if (!closing) { closing = true; scope.launch { anim.animateTo(0f, tween(LiveTune.transitSheetCloseMs, easing = FastOutSlowInEasing)); onDismiss() } } }
+    LaunchedEffect(Unit) { anim.animateTo(1f, tween(LiveTune.transitSheetOpenMs, easing = FastOutSlowInEasing)) }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // iOS line/advisory sheets leave the map undimmed (sim 2397/2403); same window setup as PlaceSetupSheet
+        val window = (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        SideEffect { window?.run { setDimAmount(0f); clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND); setWindowAnimations(0) } }
+        Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClick = close), contentAlignment = Alignment.BottomCenter) {
+            Column(Modifier.fillMaxWidth().then(if (fullHeight) Modifier.fillMaxHeight().statusBarsPadding().padding(top = 11.dp) else Modifier)
+                .graphicsLayer { translationY = (1f - anim.value) * size.height }
+                .clip(RoundedCornerShape(topStart = LiveTune.transitSheetCorner.dp, topEnd = LiveTune.transitSheetCorner.dp))
+                .background(TransitSheetFill).clickable(interactionSource = null, indication = null) {}
+                .navigationBarsPadding().padding(bottom = 16.dp)) { content(close) }
+        }
+    }
+}
+
+/** sheetCloseButton — grey round X at the top right. */
+@Composable
+private fun CloseX(onClose: () -> Unit) {
+    Box(Modifier.size(32.dp).clip(CircleShape).background(MapsAppearance.foreground.copy(alpha = 0.08f)).clickable(onClick = onClose),
+        contentAlignment = Alignment.Center) { BasicText("✕", style = ts(15f, TransitMuted, FontWeight.SemiBold)) }
+}
+
+/** transitLineSheet — the iOS line card for one direction (see file header). */
+@Composable
+private fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDirection, onDismiss: () -> Unit) {
+    val now = rememberNow()
+    var showAdvisories by remember { mutableStateOf(false) }
+    val incidents = t.incidents.filter { d.lineMuid in it.lineMuids }.ifEmpty { t.incidents.filter { it.lineMuids.isEmpty() } }
+    TransitSheet(fullHeight = false, onDismiss = onDismiss) { close ->
+        // lineSheetHeader — big badge, "6 Train" bold, direction underneath, X at right
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp), verticalAlignment = Alignment.Top) {
+            TransitBadge(d.shield ?: g.shield, 40f)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                BasicText(g.title, style = ts(22f, weight = FontWeight.Bold))
+                BasicText(d.name, style = ts(15f, TransitMuted))
+            }
+            CloseX(close)
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText("Upcoming Departures", Modifier.weight(1f), style = ts(20f, weight = FontWeight.SemiBold))
+            d.frequency?.let { BasicText(it, style = ts(15f, TransitMuted)) }
+        }
+        // departureChips — sideways rounded chips: "4 min" + live icon over a coloured status word; first chip shaded
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            upcoming(d, now).forEachIndexed { i, dep ->
+                val mins = ((dep.timeMs - now) / 60_000).coerceAtLeast(0)
+                Column(Modifier.clip(RoundedCornerShape(12.dp)).background(if (i == 0) MapsAppearance.foreground.copy(alpha = 0.09f) else TransitTile)
+                    .padding(horizontal = 14.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicText(if (mins < 1) "Now" else "$mins min", style = ts(17f, weight = FontWeight.SemiBold))
+                        liveColor(dep)?.let { Spacer(Modifier.width(3.dp)); LiveIcon(it, 12f) }
+                    }
+                    val word = dep.statusText ?: if (dep.liveMs == null) "Scheduled" else null
+                    word?.let { BasicText(it, style = ts(13f, liveColor(dep) ?: TransitMuted)) }
+                }
+            }
+        }
+        if (incidents.isNotEmpty()) {
+            // incidentsBanner — pale yellow rounded row: yellow warning badge, "Multiple incidents" / alert title, "33m ago"
+            Row(Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFFFFCC00).copy(alpha = if (MapsAppearance.night) 0.18f else 0.16f))
+                .clickable { showAdvisories = true; DiagLog.post("transit advisories open n=${incidents.size}") }
+                .padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                WarningBadge(22f)
+                Spacer(Modifier.width(10.dp))
+                BasicText(if (incidents.size > 1) "Multiple incidents" else incidents[0].title, Modifier.weight(1f), style = ts(15f, weight = FontWeight.SemiBold))
+                incidents.mapNotNull { it.updatedMs }.maxOrNull()?.let { BasicText(ago(it, now), style = ts(13f, TransitMuted)) }
+            }
+        }
+    }
+    if (showAdvisories) TransitAdvisoriesSheet(incidents) { showAdvisories = false }
+}
+
+private fun ago(ms: Long, now: Long): String {
+    val m = ((now - ms) / 60_000).coerceAtLeast(0)
+    return when { m < 60 -> "${m}m ago"; m < 48 * 60 -> "${m / 60}h ago"; else -> "${m / 1440}d ago" }
+}
+
+/** warningBadge — yellow circle with a black "!" (iOS incident glyph stand-in). */
+@Composable
+private fun WarningBadge(sizeDp: Float) {
+    Box(Modifier.size(sizeDp.dp).clip(CircleShape).background(Color(0xFFFFCC00)), contentAlignment = Alignment.Center) {
+        BasicText("!", style = ts(sizeDp * 0.62f, Color.Black, FontWeight.Bold))
+    }
+}
+
+/** transitAdvisoriesSheet — "N Advisories" with one white card per alert (see file header). */
+@Composable
+private fun TransitAdvisoriesSheet(incidents: List<TransitIncident>, onDismiss: () -> Unit) {
+    val uri = LocalUriHandler.current
+    val fmt = remember { DateTimeFormatter.ofPattern("MM/dd/yyyy, h:mm a", Locale.US).withZone(ZoneId.systemDefault()) }
+    TransitSheet(fullHeight = true, onDismiss = onDismiss) { close ->
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(if (incidents.size == 1) "1 Advisory" else "${incidents.size} Advisories", Modifier.weight(1f), style = ts(28f, weight = FontWeight.Bold))
+            CloseX(close)
+        }
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            incidents.forEach { inc ->
+                // advisoryCard — white rounded card: badge + bold title + grey "Last updated", then the full text
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (MapsAppearance.night) Color(0xFF2C2C2E) else Color.White).padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        WarningBadge(28f)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            BasicText(inc.title, style = ts(17f, weight = FontWeight.SemiBold))
+                            inc.updatedMs?.let { BasicText("Last updated: " + fmt.format(Instant.ofEpochMilli(it)), style = ts(14f, TransitMuted)) }
+                        }
+                    }
+                    val body = inc.details ?: inc.message
+                    body?.let { text ->
+                        val url = Regex("""https?://\S+""").find(text)?.value
+                        BasicText(buildAnnotatedString {
+                            if (url == null) append(text) else {
+                                append(text.substringBefore(url)); withStyle(SpanStyle(color = TransitLink)) { append(url) }; append(text.substringAfter(url))
+                            }
+                        }, Modifier.padding(top = 10.dp).then(if (url != null) Modifier.clickable { runCatching { uri.openUri(url) } } else Modifier),
+                            style = ts(17f).copy(lineHeight = 22.sp))
+                    }
+                }
+            }
+        }
+    }
+}

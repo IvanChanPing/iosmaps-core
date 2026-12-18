@@ -14,6 +14,9 @@ val diagBase = providers.environmentVariable("NATIVE_TEST_DIAGNOSTIC_URL").orEls
 require(diagBase.isEmpty() || diagBase.matches(Regex("https://[A-Za-z0-9._:/-]+")))
 val diagUrl = if (diagBase.isEmpty()) "" else diagBase.substringBeforeLast('/') + "/iosmaps-core"
 val buildId = providers.environmentVariable("GITHUB_SHA").orElse("local").get().take(12)
+// REA screens port: the REA log/crash/trace uploads need the collector host; taken from the same CI secret, never written
+// into this public repo (empty -> those uploads are off).
+val boxBase = Regex("^https://[^/]+").find(diagBase)?.value ?: ""
 // -PnativeAbis=arm64-v8a,x86_64 limits the C++ build to the phone + the CI emulator (each ABI builds BoringSSL and curl).
 val nativeAbis = providers.gradleProperty("nativeAbis").orElse("").get().split(',').map { it.trim() }.filter { it.isNotEmpty() }
 require(nativeAbis.all { it in setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") })
@@ -31,6 +34,8 @@ android {
         versionName = "0.1"
         buildConfigField("String", "DIAG_URL", "\"$diagUrl\"")
         buildConfigField("String", "BUILD_ID", "\"$buildId\"")
+        buildConfigField("String", "BOX_BASE", "\"$boxBase\"")
+        buildConfigField("boolean", "DIAG", (project.findProperty("iosmapsDiag")?.toString() ?: "true"))   // REA DiagLog switch
         // CI scenario 3 drives real pan / pinch gestures through UiAutomator (adb input has no multi-touch).
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
@@ -61,6 +66,26 @@ dependencies {
     implementation(libs.androidx.foundation)
     implementation(libs.okhttp)   // Flyover tile downloads (AppleFlyoverSource)
     implementation(libs.xz)       // Flyover height index LZMA (R3dCodec.heightCells)
+    // REA screens port (2026-12-18): the libraries the iOS Maps REA app's screens use, at the REA app's versions
+    // (compose versions come from this app's BOM). Google Maps/Navigation SDKs are NOT added (CoreMap replaces them).
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.compose.runtime:runtime-tracing")
+    implementation("dev.chrisbanes.haze:haze:2.2.0")
+    implementation("dev.chrisbanes.haze:haze-blur:2.2.0")
+    implementation("io.github.suqi8.coui.kmp:coui-blur-android:2.1.0")
+    implementation("io.github.ezoushen:blur-cmp:0.10.3")
+    implementation("com.github.skydoves:cloudy:1.0.0-alpha01")
+    implementation("io.github.kyant0:backdrop:2.0.2")
+    implementation("io.github.mrsluffy:blur-compose:1.0.1")
+    implementation("ch.acra:acra-http:5.14.2")
+    implementation("androidx.core:core-ktx:1.18.0")
+    implementation("androidx.metrics:metrics-performance:1.0.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation(platform("io.opentelemetry.android:opentelemetry-android-bom:1.9.0-alpha"))
+    implementation("io.opentelemetry.android:android-agent")
+    implementation("com.google.protobuf:protobuf-javalite:3.22.3")   // Look Around coverage tiles (streetlevel/*.java)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.uiautomator)
