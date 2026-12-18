@@ -29,7 +29,7 @@ def main():
                             "com.iosmaps.core.test/androidx.test.runner.AndroidJUnitRunner", timeout=1500)
             (cap / "instrument.txt").write_bytes(out)
             failed = code != 0 or b"FAILURES!!!" in out or b"OK (1 test)" not in out
-            for step in ("START", "TILT", "TWIST", "SATELLITE_FLYOVER", "SATELLITE_FLYOVER_LATER", "GLOBE", "GLOBE_LATER"):
+            for step in ("START", "TILT", "TWIST", "SATELLITE_FLYOVER", "SATELLITE_FLYOVER_LATER", "GLOBE", "GLOBE_LATER", "FAIL"):
                 run(f"adb pull /sdcard/Download/f-{step}.png capture/f-{step}.png")
         finally:
             live.terminate()

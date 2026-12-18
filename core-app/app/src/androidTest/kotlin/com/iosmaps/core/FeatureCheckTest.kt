@@ -48,8 +48,34 @@ class FeatureCheckTest {
         if (s.isChecked != on) s.click()
     }
 
+    // A system "isn't responding" dialog for ANOTHER app can hold focus for the whole run and hide the map from UiAutomator
+    // (run 50215104806: the emulator's launcher ANR'd at boot, 17 s before our app started; same as
+    // ReactiveCircus/android-emulator-runner#129). Tap its "Wait" button (AOSP app_anr_dialog.xml id android:id/aerr_wait)
+    // like a person would, and wait until the dialog is really gone.
+    private fun dismissSystemDialogs() {
+        repeat(3) {
+            val wait = device.wait(Until.findObject(By.res("android", "aerr_wait")), 3_000) ?: return
+            Log.i("coreci", "FEATURE_DISMISS_ANR_DIALOG")
+            wait.click()
+            device.wait(Until.gone(By.res("android", "aerr_wait")), 5_000)
+        }
+    }
+
+    // On any failure: a screenshot (f-FAIL.png) and the window tree in logcat (tag coreci, FAIL_TREE lines) show what
+    // was on screen instead of the expected control.
+    private fun recordFailure() {
+        runCatching { device.executeShellCommand("screencap -p /sdcard/Download/f-FAIL.png") }
+        runCatching {
+            val out = java.io.ByteArrayOutputStream(); device.dumpWindowHierarchy(out)
+            out.toString().chunked(3000).forEach { Log.i("coreci", "FAIL_TREE $it") }
+        }
+    }
+
     @Test
-    fun ownerList() {
+    fun ownerList() = try { tour() } catch (t: Throwable) { recordFailure(); throw t }
+
+    private fun tour() {
+        dismissSystemDialogs()
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         mapBounds()
         switch("Satellite", false)
