@@ -172,6 +172,20 @@ std::atomic<bool> touching{false};        // a finger is on the map (frame-gap m
 // Map API (core.hpp project/unproject/mapCamera): the camera of the last presented frame, guarded by `mutex`.
 struct PresentedView { CameraState cam; bool globe = false; std::uint64_t id = 0; };
 PresentedView presentedView;
+// App pins / route lines (core.hpp markPin/markLine/markImage; drawn by VkMarks, marks_gpu.hpp), guarded by `mutex`.
+// Kotlin pushes only changes; the render thread copies them when markVersion moved and projects them with each frame's
+// camera, so they sit on the same pixels as the map in the same frame.
+struct MarkPinState { int image = 0; double lat = 0, lon = 0; float u = 0.5f, v = 1.f, alpha = 1.f, rot = 0, z = 0; };
+struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; };
+struct MarkImageState { int w = 0, h = 0; std::shared_ptr<const std::vector<std::uint8_t>> rgba; };
+std::map<std::int64_t, MarkPinState> markPins;
+std::map<std::int64_t, MarkLineState> markLines;
+std::map<int, MarkImageState> markImages;
+std::vector<int> markImageChanges;   // ids set or released since the renderer took them (released = absent from markImages)
+std::uint64_t markVersion = 0;
+std::uint64_t markImageLogs = 0;
+// Defined with project() below: one lat/lon -> map-surface pixels for a given camera (NaN when not visible).
+void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y);
 std::uint64_t renderFrame = 0;     // render-thread frame counter (store bookkeeping)
 Clock::time_point startClock = Clock::now();   // set again in start(); "tile frame ms since start" (charter rule 5)
 // OURS (no iOS source for the count): after this many refusals in a row (401/403/429/5xx) the tile request stops reusing
@@ -2041,6 +2055,52 @@ void renderLoop() {
             if (queued) changed.notify_all();
         }
 
+        {   // App pins / route lines: new state only when it changed, images to a new renderer, this frame's camera.
+            static std::uint64_t marksSeen = ~0ull;            // render thread only
+            static const VkRenderer* marksRenderer = nullptr;
+            static std::vector<MarkPinState> pinSnap;
+            static std::vector<MarkLineState> lineSnap;
+            std::vector<std::pair<int, MarkImageState>> images;
+            std::vector<int> released;
+            const bool newRenderer = marksRenderer != renderer.get();
+            {
+                std::lock_guard<std::mutex> l(mutex);
+                if (newRenderer || markVersion != marksSeen) {
+                    marksSeen = markVersion;
+                    pinSnap.clear(); for (const auto& kv : markPins) pinSnap.push_back(kv.second);
+                    lineSnap.clear(); for (const auto& kv : markLines) lineSnap.push_back(kv.second);
+                    std::stable_sort(pinSnap.begin(), pinSnap.end(), [](const auto& a, const auto& b) { return a.z < b.z; });
+                    std::stable_sort(lineSnap.begin(), lineSnap.end(), [](const auto& a, const auto& b) { return a.z < b.z; });
+                }
+                if (newRenderer) { for (const auto& kv : markImages) images.push_back(kv); }
+                else for (int id : markImageChanges) {
+                    const auto it = markImages.find(id);
+                    if (it != markImages.end()) images.push_back(*it); else released.push_back(id);
+                }
+                markImageChanges.clear();
+            }
+            marksRenderer = renderer.get();
+            for (auto& [id, im] : images) if (im.rgba) renderer->markImage(id, im.w, im.h, *im.rgba);
+            for (int id : released) renderer->markImageRelease(id);
+            MarkFrame mf;
+            mf.width = static_cast<float>(cam.widthPx); mf.height = static_cast<float>(cam.heightPx);
+            mf.lines.reserve(lineSnap.size());
+            for (const auto& ln : lineSnap) {
+                MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = ln.argb;
+                const std::size_t n = ln.latLon.size() / 2;
+                o.xy.resize(2 * n);
+                for (std::size_t i = 0; i < n; ++i)
+                    projectWith(cam, globeOn, globeView, ln.latLon[2 * i], ln.latLon[2 * i + 1], o.xy[2 * i], o.xy[2 * i + 1]);
+                mf.lines.push_back(std::move(o));
+            }
+            mf.pins.reserve(pinSnap.size());
+            for (const auto& p : pinSnap) {
+                MarkFrame::Pin o; o.image = p.image; o.anchorU = p.u; o.anchorV = p.v; o.alpha = p.alpha; o.rotationDeg = p.rot;
+                projectWith(cam, globeOn, globeView, p.lat, p.lon, o.x, o.y);
+                if (!std::isnan(o.x) && !std::isnan(o.y)) mf.pins.push_back(o);
+            }
+            renderer->setMarks(std::move(mf));
+        }
         double cpuMs = 0;
         VkRenderer::FrameStats stats;
         const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildings3d(buildings3d.load());renderer->setCamera(cam);
@@ -2433,28 +2493,31 @@ void flyTo(double lat, double lon, double zoom, double bearingDeg, double pitchD
     changed.notify_all();
 }
 
+namespace {
+void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y) {
+    if (globeOn) {
+        bool visible = false;
+        globe::project(view, lat, lon, 0, x, y, visible);
+        if (!visible) { x = NAN; y = NAN; }
+        return;
+    }
+    double wx, wy;
+    worldFromLatLon(lat, lon, wx, wy);
+    const double s = c.pixelsPerWorld();
+    double dx = wx - c.cx; dx -= std::floor(dx + 0.5);   // the nearer copy across the antimeridian
+    x = static_cast<float>(dx * s + c.widthPx / 2);
+    // Flat path: ground y, compressed about the centre by the 3D (oblique) mode exactly as Camera::touch inverts it.
+    y = static_cast<float>((wy - c.cy) * s * c.groundCos() + c.heightPx / 2);
+}
+}  // namespace
+
 std::uint64_t project(const double* latLon, std::size_t count, float* xy) {
     const PresentedView v = presentedCopy();
     const CameraState& c = v.cam;
     if (!v.id || !(c.widthPx > 0)) { for (std::size_t i = 0; i < 2 * count; ++i) xy[i] = NAN; return 0; }
     globe::View view;
     if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
-    const double s = c.pixelsPerWorld();
-    for (std::size_t i = 0; i < count; ++i) {
-        float& x = xy[2 * i]; float& y = xy[2 * i + 1];
-        if (v.globe) {
-            bool visible = false;
-            globe::project(view, latLon[2 * i], latLon[2 * i + 1], 0, x, y, visible);
-            if (!visible) { x = NAN; y = NAN; }
-            continue;
-        }
-        double wx, wy;
-        worldFromLatLon(latLon[2 * i], latLon[2 * i + 1], wx, wy);
-        double dx = wx - c.cx; dx -= std::floor(dx + 0.5);   // the nearer copy across the antimeridian
-        x = static_cast<float>(dx * s + c.widthPx / 2);
-        // Flat path: ground y, compressed about the centre by the 3D (oblique) mode exactly as Camera::touch inverts it.
-        y = static_cast<float>((wy - c.cy) * s * c.groundCos() + c.heightPx / 2);
-    }
+    for (std::size_t i = 0; i < count; ++i) projectWith(c, v.globe, view, latLon[2 * i], latLon[2 * i + 1], xy[2 * i], xy[2 * i + 1]);
     return v.id;
 }
 
@@ -2492,6 +2555,43 @@ void networkChanged() {
     }
     changed.notify_all();
     if (epoch <= 20) diag::log("network: default network usable (event %llu)", static_cast<unsigned long long>(epoch));
+}
+// ---- App pins / route lines (core.hpp). UI thread; each call is one short locked update + a render wake. ----
+namespace {
+void marksChangedLocked() { ++markVersion; dirty = true; }
+}  // namespace
+void markImage(int id, int width, int height, std::vector<std::uint8_t> rgba) {
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        markImages[id] = MarkImageState{width, height, std::make_shared<const std::vector<std::uint8_t>>(std::move(rgba))};
+        markImageChanges.push_back(id);
+        marksChangedLocked();
+        if (++markImageLogs <= 40 || markImageLogs % 100 == 0)
+            diag::log("marks image id=%d %dx%d live=%zu (#%llu)", id, width, height, markImages.size(), static_cast<unsigned long long>(markImageLogs));
+    }
+    changed.notify_all();
+}
+void markImageRelease(int id) {
+    { std::lock_guard<std::mutex> l(mutex); if (markImages.erase(id)) { markImageChanges.push_back(id); marksChangedLocked(); } }
+    changed.notify_all();
+}
+void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, float anchorV, float alpha, float rotationDeg, float z) {
+    { std::lock_guard<std::mutex> l(mutex); markLines.erase(id); markPins[id] = MarkPinState{image, lat, lon, anchorU, anchorV, alpha, rotationDeg, z}; marksChangedLocked(); }
+    changed.notify_all();
+}
+void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z) {
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        markPins.erase(id);
+        auto& ln = markLines[id];
+        ln.latLon = std::move(latLon); ln.width = widthPx; ln.argb = argb; ln.z = z;
+        marksChangedLocked();
+    }
+    changed.notify_all();
+}
+void markRemove(std::int64_t id) {
+    { std::lock_guard<std::mutex> l(mutex); if (markPins.erase(id) + markLines.erase(id)) marksChangedLocked(); }
+    changed.notify_all();
 }
 void setBuildings3d(bool on) {
     if(buildings3d.exchange(on)==on)return;

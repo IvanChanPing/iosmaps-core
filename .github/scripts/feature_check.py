@@ -78,6 +78,9 @@ def main():
             failed = code != 0 or b"FAILURES!!!" in out or b"OK (1 test)" not in out
             for step in ("START", "TILT", "TWIST", "SATELLITE_FLYOVER", "SATELLITE_FLYOVER_LATER", "GLOBE", "GLOBE_LATER", "FAIL"):
                 run(f"adb pull /sdcard/Download/f-{step}.png capture/f-{step}.png")
+            code_xml, xml = run("adb exec-out run-as com.iosmaps.core cat files/f-FAIL.xml")   # window tree when the test failed
+            if code_xml == 0 and xml.startswith(b"<?xml"):
+                (cap / "f-FAIL.xml").write_bytes(xml)
         finally:
             live.terminate()
             live.wait(timeout=15)

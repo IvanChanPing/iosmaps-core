@@ -43,14 +43,15 @@ import kotlinx.coroutines.withContext
  * MainActivity — the only screen of "iOS Maps Core" (launcher label). Compose shell only: all map work (network, decode,
  * Vulkan drawing) is native, in libiosmapscore (app/src/main/cpp). This file hosts the map surface and shows the core's status.
  * Since 2026-12-18 it also hosts the iOS Maps REA screens (search, place cards, pins, routes; ReaActivity) over the map:
- * CoreMapOverlay draws their pins/lines, every map touch also goes to it (taps/long presses), and the REA map wiring
+ * Core's renderer draws their pins/lines (CoreMap -> NativeCore.mark*), every map touch also goes to CoreMapEvents
+ * (taps/long presses; camera listeners from map frames), and the REA map wiring
  * starts once the first map frame is on screen (CoreMap camera calls need a presented frame).
  * Status: slice 1 (one Apple tile), CI-emulator checked only.
  */
 class MainActivity : com.iosmaps.rea.ReaActivity() {
     // REA screens port (owner 2026-12-18): the REA map object (CoreMap) and its pin/line layer over the map surface.
     private lateinit var coreMap: com.iosmaps.rea.coremap.CoreMap
-    private var coreOverlay: com.iosmaps.rea.coremap.CoreMapOverlay? = null
+    private lateinit var coreEvents: com.iosmaps.rea.coremap.CoreMapEvents
     private var reaMapWired = false
     // Purpose: own first-window readiness before asynchronous preference composition can draw a status-only frame.
     // Invocation: onCreate -> CoreScreen -> MapSurface's UI-ready callback; close in onDestroy.
@@ -88,14 +89,14 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkWatch)
         reaInit()
         coreMap = com.iosmaps.rea.coremap.CoreMap(this)
+        coreEvents = com.iosmaps.rea.coremap.CoreMapEvents(this, coreMap)
         firstMapDraw=FirstMapDraw(window.decorView)
         setContent {
             Box(Modifier.fillMaxSize()) {
                 CoreScreen(
                     firstMapReady = { firstMapDraw.ready(); if (!reaMapWired) { reaMapWired = true; reaMapReady(coreMap) } },
                     onMapView = { mapView = it },
-                    onMapTouch = { e -> coreOverlay?.onTouch(e.actionMasked, e.x, e.y, e.pointerCount) },
-                    overlay = { context -> com.iosmaps.rea.coremap.CoreMapOverlay(context, coreMap).also { coreOverlay = it } },
+                    onMapTouch = { e -> coreEvents.onTouch(e.actionMasked, e.x, e.y, e.pointerCount) },
                 )
                 ReaContent()
             }
@@ -107,10 +108,12 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
     override fun onResume() {
         super.onResume()
         NativeCore.setResumed(true)
+        coreEvents.start()   // camera listeners for the REA screens while in front
     }
 
     override fun onPause() {
         NativeCore.setResumed(false)
+        coreEvents.stop()
         super.onPause()
     }
 
@@ -222,8 +225,7 @@ private fun trackFling(event: MotionEvent) {
 }
 
 @Composable
-private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View) -> Unit, onMapTouch: (MotionEvent) -> Unit,
-                       overlay: (Context) -> android.view.View) {
+private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View) -> Unit, onMapTouch: (MotionEvent) -> Unit) {
     val app = LocalContext.current.applicationContext
     var preferences by remember { mutableStateOf<SharedPreferences?>(null) }
     var markingsVisible by remember { mutableStateOf(true) }
@@ -259,9 +261,6 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
                 onMapView(this)
             }
         })
-        // coreMapOverlay — transparent full-size layer over the map: REA result pins, favourite stars, Home/Work badges,
-        // route lines and route time labels (CoreMap.kt). Takes no touches itself.
-        if (preferences != null) AndroidView(modifier = Modifier.fillMaxSize(), factory = overlay)
         CoreStatus(Modifier.align(Alignment.TopStart))
         // Purpose: user-controlled2D/3D view, restored before Surface creation; no new work on the UI thread.
         // Invocation: independent platform Switch, consumes its own touches. Contract: platform preferences persist;

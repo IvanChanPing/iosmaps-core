@@ -15,6 +15,7 @@
 #include "ground_gpu.hpp"
 #include "landmark_gpu.hpp"
 #include "sat_gpu.hpp"
+#include "marks_gpu.hpp"
 #include "flyover_gpu.hpp"
 #include "satellite.hpp"
 #include <android/native_window.h>
@@ -75,6 +76,11 @@ public:
         return satellite_ && satellite_->upload(key, image.width, image.height, image.rgba.data(), frameNumber_, error);
     }
     std::size_t satelliteTiles() const { return satellite_ ? satellite_->count() : 0; }
+    // App pins / route lines (marks_gpu.hpp, map API for the REA screens): core sets the frame's marks (map-surface pixels,
+    // projected with the same camera) before drawTiles; a fade-only frame keeps the last ones (same camera).
+    void setMarks(MarkFrame frame) { marksFrame_ = std::move(frame); }
+    void markImage(int id, int width, int height, std::vector<std::uint8_t> rgba) { if (marks_) marks_->setImage(id, width, height, std::move(rgba)); }
+    void markImageRelease(int id) { if (marks_) marks_->releaseImage(id); }
     std::size_t satelliteBytes() const { return satellite_ ? satellite_->bytes() : 0; }
     std::size_t landmarkModels() const { return landmarks_ ? landmarks_->count() : 0; }
     // Flyover (item 13c-S2, satellite mode under the tilted/rotated camera): this frame's tiles (core.cpp draw list: centre,
@@ -271,6 +277,8 @@ private:
     std::unique_ptr<VkGround> ground_;
     std::unique_ptr<VkLandmarks> landmarks_;          // item 13: DVas landmark models (landmark_gpu.hpp)
     std::unique_ptr<VkSatellite> satellite_;          // satellite mode imagery (sat_gpu.hpp)
+    std::unique_ptr<VkMarks> marks_;                  // app pins / route lines (marks_gpu.hpp)
+    MarkFrame marksFrame_;
     std::unique_ptr<VkFlyover> flyover_;              // item 13c-S2: Apple Flyover tiles (flyover_gpu.hpp)
     std::vector<FlyDraw> flyDraws_;
     int flyPending_ = 0, flySorts_ = 0;                // last frame: splat tiles waiting for a re-sort / re-sorts done

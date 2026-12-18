@@ -4,9 +4,13 @@
 #include "diag.hpp"
 #include "text_engine.hpp"
 #include <android/asset_manager_jni.h>
+#include <android/bitmap.h>
 #include <android/native_window_jni.h>
 #include <jni.h>
+#include <cstdint>
+#include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 std::string text(JNIEnv* env, jstring s) {
@@ -186,6 +190,37 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_unpro
     if (out) env->SetDoubleArrayRegion(out, 0, 2, ll);
     return out;
 }
+// App pins / route lines (core.hpp markImage/markPin/markLine/markRemove). markImage reads an ARGB_8888 (premultiplied) bitmap's
+// pixels once; false = not RGBA_8888 or not readable (CoreMap copies other configs to ARGB_8888 first).
+extern "C" JNIEXPORT jboolean JNICALL Java_com_iosmaps_core_NativeCore_markImage(JNIEnv* env, jobject, jint id, jobject bitmap) {
+    AndroidBitmapInfo info{};
+    if (!bitmap || AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        info.width == 0 || info.height == 0) return JNI_FALSE;
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || !pixels) return JNI_FALSE;
+    const std::size_t row = std::size_t(info.width) * 4;
+    std::vector<std::uint8_t> rgba(row * info.height);
+    for (std::uint32_t y = 0; y < info.height; ++y)
+        std::memcpy(rgba.data() + y * row, static_cast<const std::uint8_t*>(pixels) + std::size_t(y) * info.stride, row);
+    AndroidBitmap_unlockPixels(env, bitmap);
+    iosmaps::core::markImage(id, static_cast<int>(info.width), static_cast<int>(info.height), std::move(rgba));
+    return JNI_TRUE;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markImageRelease(JNIEnv*, jobject, jint id) {
+    iosmaps::core::markImageRelease(id);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markPin(JNIEnv*, jobject, jlong id, jint image, jdouble lat, jdouble lon,
+                                                                            jfloat u, jfloat v, jfloat alpha, jfloat rotation, jfloat z) {
+    iosmaps::core::markPin(id, image, lat, lon, u, v, alpha, rotation, z);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markLine(JNIEnv* env, jobject, jlong id, jdoubleArray latLon, jfloat width,
+                                                                             jint argb, jfloat z) {
+    const jsize n = latLon ? env->GetArrayLength(latLon) : 0;
+    std::vector<double> points(static_cast<std::size_t>(n - n % 2));
+    if (!points.empty()) env->GetDoubleArrayRegion(latLon, 0, static_cast<jsize>(points.size()), points.data());
+    iosmaps::core::markLine(id, std::move(points), width, static_cast<std::uint32_t>(argb), z);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markRemove(JNIEnv*, jobject, jlong id) { iosmaps::core::markRemove(id); }
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_mapCamera(JNIEnv* env, jobject) {
     const auto c = iosmaps::core::mapCamera();
     jdoubleArray out = env->NewDoubleArray(static_cast<jsize>(c.size()));

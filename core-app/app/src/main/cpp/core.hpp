@@ -67,4 +67,14 @@ bool unproject(float x, float y, double& lat, double& lon);
 // mapCamera: {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last
 // presented frame (frame id 0 = nothing presented yet).
 std::vector<double> mapCamera();
+// App pins / route lines, drawn by the map renderer in the same frame as the map (marks_gpu.hpp). UI thread; each call only
+// records the change and wakes the render thread. Ids are the caller's (one id space for pins and lines).
+// markImage: premultiplied RGBA8 pixels (tightly packed) for pins; markImageRelease: no pin uses it any more.
+void markImage(int id, int width, int height, std::vector<std::uint8_t> rgba);
+void markImageRelease(int id);
+// markPin: image `image` with its (anchorU, anchorV) point on lat/lon, alpha 0..1, rotated clockwise; higher z on top.
+void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, float anchorV, float alpha, float rotationDeg, float z);
+// markLine: lat/lon pairs, stroke width in pixels, colour ARGB, round caps/joins; higher z on top (pins above all lines).
+void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z);
+void markRemove(std::int64_t id);
 }

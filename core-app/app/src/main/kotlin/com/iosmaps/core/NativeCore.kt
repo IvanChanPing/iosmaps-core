@@ -99,4 +99,13 @@ object NativeCore {
     external fun unproject(x: Float, y: Float): DoubleArray?
     /** {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last frame. */
     external fun mapCamera(): DoubleArray
+    /** App pins / route lines, drawn by the map renderer in the same frame as the map (marks_gpu.hpp). Push only changes.
+     *  [markImage]: an ARGB_8888 premultiplied bitmap's pixels for pins under [id] (false = other config); [markImageRelease]
+     *  when no pin uses it. [markPin]: image [image] with its (u, v) anchor point on lat/lon, alpha, clockwise degrees, higher
+     *  [z] on top. [markLine]: lat/lon pairs, width px, ARGB colour, round caps and joins. Pins draw above all lines. */
+    external fun markImage(id: Int, bitmap: android.graphics.Bitmap): Boolean
+    external fun markImageRelease(id: Int)
+    external fun markPin(id: Long, image: Int, lat: Double, lon: Double, u: Float, v: Float, alpha: Float, rotation: Float, z: Float)
+    external fun markLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float)
+    external fun markRemove(id: Long)
 }

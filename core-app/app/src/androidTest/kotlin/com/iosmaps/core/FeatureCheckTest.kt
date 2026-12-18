@@ -68,6 +68,9 @@ class FeatureCheckTest {
         runCatching {
             val out = java.io.ByteArrayOutputStream(); device.dumpWindowHierarchy(out)
             out.toString().chunked(3000).forEach { Log.i("coreci", "FAIL_TREE $it") }
+            // Whole tree as a file too (logcat cut the 2026-12-18 port run's tree): the app's own files folder (no storage
+            // permission needed); feature_check.py reads it with run-as (debug build) into capture/f-FAIL.xml.
+            java.io.File(context.filesDir, "f-FAIL.xml").writeBytes(out.toByteArray())
         }
     }
 

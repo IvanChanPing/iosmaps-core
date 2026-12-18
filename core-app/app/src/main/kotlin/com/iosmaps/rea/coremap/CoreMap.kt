@@ -2,13 +2,10 @@ package com.iosmaps.rea.coremap
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.Point
+import android.os.Handler
+import android.os.Looper
 import android.view.Choreographer
-import android.view.View
 import com.iosmaps.core.NativeCore
 import kotlin.math.atan
 import kotlin.math.floor
@@ -26,11 +23,11 @@ import kotlin.math.tan
  * What it is: a stand-in with the same names as the small part of Google's GoogleMap API the REA code uses (camera
  * position/animation, newLatLngZoom/newLatLngBounds/newCameraPosition, projection, markers, polylines, click/camera
  * listeners, padding), so the ported REA files only swap their imports from com.google.android.gms.maps.* to this package.
- * Camera moves go to NativeCore.flyTo; pins and lines are drawn by [CoreMapOverlay], an Android View over the map surface,
- * positioned with NativeCore.project for the frame that is on screen.
+ * Camera moves go to NativeCore.flyTo. Pins and lines are drawn by Core's own Vulkan renderer (marks_gpu.cpp) in the same
+ * frame as the map: this class only sends changes (NativeCore.markImage/markPin/markLine/markRemove), nothing per frame.
+ * [CoreMapEvents] turns map frames into the camera listeners and map touches into taps / long presses.
  *
- * OURS / STAND-IN (not iOS, not Google): the overlay is a separate Android View, so pins and lines are composited one
- * frame after the map pixels they belong to; iOS draws them inside the map renderer. Camera easing is Core's ease-in-out
+ * OURS / STAND-IN (not iOS, not Google): camera easing is Core's ease-in-out
  * cubic (Camera::animateTo). Default animation length 750 ms (Google's default is not documented). Things the REA code
  * sets that Core has no equivalent for (map type, traffic, indoor, buildings, colour scheme, UI settings) are kept as
  * plain values and do nothing. POI taps: no Core label hit-test yet, so the POI click listener is never called.
@@ -84,10 +81,13 @@ object CameraUpdateFactory {
     fun newLatLngBounds(bounds: LatLngBounds, padding: Int): CameraUpdate = CameraUpdate.Bounds(bounds, padding)
 }
 
-class BitmapDescriptor internal constructor(internal val bitmap: Bitmap)
+class BitmapDescriptor internal constructor(internal val bitmap: Bitmap) {
+    internal var nativeId = 0   // NativeCore image id while at least one shown marker uses it
+    internal var uses = 0
+}
 object BitmapDescriptorFactory { fun fromBitmap(bitmap: Bitmap) = BitmapDescriptor(bitmap) }
 
-/** Polyline cap/joint options are accepted for source compatibility; the overlay always draws round caps and joins. */
+/** Polyline cap/joint options are accepted for source compatibility; Core always draws round caps and joins (marks_gpu.cpp). */
 class RoundCap
 object JointType { const val ROUND = 2 }
 
@@ -106,18 +106,20 @@ class MarkerOptions {
 }
 
 class Marker internal constructor(private val map: CoreMap, o: MarkerOptions) {
-    var position: LatLng = o.position; set(v) { field = v; map.overlayChanged() }
-    var alpha: Float = o.alpha; set(v) { field = v; map.overlayChanged() }
-    var rotation: Float = o.rotation; set(v) { field = v; map.overlayChanged() }
-    var zIndex: Float = o.zIndex; set(v) { field = v; map.overlayChanged() }
-    var isVisible: Boolean = o.visible; set(v) { field = v; map.overlayChanged() }
+    internal val nativeId = map.newMarkId()
+    internal var heldIcon: BitmapDescriptor? = null   // the icon whose NativeCore image this marker holds
+    var position: LatLng = o.position; set(v) { field = v; map.markerChanged(this) }
+    var alpha: Float = o.alpha; set(v) { field = v; map.markerChanged(this) }
+    var rotation: Float = o.rotation; set(v) { field = v; map.markerChanged(this) }
+    var zIndex: Float = o.zIndex; set(v) { field = v; map.markerChanged(this) }
+    var isVisible: Boolean = o.visible; set(v) { field = v; map.markerChanged(this) }
     var title: String? = o.title
     var tag: Any? = null
     internal var icon: BitmapDescriptor? = o.icon
     internal var u = o.u; internal var v = o.v
     internal var removed = false
-    fun setIcon(i: BitmapDescriptor?) { icon = i; map.overlayChanged() }
-    fun setAnchor(u: Float, v: Float) { this.u = u; this.v = v; map.overlayChanged() }
+    fun setIcon(i: BitmapDescriptor?) { icon = i; map.markerChanged(this) }
+    fun setAnchor(u: Float, v: Float) { this.u = u; this.v = v; map.markerChanged(this) }
     fun remove() { if (!removed) { removed = true; map.removeMarker(this) } }
     fun showInfoWindow() = Unit
     fun hideInfoWindow() = Unit
@@ -139,14 +141,17 @@ class PolylineOptions {
 }
 
 class Polyline internal constructor(private val map: CoreMap, o: PolylineOptions) {
-    var points: List<LatLng> = ArrayList(o.points); set(v) { field = ArrayList(v); packed = null; map.overlayChanged() }
-    var width: Float = o.width; set(v) { field = v; map.overlayChanged() }
-    var color: Int = o.color; set(v) { field = v; map.overlayChanged() }
-    var zIndex: Float = o.zIndex; set(v) { field = v; map.overlayChanged() }
-    var isVisible: Boolean = o.visible; set(v) { field = v; map.overlayChanged() }
+    internal val nativeId = map.newMarkId()
+    var points: List<LatLng> = ArrayList(o.points); set(v) { field = ArrayList(v); packed = null; map.polylineChanged(this) }
+    var width: Float = o.width; set(v) { field = v; map.polylineChanged(this) }
+    var color: Int = o.color; set(v) { field = v; map.polylineChanged(this) }
+    var zIndex: Float = o.zIndex; set(v) { field = v; map.polylineChanged(this) }
+    var isVisible: Boolean = o.visible; set(v) { field = v; map.polylineChanged(this) }
     var isClickable: Boolean = o.clickable
     var tag: Any? = null
-    internal var packed: DoubleArray? = null   // lat/lon pairs for NativeCore.project, rebuilt when points change
+    internal var packed: DoubleArray? = null   // lat/lon pairs for NativeCore, rebuilt when points change
+    internal fun packedPoints(): DoubleArray = packed ?: DoubleArray(points.size * 2).also { a ->
+        points.forEachIndexed { i, p -> a[2 * i] = p.latitude; a[2 * i + 1] = p.longitude }; packed = a }
     internal var removed = false
     fun remove() { if (!removed) { removed = true; map.removePolyline(this) } }
 }
@@ -182,8 +187,9 @@ class CoreMap internal constructor(private val context: Context) {
 
     internal val markers = ArrayList<Marker>()
     internal val polylines = ArrayList<Polyline>()
-    internal var overlay: CoreMapOverlay? = null
     private val density = context.resources.displayMetrics.density
+    private val slop = 12 * density   // tap tolerance around pins / lines, px
+    private var nextMarkId = 1L; private var nextImageId = 1
     // Padding: Google moves the camera target to the centre of the padded area and fits bounds inside it.
     private var padL = 0; private var padT = 0; private var padR = 0; private var padB = 0
     private var moveStarted: OnCameraMoveStartedListener? = null
@@ -258,7 +264,6 @@ class CoreMap internal constructor(private val context: Context) {
         }
         NativeCore.log("coremap camera reason=$reason ms=$durationMs lat=${"%.5f".format(lat)} lon=${"%.5f".format(lon)} zoom=${"%.2f".format(zoom)}")
         moveStarted?.onCameraMoveStarted(reason)
-        overlay?.cameraMoving = true
         NativeCore.flyTo(lat, lon, zoom, bearing, tilt, durationMs / 1000.0)
         if (callback != null) { pending = callback; pendingUntilMs = android.os.SystemClock.uptimeMillis() + durationMs }
     }
@@ -266,11 +271,46 @@ class CoreMap internal constructor(private val context: Context) {
     fun setPadding(left: Int, top: Int, right: Int, bottom: Int) { padL = left; padT = top; padR = right; padB = bottom }
 
     // ---- objects ----
-    fun addMarker(o: MarkerOptions): Marker = Marker(this, o).also { markers += it; overlayChanged() }
-    fun addPolyline(o: PolylineOptions): Polyline = Polyline(this, o).also { polylines += it; overlayChanged() }
-    internal fun removeMarker(m: Marker) { markers.remove(m); overlayChanged() }
-    internal fun removePolyline(p: Polyline) { polylines.remove(p); overlayChanged() }
-    internal fun overlayChanged() { overlay?.contentChanged() }
+    fun addMarker(o: MarkerOptions): Marker = Marker(this, o).also { markers += it; markerChanged(it) }
+    fun addPolyline(o: PolylineOptions): Polyline = Polyline(this, o).also { polylines += it; polylineChanged(it) }
+    internal fun removeMarker(m: Marker) {
+        markers.remove(m); NativeCore.markRemove(m.nativeId); release(m.heldIcon); m.heldIcon = null
+    }
+    internal fun removePolyline(p: Polyline) { polylines.remove(p); NativeCore.markRemove(p.nativeId) }
+    internal fun newMarkId() = nextMarkId++
+
+    // Native marks: one call per change (add / move / restyle / hide), never per frame.
+    internal fun markerChanged(m: Marker) {
+        if (m.removed) return
+        val icon = m.icon
+        if (icon !== m.heldIcon) { acquire(icon); release(m.heldIcon); m.heldIcon = icon }
+        if (!m.isVisible || m.alpha <= 0f || icon == null || icon.nativeId == 0) NativeCore.markRemove(m.nativeId)
+        else NativeCore.markPin(m.nativeId, icon.nativeId, m.position.latitude, m.position.longitude, m.u, m.v, m.alpha.coerceIn(0f, 1f),
+                                m.rotation, m.zIndex)
+    }
+    internal fun polylineChanged(p: Polyline) {
+        if (p.removed) return
+        if (!p.isVisible || p.points.size < 2) NativeCore.markRemove(p.nativeId)
+        else NativeCore.markLine(p.nativeId, p.packedPoints(), p.width, p.color, p.zIndex)
+    }
+    // Pin images: uploaded once per BitmapDescriptor while a marker uses it, released with the last user.
+    private fun acquire(icon: BitmapDescriptor?) {
+        icon ?: return
+        if (icon.uses++ > 0) return
+        icon.nativeId = nextImageId++
+        val b = icon.bitmap
+        val pixels = if (b.config == Bitmap.Config.ARGB_8888 && b.isPremultiplied) b else b.copy(Bitmap.Config.ARGB_8888, false)
+        if (pixels == null || !NativeCore.markImage(icon.nativeId, pixels)) {
+            NativeCore.log("coremap pin image upload failed ${b.width}x${b.height} config=${b.config}")
+            icon.nativeId = 0
+        }
+    }
+    private fun release(icon: BitmapDescriptor?) {
+        icon ?: return
+        if (--icon.uses > 0) return
+        if (icon.nativeId != 0) NativeCore.markImageRelease(icon.nativeId)
+        icon.nativeId = 0; icon.uses = 0
+    }
 
     // ---- listeners ----
     fun setOnCameraMoveStartedListener(l: OnCameraMoveStartedListener?) { moveStarted = l }
@@ -284,7 +324,7 @@ class CoreMap internal constructor(private val context: Context) {
     fun setOnPoiClickListener(@Suppress("UNUSED_PARAMETER") l: Any?) = Unit
     fun setOnMapLoadedCallback(l: OnMapLoadedCallback?) { loaded = l }
 
-    // Called by CoreMapOverlay.
+    // Called by CoreMapEvents.
     internal fun gestureStarted() {
         val prev = pending; pending = null; prev?.onCancel()
         moveStarted?.onCameraMoveStarted(CoreMap.OnCameraMoveStartedListener.REASON_GESTURE)
@@ -297,10 +337,47 @@ class CoreMap internal constructor(private val context: Context) {
     }
     internal fun firstFrame() { loaded?.onMapLoaded(); loaded = null }
     internal fun tap(x: Float, y: Float) {
-        val hit = overlay?.markerAt(x, y)
+        val hit = markerAt(x, y)
         if (hit != null && markerClick?.onMarkerClick(hit) == true) return
-        overlay?.polylineAt(x, y)?.let { pl -> polylineClick?.onPolylineClick(pl); return }
+        polylineAt(x, y)?.let { pl -> polylineClick?.onPolylineClick(pl); return }
         NativeCore.unproject(x, y)?.let { clickListener?.onMapClick(LatLng(it[0], it[1])) }
+    }
+
+    // Hit tests on a tap only: one NativeCore.project call with the presented frame (pins as the renderer placed them).
+    private fun markerAt(x: Float, y: Float): Marker? {
+        val shown = markers.filter { it.isVisible && it.alpha > 0f && it.icon != null }.sortedByDescending { it.zIndex }
+        if (shown.isEmpty()) return null
+        val ll = DoubleArray(shown.size * 2); val xy = FloatArray(shown.size * 2)
+        shown.forEachIndexed { i, m -> ll[2 * i] = m.position.latitude; ll[2 * i + 1] = m.position.longitude }
+        NativeCore.project(ll, xy)
+        for ((i, m) in shown.withIndex()) {
+            val px = xy[2 * i]; val py = xy[2 * i + 1]; val b = m.icon?.bitmap ?: continue
+            if (px.isNaN()) continue
+            val left = px - m.u * b.width; val top = py - m.v * b.height
+            if (x >= left - slop / 2 && x <= left + b.width + slop / 2 && y >= top - slop / 2 && y <= top + b.height + slop / 2) return m
+        }
+        return null
+    }
+    private fun polylineAt(x: Float, y: Float): Polyline? {
+        var best: Polyline? = null; var bestD = Float.MAX_VALUE
+        for (pl in polylines) {
+            if (!pl.isVisible || !pl.isClickable || pl.points.size < 2) continue
+            val ll = pl.packedPoints(); val pts = FloatArray(ll.size)
+            NativeCore.project(ll, pts)
+            var i = 0
+            while (i + 3 < pts.size) {
+                val d = segmentDistance(x, y, pts[i], pts[i + 1], pts[i + 2], pts[i + 3])
+                if (d < bestD) { bestD = d; best = pl }
+                i += 2
+            }
+        }
+        return if (bestD <= slop + (best?.width ?: 0f) / 2) best else null
+    }
+    private fun segmentDistance(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        if (ax.isNaN() || bx.isNaN()) return Float.MAX_VALUE
+        val dx = bx - ax; val dy = by - ay; val len2 = dx * dx + dy * dy
+        val t = if (len2 > 0) (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0f, 1f) else 0f
+        return hypot(px - (ax + t * dx), py - (ay + t * dy))
     }
     internal fun longPress(x: Float, y: Float) { NativeCore.unproject(x, y)?.let { longClickListener?.onMapLongClick(LatLng(it[0], it[1])) } }
 
@@ -325,131 +402,48 @@ class CoreMap internal constructor(private val context: Context) {
 }
 
 /**
- * CoreMapOverlay — transparent full-size View over the map surface that draws CoreMap's markers and polylines.
- * Visual: polylines = round-capped strokes in their colour/width, lowest zIndex first; markers = their bitmap at the
- * anchor, alpha and rotation, above all polylines, lowest zIndex first. Hidden objects are skipped.
- * Invocation: MainActivity adds it above the map; every vsync it reads NativeCore.mapCamera's frame id and redraws only
- * when the map moved or an object changed. Camera listeners: frame id changed = moving (onCameraMove); unchanged for
- * IDLE_FRAMES vsyncs with no finger down = idle (onCameraIdle once). It never takes touches (taps come through
- * [onTouch] from the map touch handler). Status: compile-only; phone UNVERIFIED.
+ * CoreMapEvents — map frames and map touches for CoreMap (no drawing, no View: pins and lines are drawn natively).
+ * Camera listeners: every vsync it reads NativeCore.mapCamera's frame id; a new id = the map moved (onCameraMove), the same
+ * id for IDLE_FRAMES vsyncs with no finger down = idle (onCameraIdle once); the first presented frame = onMapLoaded.
+ * Touches: MainActivity's map touch handler forwards each event to [onTouch] (taps / long presses, 12 dp slop).
+ * Invocation: MainActivity creates it, start() in onResume, stop() in onPause. UI thread only. Status: compile-only; phone
+ * UNVERIFIED.
  */
-class CoreMapOverlay(context: Context, private val map: CoreMap) : View(context), Choreographer.FrameCallback {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-    private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val path = Path(); private val matrix = Matrix()
-    private var lastFrame = 0L; private var stillFrames = 0; private var dirty = true; private var running = false
+class CoreMapEvents(context: Context, private val map: CoreMap) : Choreographer.FrameCallback {
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastFrame = 0L; private var stillFrames = 0; private var running = false
     private var idleSent = true; private var fingerDown = false; private var loadedSent = false
-    internal var cameraMoving = false
-    private var xy = FloatArray(0)
-    private var pinLatLon = DoubleArray(0); private var pinXy = FloatArray(0)
-    private val markerXy = HashMap<Marker, FloatArray>()
-    private val lineXy = HashMap<Polyline, FloatArray>()
 
-    init { map.overlay = this; isClickable = false; isFocusable = false }
-
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); running = true; Choreographer.getInstance().postFrameCallback(this) }
-    override fun onDetachedFromWindow() { running = false; Choreographer.getInstance().removeFrameCallback(this); super.onDetachedFromWindow() }
-    internal fun contentChanged() { dirty = true }
+    fun start() { if (running) return; running = true; Choreographer.getInstance().postFrameCallback(this) }
+    fun stop() { running = false; Choreographer.getInstance().removeFrameCallback(this); handler.removeCallbacks(longRunnable) }
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!running) return
         val id = NativeCore.mapCamera()[0].toLong()
         if (id != 0L && !loadedSent) { loadedSent = true; map.firstFrame() }
         if (id != lastFrame) {
-            lastFrame = id; stillFrames = 0; dirty = true
+            lastFrame = id; stillFrames = 0
             if (idleSent) idleSent = false
             map.frameMoved()
         } else if (!idleSent && !fingerDown && ++stillFrames >= IDLE_FRAMES) {
-            idleSent = true; cameraMoving = false; map.cameraIdle()
+            idleSent = true; map.cameraIdle()
         }
-        if (dirty) { dirty = false; invalidate() }
         Choreographer.getInstance().postFrameCallback(this)
     }
 
-    // Gestures (from MainActivity's map touch forwarding, raw pixels): tap / long press detection for CoreMap.
     private var downX = 0f; private var downY = 0f; private var downAt = 0L; private var moved = false; private var longSent = false
     private val slop = 12 * context.resources.displayMetrics.density
     private val longRunnable = Runnable { if (fingerDown && !moved) { longSent = true; map.longPress(downX, downY) } }
     fun onTouch(action: Int, x: Float, y: Float, pointers: Int) {
         when (action) {
             0 -> { fingerDown = true; downX = x; downY = y; downAt = android.os.SystemClock.uptimeMillis(); moved = false; longSent = false
-                map.gestureStarted(); idleSent = false; postDelayed(longRunnable, android.view.ViewConfiguration.getLongPressTimeout().toLong()) }
-            2 -> if (pointers > 1 || hypot(x - downX, y - downY) > slop) { moved = true; removeCallbacks(longRunnable) }
-            5 -> { moved = true; removeCallbacks(longRunnable) }
-            1 -> { removeCallbacks(longRunnable); fingerDown = false
+                map.gestureStarted(); idleSent = false; handler.postDelayed(longRunnable, android.view.ViewConfiguration.getLongPressTimeout().toLong()) }
+            2 -> if (pointers > 1 || hypot(x - downX, y - downY) > slop) { moved = true; handler.removeCallbacks(longRunnable) }
+            5 -> { moved = true; handler.removeCallbacks(longRunnable) }
+            1 -> { handler.removeCallbacks(longRunnable); fingerDown = false
                 if (!moved && !longSent && android.os.SystemClock.uptimeMillis() - downAt < android.view.ViewConfiguration.getLongPressTimeout()) map.tap(x, y) }
-            3 -> { removeCallbacks(longRunnable); fingerDown = false }
+            3 -> { handler.removeCallbacks(longRunnable); fingerDown = false }
         }
-    }
-
-    internal fun markerAt(x: Float, y: Float): Marker? {
-        for (m in map.markers.sortedByDescending { it.zIndex }) {
-            if (!m.isVisible) continue
-            val p = markerXy[m] ?: continue; val b = m.icon?.bitmap ?: continue
-            val left = p[0] - m.u * b.width; val top = p[1] - m.v * b.height
-            if (x >= left - slop / 2 && x <= left + b.width + slop / 2 && y >= top - slop / 2 && y <= top + b.height + slop / 2) return m
-        }
-        return null
-    }
-
-    internal fun polylineAt(x: Float, y: Float): Polyline? {
-        var best: Polyline? = null; var bestD = Float.MAX_VALUE
-        for (pl in map.polylines) {
-            if (!pl.isVisible || !pl.isClickable) continue
-            val pts = lineXy[pl] ?: continue
-            var i = 0
-            while (i + 3 < pts.size) {
-                val d = segmentDistance(x, y, pts[i], pts[i + 1], pts[i + 2], pts[i + 3])
-                if (d < bestD) { bestD = d; best = pl }
-                i += 2
-            }
-        }
-        return if (bestD <= slop + (best?.width ?: 0f) / 2) best else null
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        markerXy.clear(); lineXy.clear()
-        for (pl in map.polylines.sortedBy { it.zIndex }) {
-            if (!pl.isVisible || pl.points.size < 2) continue
-            val packed = pl.packed ?: DoubleArray(pl.points.size * 2).also { a ->
-                pl.points.forEachIndexed { i, p -> a[2 * i] = p.latitude; a[2 * i + 1] = p.longitude }; pl.packed = a }
-            if (xy.size < packed.size) xy = FloatArray(packed.size)
-            NativeCore.project(packed, xy)
-            path.reset(); var open = false
-            val pts = FloatArray(packed.size)
-            for (i in 0 until packed.size / 2) {
-                val px = xy[2 * i]; val py = xy[2 * i + 1]; pts[2 * i] = px; pts[2 * i + 1] = py
-                if (px.isNaN()) { open = false; continue }
-                if (!open) { path.moveTo(px, py); open = true } else path.lineTo(px, py)
-            }
-            lineXy[pl] = pts
-            paint.color = pl.color; paint.strokeWidth = pl.width
-            canvas.drawPath(path, paint)
-        }
-        // All pins in ONE native projection call per frame (owner "doesn't slow down"), not one JNI call per pin.
-        val shown = map.markers.filter { it.isVisible && it.alpha > 0f && it.icon != null }.sortedBy { it.zIndex }
-        if (pinLatLon.size < shown.size * 2) { pinLatLon = DoubleArray(shown.size * 2); pinXy = FloatArray(shown.size * 2) }
-        shown.forEachIndexed { i, m -> pinLatLon[2 * i] = m.position.latitude; pinLatLon[2 * i + 1] = m.position.longitude }
-        if (shown.isNotEmpty()) NativeCore.project(pinLatLon.copyOf(shown.size * 2), pinXy)
-        for ((i, m) in shown.withIndex()) {
-            val b = m.icon?.bitmap ?: continue
-            val out = floatArrayOf(pinXy[2 * i], pinXy[2 * i + 1])
-            if (out[0].isNaN()) continue
-            markerXy[m] = out
-            bmpPaint.alpha = (m.alpha.coerceIn(0f, 1f) * 255).toInt()
-            matrix.reset()
-            matrix.postTranslate(-m.u * b.width, -m.v * b.height)
-            if (m.rotation != 0f) matrix.postRotate(m.rotation)
-            matrix.postTranslate(out[0], out[1])
-            canvas.drawBitmap(b, matrix, bmpPaint)
-        }
-    }
-
-    private fun segmentDistance(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
-        if (ax.isNaN() || bx.isNaN()) return Float.MAX_VALUE
-        val dx = bx - ax; val dy = by - ay; val len2 = dx * dx + dy * dy
-        val t = if (len2 > 0) (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0f, 1f) else 0f
-        return hypot(px - (ax + t * dx), py - (ay + t * dy))
     }
 
     private companion object { const val IDLE_FRAMES = 3 }

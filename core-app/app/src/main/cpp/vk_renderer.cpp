@@ -58,6 +58,13 @@ const std::uint32_t kSatVertexShader[] =
 const std::uint32_t kSatFragmentShader[] =
 #include "sat.frag.inc"
 ;
+// App pins / route lines (marks_gpu.hpp), drawn after the labels.
+const std::uint32_t kMarksVertexShader[] =
+#include "marks.vert.inc"
+;
+const std::uint32_t kMarksFragmentShader[] =
+#include "marks.frag.inc"
+;
 // Item 5b L2 globe hill shading, Standard day globe (Codex tmp/codex-l2-elev-summary.md, VectorKit 24B156): VKMapView terrain
 // mode defaults to 0, so DaVinciTransitionManager's e = 0 and elevated = 0 persist (0x1b68d8834, 0x1b66b161c); f starts at 1
 // (0x1b66c8eb8); FC9 = elevated ? mesh+0x93 : 1 = 1 (0x1b7511d6c), so ground normals are used unscaled (w bypassed) and the
@@ -165,6 +172,7 @@ VkRenderer::~VkRenderer() {
         ground_.reset(); // before globeSetLayout_ (its pipeline layout references it) and the device
         landmarks_.reset();
         satellite_.reset();   // before globeSetLayout_ (its pipeline layout references it)
+        marks_.reset();
         flyover_.reset();
         destroySwapchain();
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
@@ -318,6 +326,9 @@ bool VkRenderer::init(std::string& error) {
     satellite_ = std::make_unique<VkSatellite>(device_, physical_, queue_, queueFamily_);
     if (!satellite_->init(renderPass_, globeSetLayout_, kSatVertexShader, sizeof kSatVertexShader, kSatFragmentShader,
                           sizeof kSatFragmentShader, error)) return false;
+    marks_ = std::make_unique<VkMarks>(device_, physical_);
+    if (!marks_->init(renderPass_, kMarksVertexShader, sizeof kMarksVertexShader, kMarksFragmentShader, sizeof kMarksFragmentShader,
+                      error)) return false;
     flyover_ = std::make_unique<VkFlyover>(device_, physical_, queue_, queueFamily_);
     if (!flyover_->init(renderPass_, kFlyoverMeshVertexShader, sizeof kFlyoverMeshVertexShader, kFlyoverMeshFragmentShader,
                         sizeof kFlyoverMeshFragmentShader, kFlyoverSplatVertexShader, sizeof kFlyoverSplatVertexShader,
@@ -1217,6 +1228,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     finishRecordPart(0);
     labels_->setGlobe(globeOn_?&globeView_:nullptr);   // globe labels re-project every frame (label_gpu.cpp draw)
     if(!labels_->prepare(f.cmd,frame_,frameNumber_,textTiles_,camera_,clock_,fades_,layoutChanged,stats.labels,error))return Result::Failed;
+    if(!marks_->prepare(f.cmd,frame_,marksFrame_,error))return Result::Failed;   // pin images + this frame's pin/line triangles
     finishRecordPart(1);
     labelRetry_=stats.labels.retry;layoutCamera_=camera_;layoutGlobe_=globeOn_;
     std::array<std::size_t, 2> buildingWork{};
@@ -1737,6 +1749,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     finishRecordPart(2);
     const VkRect2D textScissor{{0,0},extent_};vkCmdSetScissor(f.cmd,0,1,&textScissor);
     float textRotation[4];rotationFor(transform_,textRotation);labels_->draw(f.cmd,frame_,textRotation,stats.labels);
+    stats.batches+=marks_->draw(f.cmd,frame_,textRotation,extent_);   // app pins / route lines above the labels
     vkCmdEndRenderPass(f.cmd);
     if (timestamps_) vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamps_, frame_ * 2 + 1);
     if ((r = vkEndCommandBuffer(f.cmd)) != VK_SUCCESS) { error = vkError("vkEndCommandBuffer", r); return Result::Failed; }
