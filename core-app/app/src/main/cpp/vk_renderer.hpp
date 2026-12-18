@@ -119,6 +119,7 @@ public:
                     const char* source, std::string& error);
     bool hasTile(const TileId& id) const { return tiles_.count(id) != 0; }
     bool hasStyle(const TileId& id, int styleZoom) const;   // batches for exactly this style zoom exist
+    int frameStyleZoom() const { return lastFrameZoom_; }   // style zoom the last frame drew all tiles with (-1 = none yet)
     std::shared_ptr<const MeshStyle> styleOf(const TileId& id) const;
     // Stores batches for another style zoom; ignored (false) when the tile is gone or was replaced by a different mesh.
     bool setStyle(const TileId& id, const MeshStyle* owner, int styleZoom, std::vector<DrawBatch> batches);
@@ -328,6 +329,10 @@ private:
     bool timestampWritten_[2]{};
     double gpuMsMax_ = 0, gpuMsSum_ = 0;
     std::size_t gpuSamples_ = 0;
+    // Road style consistency (owner 2026-12-18 road flicker): frames per second, and how many drew base/road tiles with
+    // more than one style zoom; lastFrameZoom_ = the style zoom the last frame drew (core restyles tiles to it).
+    std::size_t styleFrames_ = 0, styleMixedFrames_ = 0;
+    int lastFrameZoom_ = -1;
     float density_ = 1.f;
     std::string description_;
 };

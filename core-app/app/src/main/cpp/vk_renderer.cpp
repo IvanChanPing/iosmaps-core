@@ -1299,6 +1299,31 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Each item uses its tile's batches for this style zoom, or the nearest style zoom it has (restyle still on its way):
         // a tile never disappears because its colours for the new zoom are not computed yet.
         auto& live=live_;live.clear();live.reserve(paintItems_.size());
+        std::uint32_t frameStyles = 0;   // style zooms base/road tiles drew this frame (per-second consistency line)
+        // Purpose: ONE style zoom for every map tile of a frame (owner 2026-12-18 "roads are inconsistent and flicker as I
+        // zoom"). Emulator trace (debug run 50385517516): at every style-zoom change all drawn tiles kept their old
+        // widths/colours until each tile's own restyle arrived, so neighbours showed old and new looks side by side for
+        // several frames. Now the frame uses the style zoom the most drawn tiles already have (all of them when possible),
+        // the one nearest this frame's zoom on a tie, so every tile switches in the same frame once the new one is everywhere
+        // (Google US8937627: "displayed using the old zoom level style information until ... the styles of each tile are
+        // updated in a coordinated fashion"). core.cpp pre-styles the neighbouring zooms so the switch is normally
+        // immediate. A tile without that zoom (just uploaded) still draws its own nearest style.
+        int frameZoom = styleZoom;
+        {
+            std::array<std::size_t, 24> have{};
+            for (const auto& item : paintItems_) {
+                const auto t = tiles_.find(item.id);
+                if (t == tiles_.end() || !t->second.buffer) continue;
+                for (const auto& s : t->second.styled) if (s.first >= 0 && s.first < 24) ++have[s.first];
+            }
+            int best = -1;
+            for (int z = 0; z < 24; ++z) {
+                if (!have[z]) continue;
+                if (best < 0 || have[z] > have[best] || (have[z] == have[best] && std::abs(z - styleZoom) < std::abs(best - styleZoom)))
+                    best = z;
+            }
+            if (best >= 0) frameZoom = best;
+        }
         // Globe (slice S1): each drawn tile gets one record (bending data, globe.cpp tileRecord) in this frame's storage
         // buffer, after a 16-byte header holding the horizon plane (globeHorizon). Record index = index in `live`.
         // OURS: detail streets (layer 2) and buildings (layer 3) stay off the globe; no flat screen-rectangle clip.
@@ -1325,16 +1350,19 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 std::memcpy(globeBytes + kGlobeHeaderBytes + live.size() * sizeof record, &record, sizeof record);
             }
             const auto& styled = it->second.styled;
-            auto pick = styled.find(styleZoom);
+            auto pick = styled.find(frameZoom);
             if (pick == styled.end()) {
                 pick = styled.begin();
                 for (auto s = styled.begin(); s != styled.end(); ++s)
-                    if (std::abs(s->first - styleZoom) < std::abs(pick->first - styleZoom)) pick = s;
+                    if (std::abs(s->first - frameZoom) < std::abs(pick->first - frameZoom)) pick = s;
             }
             it->second.lastFrame = frameNumber_;
+            if (item.id.layer <= 1 && pick->first >= 0 && pick->first < 32) frameStyles |= 1u << pick->first;
             live.push_back({&it->second, &item, sc, &pick->second->batches, &pick->second->visibility});
             ++stats.tiles;
         }
+        ++styleFrames_; if (__builtin_popcount(frameStyles) > 1) ++styleMixedFrames_;
+        lastFrameZoom_ = frameZoom;
         // Globe ground (item 5): one record per resident ground tile, after the map records (ground_gpu.hpp).
         groundDraw_.clear();
         landmarkMissing_.clear();   // item 13: rebuilt by this frame's landmark pass
@@ -1752,6 +1780,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                   commandCounts_[0], commandCounts_[1], commandCounts_[2], commandCounts_[3], commandCounts_[4], commandCounts_[5]);
         if (gpuSamples_) diag::log("vk gpu frame ms samples=%zu max=%.2f avg=%.2f", gpuSamples_, gpuMsMax_, gpuMsSum_ / gpuSamples_);
         gpuSamples_ = 0; gpuMsMax_ = gpuMsSum_ = 0;
+        // Road style consistency for this second: frames that drew base/road tiles with more than one style zoom.
+        if (styleFrames_) diag::log("map road styles frames=%zu mixed=%zu frame zoom=%d style zoom=%d",
+                                    styleFrames_, styleMixedFrames_, lastFrameZoom_, styleZoom);
+        styleFrames_ = styleMixedFrames_ = 0;
         commandCounts_.fill(0);
         recordSamples_ = 0;
         worstRecordMs_ = 0;

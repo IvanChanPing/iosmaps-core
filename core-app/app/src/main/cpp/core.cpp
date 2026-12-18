@@ -1998,11 +1998,18 @@ void renderLoop() {
                             queued = true;
                         }
                         // On screen: only its colours/widths for a new style zoom may be missing - restyle, never rebuild.
-                        if (e.work == Work::None && !renderer->hasStyle(id, targetZoom))
-                            if (auto st = renderer->styleOf(id)) {
-                                e.work = Work::Restyle;
-                                localJobs.push_back({id, Work::Restyle, targetZoom, std::move(st)});
-                                queued = true;
+                        // Also the style zoom the renderer is drawing all tiles with (a freshly loaded tile catches up to the
+                        // others), then the zooms on either side, so a zoom step finds every on-screen tile already styled and
+                        // the renderer switches all of them in the same frame (vk_renderer drawTiles frameZoom, owner 2026-12-18).
+                        if (e.work == Work::None)
+                            for (const int z : {targetZoom, renderer->frameStyleZoom(), targetZoom + 1, targetZoom - 1}) {
+                                if (z < 0 || z > 23 || renderer->hasStyle(id, z)) continue;
+                                if (auto st = renderer->styleOf(id)) {
+                                    e.work = Work::Restyle;
+                                    localJobs.push_back({id, Work::Restyle, z, std::move(st)});
+                                    queued = true;
+                                }
+                                break;
                             }
                     } else if (e.work == Work::None && !e.failed) {
                         if (e.raw) { e.work = Work::Build; localJobs.push_back({id, Work::Build, -1, nullptr}); }
