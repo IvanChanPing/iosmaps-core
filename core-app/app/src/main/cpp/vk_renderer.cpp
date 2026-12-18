@@ -1309,6 +1309,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // updated in a coordinated fashion"). core.cpp pre-styles the neighbouring zooms so the switch is normally
         // immediate. A tile without that zoom (just uploaded) still draws its own nearest style.
         int frameZoom = styleZoom;
+        std::array<std::size_t, 24> dbgHave{};   // DBG/roadflash
         {
             std::array<std::size_t, 24> have{};
             for (const auto& item : paintItems_) {
@@ -1323,7 +1324,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     best = z;
             }
             if (best >= 0) frameZoom = best;
+            dbgHave = have;   // DBG/roadflash
         }
+        // DBG/roadflash: per frame, which style zoom each base/road tile drew, and how many road batches (pass 1 casing,
+        // pass 2 fill) were submitted with this rule vs the build-32 rule (nearest to the camera style zoom).
+        std::array<int, 24> dbgPick{}; int dbgItems[6]{}; int dbgMiss = 0, dbgFading = 0;
+        std::size_t dbgRoadBatches = 0, dbgRoadVerts = 0, dbgOldBatches = 0, dbgOldVerts = 0;
         // Globe (slice S1): each drawn tile gets one record (bending data, globe.cpp tileRecord) in this frame's storage
         // buffer, after a 16-byte header holding the horizon plane (globeHorizon). Record index = index in `live`.
         // OURS: detail streets (layer 2) and buildings (layer 3) stay off the globe; no flat screen-rectangle clip.
@@ -1358,11 +1364,38 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             }
             it->second.lastFrame = frameNumber_;
             if (item.id.layer <= 1 && pick->first >= 0 && pick->first < 32) frameStyles |= 1u << pick->first;
+            if (item.id.layer < 6) ++dbgItems[item.id.layer];   // DBG/roadflash
+            if (item.id.layer <= 1) {   // DBG/roadflash
+                if (styled.find(frameZoom) == styled.end()) ++dbgMiss;
+                if (item.opacity < 1) ++dbgFading;
+                if (pick->first >= 0 && pick->first < 24) ++dbgPick[pick->first];
+                for (const auto& b : pick->second->batches) if (b.pass == 1 || b.pass == 2) { ++dbgRoadBatches; dbgRoadVerts += b.count; }
+                auto old = styled.find(styleZoom);
+                if (old == styled.end()) {
+                    old = styled.begin();
+                    for (auto s = styled.begin(); s != styled.end(); ++s)
+                        if (std::abs(s->first - styleZoom) < std::abs(old->first - styleZoom)) old = s;
+                }
+                for (const auto& b : old->second->batches) if (b.pass == 1 || b.pass == 2) { ++dbgOldBatches; dbgOldVerts += b.count; }
+            }
             live.push_back({&it->second, &item, sc, &pick->second->batches, &pick->second->visibility});
             ++stats.tiles;
         }
         ++styleFrames_; if (__builtin_popcount(frameStyles) > 1) ++styleMixedFrames_;
         lastFrameZoom_ = frameZoom;
+        {   // DBG/roadflash
+            char haveText[256] = "", pickText[256] = "";
+            std::size_t hn = 0, pn = 0;
+            for (int z = 0; z < 24; ++z) {
+                if (dbgHave[z] && hn < sizeof haveText) hn += std::snprintf(haveText + hn, sizeof haveText - hn, "%d:%zu,", z, dbgHave[z]);
+                if (dbgPick[z] && pn < sizeof pickText) pn += std::snprintf(pickText + pn, sizeof pickText - pn, "%d:%d,", z, dbgPick[z]);
+            }
+            diag::log("DBG/roadflash f=%llu zoom=%.3f styleZoom=%d frameZoom=%d have=%s picks=%s miss=%d fading=%d items=%d/%d/%d/%d/%d "
+                      "roadBatches=%zu roadVerts=%zu build32RuleBatches=%zu build32RuleVerts=%zu globe=%d",
+                      static_cast<unsigned long long>(frameNumber_), camera_.zoom, styleZoom, frameZoom, haveText, pickText, dbgMiss,
+                      dbgFading, dbgItems[0], dbgItems[1], dbgItems[2], dbgItems[3], dbgItems[4], dbgRoadBatches, dbgRoadVerts,
+                      dbgOldBatches, dbgOldVerts, globeOn_ ? 1 : 0);
+        }
         // Globe ground (item 5): one record per resident ground tile, after the map records (ground_gpu.hpp).
         groundDraw_.clear();
         landmarkMissing_.clear();   // item 13: rebuilt by this frame's landmark pass
