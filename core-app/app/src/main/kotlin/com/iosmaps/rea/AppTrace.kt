@@ -1,5 +1,7 @@
 package com.iosmaps.rea
 
+import com.iosmaps.core.BuildConfig
+
 import android.content.Context
 import android.os.Build
 import android.os.ProfilingResult

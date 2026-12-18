@@ -35,7 +35,9 @@ class IosMapsApp : Application() {
      *  {service_name="iosmaps-rea"}, traces -> /var/lib/docker/volumes/obs-stack_otel-queue/_data/traces.jsonl. */
     override fun onCreate() {
         super.onCreate()
-        DiagLog.rum = runCatching {
+        // Owner 2026-12-18 "doesn't slow down": the OpenTelemetry agent (frame/ANR/lifecycle instrumentation) is not
+        // started in iOS Maps Core; Core has its own uploaded log. ACRA above stays (only works on a crash).
+        if (false) DiagLog.rum = runCatching {
             OpenTelemetryRumInitializer.initialize(this) {
                 httpExport { baseUrl = BuildConfig.BOX_BASE + "/otlp" }
                 disableMetrics()

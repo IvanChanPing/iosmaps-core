@@ -341,6 +341,7 @@ class CoreMapOverlay(context: Context, private val map: CoreMap) : View(context)
     private var idleSent = true; private var fingerDown = false; private var loadedSent = false
     internal var cameraMoving = false
     private var xy = FloatArray(0)
+    private var pinLatLon = DoubleArray(0); private var pinXy = FloatArray(0)
     private val markerXy = HashMap<Marker, FloatArray>()
     private val lineXy = HashMap<Polyline, FloatArray>()
 
@@ -425,14 +426,16 @@ class CoreMapOverlay(context: Context, private val map: CoreMap) : View(context)
             paint.color = pl.color; paint.strokeWidth = pl.width
             canvas.drawPath(path, paint)
         }
-        val one = DoubleArray(2); val out = FloatArray(2)
-        for (m in map.markers.sortedBy { it.zIndex }) {
-            if (!m.isVisible || m.alpha <= 0f) continue
+        // All pins in ONE native projection call per frame (owner "doesn't slow down"), not one JNI call per pin.
+        val shown = map.markers.filter { it.isVisible && it.alpha > 0f && it.icon != null }.sortedBy { it.zIndex }
+        if (pinLatLon.size < shown.size * 2) { pinLatLon = DoubleArray(shown.size * 2); pinXy = FloatArray(shown.size * 2) }
+        shown.forEachIndexed { i, m -> pinLatLon[2 * i] = m.position.latitude; pinLatLon[2 * i + 1] = m.position.longitude }
+        if (shown.isNotEmpty()) NativeCore.project(pinLatLon.copyOf(shown.size * 2), pinXy)
+        for ((i, m) in shown.withIndex()) {
             val b = m.icon?.bitmap ?: continue
-            one[0] = m.position.latitude; one[1] = m.position.longitude
-            NativeCore.project(one, out)
+            val out = floatArrayOf(pinXy[2 * i], pinXy[2 * i + 1])
             if (out[0].isNaN()) continue
-            markerXy[m] = floatArrayOf(out[0], out[1])
+            markerXy[m] = out
             bmpPaint.alpha = (m.alpha.coerceIn(0f, 1f) * 255).toInt()
             matrix.reset()
             matrix.postTranslate(-m.u * b.width, -m.v * b.height)

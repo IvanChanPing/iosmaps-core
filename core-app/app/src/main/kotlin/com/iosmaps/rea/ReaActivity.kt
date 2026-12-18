@@ -127,9 +127,9 @@ abstract class ReaActivity : ComponentActivity() {
         DiagLog.enabled = BuildConfig.DIAG && getSharedPreferences("diag", MODE_PRIVATE).getBoolean("enabled", true)
         DiagLog.init(this); Outbox.kick(this)
         MapModeArt.preload(resources)
-        window.decorView.post { FrameTrace.startAlways(window) }
-        AppTrace.start(this, "onCreate")
-        MethodTrace.start(this, "onCreate")
+        // Owner 2026-12-18 "port it in a way that doesn't slow down": the REA app started a whole-app system trace,
+        // Java method sampling and an always-on frame tracer at every launch. Here they only run when switched on
+        // (hold the 3D button: MapChromeState.onPitchLongPress below).
         DiagLog.post("onCreate (iOS Maps Core host)")
         CrashTrace.install(this)
         MapsAppearance.load(this)
@@ -643,6 +643,7 @@ abstract class ReaActivity : ComponentActivity() {
             googleMap?.let { map ->
                 val goTo3D = !MapChromeState.buildings
                 applyPitch(map, goTo3D)
+                com.iosmaps.core.NativeCore.setBuildings3d(goTo3D)   // Core: raised buildings/Flyover only while 3D is on
                 MapChromeState.buildings = goTo3D
                 LiveTune.buildings3d = goTo3D; map.isBuildingsEnabled = goTo3D
                 DiagLog.post("pitch tap -> 3D=$goTo3D tilt=${map.cameraPosition.tilt} zoom=${map.cameraPosition.zoom}")

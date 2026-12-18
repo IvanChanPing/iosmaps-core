@@ -1,5 +1,7 @@
 package com.iosmaps.rea
 
+import com.iosmaps.core.BuildConfig
+
 import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
