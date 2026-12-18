@@ -297,6 +297,107 @@ std::vector<std::uint8_t> gunzipIfNeeded(std::vector<std::uint8_t> body) {
     return out;
 }
 
+SmoothNormals smoothNormals(const std::vector<float>& xyz, const std::vector<std::uint32_t>& indices) {
+    SmoothNormals out;
+    const std::size_t nv = xyz.size() / 3, nt = indices.size() / 3;
+    struct Face { double f[3], u[3]; bool valid; };
+    std::vector<Face> faces(nt);
+    for (std::size_t t = 0; t < nt; ++t) {
+        const float* a = &xyz[3 * std::size_t(indices[3 * t])];
+        const float* b = &xyz[3 * std::size_t(indices[3 * t + 1])];
+        const float* c = &xyz[3 * std::size_t(indices[3 * t + 2])];
+        const double e1[3] = {double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2]};
+        const double e2[3] = {double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2]};
+        Face& f = faces[t];
+        f.f[0] = e1[1] * e2[2] - e1[2] * e2[1]; f.f[1] = e1[2] * e2[0] - e1[0] * e2[2]; f.f[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        const double l2 = f.f[0] * f.f[0] + f.f[1] * f.f[1] + f.f[2] * f.f[2];
+        f.valid = l2 >= 1e-12;
+        const double inv = l2 > 0 ? 1 / std::sqrt(l2) : 0;
+        for (int k = 0; k < 3; ++k) f.u[k] = f.f[k] * inv;
+    }
+    // Vertex -> incident (face, corner) list.
+    std::vector<std::uint32_t> start(nv + 1, 0), slot(nt * 3);
+    for (std::size_t i = 0; i < nt * 3; ++i) ++start[indices[i] + 1];
+    for (std::size_t v = 0; v < nv; ++v) start[v + 1] += start[v];
+    std::vector<std::uint32_t> fill(start.begin(), start.end() - 1);
+    for (std::size_t i = 0; i < nt * 3; ++i) slot[fill[indices[i]]++] = std::uint32_t(i);
+    const double split = std::cos(4.5 * 3.14159265358979323846 / 180), merge = std::cos(3.0 * 3.14159265358979323846 / 180);
+    out.indices.assign(nt * 3, 0);
+    std::vector<int> parent;
+    std::vector<int> groupOf;
+    std::vector<std::array<double, 3>> sums;
+    for (std::size_t v = 0; v < nv; ++v) {
+        const std::uint32_t* inc = slot.data() + start[v];
+        const int k = int(start[v + 1] - start[v]);
+        if (k == 0) continue;
+        parent.resize(std::size_t(k));
+        for (int i = 0; i < k; ++i) parent[std::size_t(i)] = i;
+        const auto find = [&](int i) { while (parent[std::size_t(i)] != i) i = parent[std::size_t(i)] = parent[std::size_t(parent[std::size_t(i)])]; return i; };
+        for (int i = 0; i < k; ++i)
+            for (int j = i + 1; j < k; ++j) {
+                const std::size_t ti = inc[i] / 3, tj = inc[j] / 3;
+                const Face& a = faces[ti]; const Face& b = faces[tj];
+                if (!a.valid || !b.valid) continue;
+                // Edge-adjacent through v: the two faces share a second vertex.
+                bool shared = false;
+                for (int x = 0; x < 3 && !shared; ++x)
+                    for (int y = 0; y < 3 && !shared; ++y) {
+                        const std::uint32_t va = indices[3 * ti + std::size_t(x)], vb = indices[3 * tj + std::size_t(y)];
+                        shared = va == vb && va != v;
+                    }
+                if (!shared) continue;
+                if (a.u[0] * b.u[0] + a.u[1] * b.u[1] + a.u[2] * b.u[2] < split) continue;
+                parent[std::size_t(find(i))] = find(j);
+            }
+        groupOf.assign(std::size_t(k), -1);
+        sums.clear();
+        std::vector<int> rootGroup(std::size_t(k), -1);
+        for (int i = 0; i < k; ++i) {
+            const int r = find(i);
+            if (rootGroup[std::size_t(r)] < 0) { rootGroup[std::size_t(r)] = int(sums.size()); sums.push_back({0, 0, 0}); }
+            const int g = rootGroup[std::size_t(r)];
+            groupOf[std::size_t(i)] = g;
+            const Face& f = faces[inc[i] / 3];
+            for (int c = 0; c < 3; ++c) sums[std::size_t(g)][std::size_t(c)] += f.f[c];
+        }
+        const std::size_t base = out.source.size();
+        for (std::size_t g = 0; g < sums.size(); ++g) {
+            std::array<double, 3> n = sums[g];
+            const double lg = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            for (std::size_t h = 0; h < sums.size(); ++h) {
+                if (h == g || lg == 0) continue;
+                const double lh = std::sqrt(sums[h][0] * sums[h][0] + sums[h][1] * sums[h][1] + sums[h][2] * sums[h][2]);
+                if (lh == 0) continue;
+                const double d = (sums[g][0] * sums[h][0] + sums[g][1] * sums[h][1] + sums[g][2] * sums[h][2]) / (lg * lh);
+                if (d > merge) for (int c = 0; c < 3; ++c) n[std::size_t(c)] += sums[h][std::size_t(c)];
+            }
+            const double l2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+            std::array<float, 3> unit{0, 0, 1};
+            if (l2 > 1e-9) { const double inv = 1 / std::sqrt(l2); unit = {float(n[0] * inv), float(n[1] * inv), float(n[2] * inv)}; }
+            out.source.push_back(std::uint32_t(v));
+            out.normal.push_back(unit);
+        }
+        for (int i = 0; i < k; ++i) out.indices[inc[i]] = std::uint32_t(base + std::size_t(groupOf[std::size_t(i)]));
+    }
+    return out;
+}
+
+void packNormal(const std::array<float, 3>& n, std::uint16_t& nx, std::uint16_t& ny) {
+    const float d = std::max(1.f + n[2], 1e-3f);   // OURS guard: a straight-down normal never occurs on terrain
+    nx = toHalf(0.5f + 0.2812623f * n[0] / d);
+    ny = toHalf(0.5f + 0.2812623f * n[1] / d);
+}
+
+float groundElevationScale(double zoom) {
+    // VectorKit 24B156 groundSettings.json groundElevationScale, levels 1..20, lerped between integer levels (ElevationLogic
+    // 0x1b655b5dc, memory reference_ios_ground_elevation_scale_2026_12_08).
+    static const float table[20] = {14, 9, 7, 5, 3.25f, 2.5f, 1.5f, 1.4f, 1.35f, 1.3f, 1.25f, 1.25f, 1.25f, 1.25f, 1.25f, 1.15f, 1, 1, 1, 1};
+    const double z = std::clamp(zoom, 1.0, 20.0);
+    const int i = std::min(int(std::floor(z)), 19);
+    const double t = z - i;
+    return float(table[i - 1] + (i < 20 ? (table[std::min(i, 19)] - table[i - 1]) * t : 0.0));
+}
+
 std::vector<std::uint64_t> groundMaterialIds(const std::uint8_t* vmp4, std::size_t size) {
     const auto ch155 = readTileChapter(vmp4, size, 155);
     if (ch155.empty()) return {};
@@ -326,24 +427,53 @@ GroundTile buildGroundTile(const std::uint8_t* vmp4, std::size_t size, const std
         if (m.material_id >= 256) { ++out.skippedDirect; continue; }
         const std::size_t n = m.vertices.size() / 2;
         if (n == 0 || m.indices.empty()) continue;
-        if (n > 65536) throw Error("ground mesh exceeds 16-bit indices");
-        GroundTile::Draw d;
-        d.firstIndex = std::uint32_t(out.indices.size());
-        d.indexCount = std::uint32_t(m.indices.size());
-        d.vertexOffset = std::int32_t(out.vertices.size());
+        // Item 5b L2: Apple's smooth-group terrain normals from (x, y, Z); a vertex on a crease becomes one vertex per group, so
+        // a mesh can outgrow 16-bit indices: it is cut into draws of at most 65535 vertices (OURS).
+        std::vector<float> xyz(n * 3);
         for (std::size_t v = 0; v < n; ++v) {
-            GroundVertex g{};
-            for (int a = 0; a < 2; ++a) {
-                const float q = (m.vertices[v * 2 + a] - out.quant[2 + a]) / out.quant[a];
-                (a ? g.y : g.x) = std::int16_t(std::lround(std::clamp(q, -1.f, 1.f) * 32767.f));
-            }
-            const float depth = m.depth.empty() ? 0.f : m.depth[v];
-            if (depth > 0) ++out.depthVertices;
-            g.depth = toHalf(depth);
-            out.vertices.push_back(g);
+            xyz[3 * v] = m.vertices[2 * v]; xyz[3 * v + 1] = m.vertices[2 * v + 1];
+            xyz[3 * v + 2] = m.vertex_z.size() == n ? m.vertex_z[v] : 0.f;
         }
-        for (const auto i : m.indices) out.indices.push_back(std::uint16_t(i));
-        out.draws.push_back(d);
+        const SmoothNormals sn = smoothNormals(xyz, m.indices);
+        out.normalSplits += sn.source.size() - n;
+        std::vector<std::int32_t> local(sn.source.size(), -1);
+        std::vector<std::uint32_t> used;
+        GroundTile::Draw d;
+        const auto flush = [&] {
+            d.indexCount = std::uint32_t(out.indices.size()) - d.firstIndex;
+            if (d.indexCount) out.draws.push_back(d);
+            for (const auto u : used) local[u] = -1;
+            used.clear();
+        };
+        d.firstIndex = std::uint32_t(out.indices.size()); d.vertexOffset = std::int32_t(out.vertices.size());
+        for (std::size_t t = 0; t + 2 < sn.indices.size(); t += 3) {
+            std::size_t fresh = 0;
+            for (int c = 0; c < 3; ++c) if (local[sn.indices[t + std::size_t(c)]] < 0) ++fresh;
+            if (used.size() + fresh > 65535) {
+                flush();
+                d.firstIndex = std::uint32_t(out.indices.size()); d.vertexOffset = std::int32_t(out.vertices.size());
+            }
+            for (int c = 0; c < 3; ++c) {
+                const std::uint32_t o = sn.indices[t + std::size_t(c)];
+                if (local[o] < 0) {
+                    local[o] = std::int32_t(used.size());
+                    used.push_back(o);
+                    const std::uint32_t v = sn.source[o];
+                    GroundVertex g{};
+                    for (int a = 0; a < 2; ++a) {
+                        const float q = (m.vertices[v * 2 + a] - out.quant[2 + a]) / out.quant[a];
+                        (a ? g.y : g.x) = std::int16_t(std::lround(std::clamp(q, -1.f, 1.f) * 32767.f));
+                    }
+                    const float depth = m.depth.empty() ? 0.f : m.depth[v];
+                    if (depth > 0) ++out.depthVertices;
+                    g.depth = toHalf(depth);
+                    packNormal(sn.normal[o], g.nx, g.ny);
+                    out.vertices.push_back(g);
+                }
+                out.indices.push_back(std::uint16_t(local[o]));
+            }
+        }
+        flush();
     }
     // Climate (chapter 154 twice): r = 153 temperature, g = 154; both must share one size (they did on every real tile).
     const ClimateRaster* temperature = nullptr; const ClimateRaster* other = nullptr;

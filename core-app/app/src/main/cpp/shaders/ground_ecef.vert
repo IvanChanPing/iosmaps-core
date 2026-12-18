@@ -28,6 +28,8 @@ layout(location = 2) in vec2 depthPair;   // x = depth metres (half float), y = 
 layout(location = 0) out vec2 uv;
 layout(location = 1) out float waterDepth;
 layout(location = 2) out float direct;
+layout(location = 3) out vec3 ambient;   // style 79 always looks up +Z (Codex light summary line 13)
+layout(set = 1, binding = 4) uniform samplerCube skyGrey;
 
 
 // Day lighting (item 5b, slice L1: flat normals): DaVinci::ground_base_vertex direct term D = half(219/255 -> linear 0.70849609375)
@@ -45,7 +47,8 @@ void main() {
     TileRecord r = records[int(pc.view.x)];
     uv = texcoord;
     waterDepth = depthPair.x;
-    direct = dayDirect(r, position.xyz);   // boxRecord: (pos - (-c/h)) * h = ECEF position -> radial normal
+    direct = dayDirect(r, position.xyz);
+    ambient = 0.60400390625 * textureLod(skyGrey, vec3(0.0, 0.0, 1.0), 0.0).rgb;   // boxRecord: (pos - (-c/h)) * h = ECEF position -> radial normal
     vec4 clip = r.mvp * vec4(position.xyz, 1.0);
     clip.z = clip.w - dot(horizon, clip);
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);

@@ -17,10 +17,10 @@ layout(set = 1, binding = 0) uniform sampler2D styleIndex;
 layout(set = 1, binding = 1) uniform sampler2D climate;
 layout(set = 1, binding = 2) uniform sampler2D palette;
 layout(set = 1, binding = 3) uniform sampler2D ramp;
-layout(set = 1, binding = 4) uniform samplerCube skyGrey;   // sky20Grey ambient cube, linear texels (VkGround init)
 layout(location = 0) in vec2 uv;
 layout(location = 1) in float waterDepth;
 layout(location = 2) in float direct;
+layout(location = 3) in vec3 ambient;   // I, computed per vertex (ground.vert / ground_ecef.vert)
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -42,7 +42,6 @@ void main() {
     // Lighting (item 5b): palette and ramp are LINEAR (ground.hpp). I = half(204/255 -> linear 0.60400390625) * sky20Grey(lookup);
     // flat ground looks up +Z (rotation by the 240 deg azimuth keeps +Z). out = albedo * (D + I), then sRGB-encode once for the
     // UNORM swapchain (Codex conflict answer lines 12-13; glow/fog off for material draws).
-    vec3 ambient = 0.60400390625 * textureLod(skyGrey, vec3(0.0, 0.0, 1.0), 0.0).rgb;
     vec3 lin = clamp(p.rgb * (direct + ambient), 0.0, 1.0);
     vec3 enc = mix(12.92 * lin, 1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), lin));
     outColor = vec4(enc, pc.line.w);

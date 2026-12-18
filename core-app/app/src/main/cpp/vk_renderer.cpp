@@ -58,6 +58,13 @@ const std::uint32_t kSatVertexShader[] =
 const std::uint32_t kSatFragmentShader[] =
 #include "sat.frag.inc"
 ;
+// Item 5b L2 globe hill shading, Standard day globe (Codex tmp/codex-l2-elev-summary.md, VectorKit 24B156): VKMapView terrain
+// mode defaults to 0, so DaVinciTransitionManager's e = 0 and elevated = 0 persist (0x1b68d8834, 0x1b66b161c); f starts at 1
+// (0x1b66c8eb8); FC9 = elevated ? mesh+0x93 : 1 = 1 (0x1b7511d6c), so ground normals are used unscaled (w bypassed) and the
+// e-transition mix is off. OURS: the default radial lift Z * T * W is not drawn (W = context+0x14 unmeasured; Everest would rise
+// ~0.14 % of the Earth radius at globe zoom).
+constexpr float kGroundElevationE = 0.f, kGroundElevationF = 1.f;
+constexpr bool kGroundPreserveHeight = true;
 const std::uint32_t kLandmarkVertexShader[] =
 #include "landmark.vert.inc"
 ;
@@ -1504,7 +1511,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             setScissor(full);
             double light[3];
             globe::dayLight(camera_.cx, camera_.cy, light);   // item 5b: Daytime Explore sun at the snapped camera centre
-            ground_->draw(f.cmd, groundDraw_, push.rotation, light, frameNumber_);
+            // Item 5b L2 hill shading: normal z weight w = 1 / max(0.01, e (1 + (g - 1) f)) (VectorKit 24B156 ElevationLogic
+            // 0x1b655b9e8..badc), g = groundElevationScale at the iOS centre zoom; e, f, FC9 per kGroundElevation* below.
+            const float g = ground::groundElevationScale(globeView_.centreZoomIos);
+            const float w = 1.f / std::max(0.01f, kGroundElevationE * (1.f + (g - 1.f) * kGroundElevationF));
+            ground_->draw(f.cmd, groundDraw_, push.rotation, light, frameNumber_, w, kGroundPreserveHeight);
             bound = VK_NULL_HANDLE; current = nullptr; havePush = false;
         }
         // Purpose: detailed land cover replaces coarse land colours without covering streets at high zoom.

@@ -257,6 +257,7 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
                                 local[v] = std::uint32_t(s.vertices.size() / 2);
                                 s.vertices.push_back((xyOffset + tm.positions[v][0]) * xyScale);
                                 s.vertices.push_back((xyOffset + tm.positions[v][1]) * xyScale);
+                                s.vertex_z.push_back(height(std::int32_t(tm.positions[v][2])));
                                 }
                                 if (depthAttr && (flags & 4)) {
                                     const bool present = depthAttr->present.empty() || depthAttr->present[v];

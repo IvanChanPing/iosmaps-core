@@ -51,6 +51,7 @@ bool VkGround::init(VkRenderPass renderPass, VkDescriptorSetLayout records, cons
     {
         VkDescriptorSetLayoutBinding b[5];
         for (std::uint32_t i = 0; i < 5; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        b[4].stageFlags |= VK_SHADER_STAGE_VERTEX_BIT;   // item 5b L2: sky20Grey ambient is sampled per vertex (ground.vert)
         VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; si.bindingCount = 5; si.pBindings = b;
         if ((r = vkCreateDescriptorSetLayout(device_, &si, nullptr, &texLayout_)) != VK_SUCCESS) { error = vkFail("ground set layout", r); return false; }
     }
@@ -75,10 +76,12 @@ bool VkGround::init(VkRenderPass renderPass, VkDescriptorSetLayout records, cons
     }
     // GroundVertex: SNORM x, y then half-float depth + pad (R16G16_SFLOAT is a mandatory vertex-buffer format).
     VkVertexInputBindingDescription binding{0, sizeof(ground::GroundVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription attrs[2] = {{0, 0, VK_FORMAT_R16G16_SNORM, 0}, {1, 0, VK_FORMAT_R16G16_SFLOAT, 4}};
+    // + half2 packed terrain normal at 8 (item 5b L2).
+    VkVertexInputAttributeDescription attrs[3] = {{0, 0, VK_FORMAT_R16G16_SNORM, 0}, {1, 0, VK_FORMAT_R16G16_SFLOAT, 4},
+                                                  {3, 0, VK_FORMAT_R16G16_SFLOAT, 8}};
     VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vin.vertexBindingDescriptionCount = 1; vin.pVertexBindingDescriptions = &binding;
-    vin.vertexAttributeDescriptionCount = 2; vin.pVertexAttributeDescriptions = attrs;
+    vin.vertexAttributeDescriptionCount = 3; vin.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vp.viewportCount = 1; vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -353,7 +356,7 @@ bool VkGround::upload(const TileKey& key, const ground::GroundTile& g, std::uint
 }
 
 std::size_t VkGround::draw(VkCommandBuffer cmd, const std::vector<std::pair<TileKey, std::uint32_t>>& tiles, const float rotation[4],
-                           const double lightEcef[3], std::uint64_t frame) {
+                           const double lightEcef[3], std::uint64_t frame, float normalW, bool preserveHeight) {
     std::size_t drawn = 0;
     VkPipeline bound = VK_NULL_HANDLE;
     for (const auto& [key, record] : tiles) {
@@ -371,6 +374,7 @@ std::size_t VkGround::draw(VkCommandBuffer cmd, const std::vector<std::pair<Tile
         std::copy(rotation, rotation + 4, p.rotation);
         std::copy(t.params, t.params + 4, p.color);
         p.line[3] = 1.f;
+        p.line[0] = normalW; p.line[1] = preserveHeight ? 1.f : 0.f;   // item 5b L2 (ground.vert terrainNormal)
         p.view[0] = static_cast<float>(record);
         if (t.ecef) for (int k = 0; k < 3; ++k) p.stripe[k] = static_cast<float>(lightEcef[k]);   // box axes = ECEF
         else globe::lightInTile(key, lightEcef, p.stripe);

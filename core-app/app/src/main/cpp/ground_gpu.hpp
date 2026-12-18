@@ -37,7 +37,7 @@ public:
     // 96-byte map push block (rotation used, the rest overwritten per tile). Returns the number of tiles drawn.
     // lightEcef = globe::dayLight for this frame (per-tile frame conversion inside).
     std::size_t draw(VkCommandBuffer cmd, const std::vector<std::pair<TileKey, std::uint32_t>>& tiles, const float rotation[4],
-                     const double lightEcef[3], std::uint64_t frame);
+                     const double lightEcef[3], std::uint64_t frame, float normalW = 1.f, bool preserveHeight = false);
     // Drops least recently drawn tiles beyond `keep` tiles or `budget` bytes (never one drawn in the last 2 frames).
     void evict(std::size_t keep, std::size_t budget, std::uint64_t frame);
     void trim(std::uint64_t frame);             // drops every tile (onTrimMemory / background)

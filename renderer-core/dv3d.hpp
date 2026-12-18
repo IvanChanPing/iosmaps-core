@@ -28,6 +28,9 @@ struct SurfaceMesh {
     // bias + q)) * scale, powf(base, t) when base > 1; absent sample = 0), empty when the tile carries no depth.
     std::uint64_t material_id = 0;
     std::vector<float> vertices, depth;
+    // Indexed (non-ECEF) output only: per-vertex tile-local Z, same height() contract as triangle_z (metres / z_div). Globe
+    // ground hill shading (item 5b L2) computes Apple's smooth-group normals from (x, y, Z) (Codex light summary lines 4-6).
+    std::vector<float> vertex_z;
     std::vector<std::uint32_t> indices;
     // ECEF coordinate mode (style-79 polar caps, dv3d.cpp): indexed vertices are x,y,z ECEF metres in ecef_xyz instead of
     // `vertices`; indices and depth refer to them.

@@ -76,8 +76,27 @@ std::array<float, 3> rampColour(const Ramp& r, float depthMetres);
 // (r = attr 153, g = attr 154; empty = climate off), RGBA8 palette (Palette layout), 256 x 1 RGBA8 water ramp.
 // Only raster-material meshes (id < 256) are kept; direct-material meshes are skipped (hidden ones per key 11; visible
 // direct materials are not drawn yet, OURS, counted in skippedDirect).
-struct GroundVertex { std::int16_t x, y; std::uint16_t depth, pad; };
-static_assert(sizeof(GroundVertex) == 8, "8-byte ground vertex");
+// Item 5b L2 (hill shading): nx, ny = the vertex's smooth-group terrain normal packed like DaVinci ground (0x1b65f420c):
+// half2 p = 0.5 + 0.2812623 * N.xy / (1 + N.z), N in the un-bent tile frame (x east, y north, z up). 12 bytes (iOS also
+// carries a half2 normal per ground vertex).
+struct GroundVertex { std::int16_t x, y; std::uint16_t depth, pad; std::uint16_t nx, ny; };
+static_assert(sizeof(GroundVertex) == 12, "12-byte ground vertex");
+// Apple's ground smooth normals (Codex light summary lines 5-7, VectorKit 24B156 0x1b65fe608..0x1b65ff274) for one indexed mesh:
+// per triangle F = cross(B - A, C - A) (invalid when dot(F, F) < 1e-12); at each vertex the incident faces split into smooth
+// groups wherever two edge-adjacent faces differ by more than 4.5 degrees or one is invalid; a group's normal = the sum of its
+// raw crosses plus every other group at that vertex whose summed normal is within 3 degrees (bias 0.95), +Z when the squared
+// length <= 1e-9. Each (vertex, group) becomes its own output vertex. xyz = 3 floats per input vertex (tile units).
+struct SmoothNormals {
+    std::vector<std::uint32_t> source;              // output vertex -> input vertex
+    std::vector<std::array<float, 3>> normal;       // output vertex normal
+    std::vector<std::uint32_t> indices;             // triangles on output vertices
+};
+SmoothNormals smoothNormals(const std::vector<float>& xyz, const std::vector<std::uint32_t>& indices);
+// half2 packing of a unit normal (see GroundVertex).
+void packNormal(const std::array<float, 3>& n, std::uint16_t& nx, std::uint16_t& ny);
+// VectorKit 24B156 groundSettings.json groundElevationScale (14, 9, 7, 5, 3.25, 2.5, 1.5, 1.4, 1.35, 1.3, 1.25 x5, 1.15, 1 ...
+// at levels 1..20) lerped at a continuous zoom (ElevationLogic 0x1b655b5dc).
+float groundElevationScale(double zoom);
 // Style-79 polar cap vertex (item 5c): ECEF position as SNORM16 in the tile's box (GroundTile::box), raster texture coordinate
 // as UNORM16 (cube-face mapping, buildPoleTile), half-float depth metres. OURS: 16-bit box quantisation (~9 m steps on a
 // 560 km cap cell, invisible at globe zooms) where GeoServices keeps float metres.
@@ -96,7 +115,7 @@ struct GroundTile {
     int paletteW = 0, paletteH = 0; std::vector<std::uint8_t> palette;
     bool hasRamp = false; float rampLo = 0, rampHi = 1;
     std::array<std::uint8_t, 256 * 4> ramp{};
-    std::size_t skippedDirect = 0, missingMaterials = 0, depthVertices = 0;
+    std::size_t skippedDirect = 0, missingMaterials = 0, depthVertices = 0, normalSplits = 0;
     // Style-79 pole tile (buildPoleTile): vertices are in poleVertices, box = ECEF centre (0..2) + half extents (3..5) metres.
     bool ecef = false;
     std::vector<PoleVertex> poleVertices;
