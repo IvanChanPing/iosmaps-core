@@ -49,7 +49,10 @@ internal object PlatformGlyphs {
      * centred in the widest advance, with shared line metrics and baseline-relative glyph positions.
      * No invented wrap width or line-count limit. Visual: authored caption lines stay together around
      * one anchor. Verification: Actions paragraph/Bidi/colour-glyph metadata assertions. */
-    fun shape(text: String, paint: Paint, wrap: Int = 0): ByteBuffer? {
+    /** expansion: VectorKit PID119 spread in shaping units (glyph k of a line moves right by k x expansion before the line is
+     *  measured and centred, 0x1b68f3c1c); lineFactor: PID402 x 0.01 (line box B = max(lineFactor x 32, line height + onePoint),
+     *  lines 0.95 B apart, 0x1b697552c / 0x1b729f324; 0 keeps the font's own line height). Item 8c, Codex 2026-12-18. */
+    fun shape(text: String, paint: Paint, wrap: Int = 0, expansion: Float = 0f, lineFactor: Float = 0f, onePoint: Float = 0f): ByteBuffer? {
         if(text.isEmpty()) return null
         // Authored U+001E paragraphs first, then VectorKit's caption wrapping inside each (wrap glyph limit, 0 = none).
         val paragraphs=SourceLineBreaks.paragraphs(text).flatMap { SourceLineBreaks.wrap(it,wrap) }
@@ -73,21 +76,26 @@ internal object PlatformGlyphs {
                 widths[line]+=shaped.advance
             }
         }
+        if(expansion>0) for(line in paragraphs.indices) {
+            val end=if(line+1<starts.size) starts[line+1] else glyphs.size
+            if(end-starts[line]>1) widths[line]+=(end-starts[line]-1)*expansion
+        }
         val advance=widths.maxOrNull()?:0f
         if(advance<=0||glyphs.isEmpty()) return null
         require(advance.isFinite()&&glyphs.size<=4096)
         val lineHeight=descent-ascent
+        val pitch=if(lineFactor>0) 0.95f*maxOf(lineFactor*paint.textSize,lineHeight+onePoint) else lineHeight
         for(line in paragraphs.indices) {
             val end=if(line+1<starts.size) starts[line+1] else glyphs.size
             for(i in starts[line] until end) {
                 val glyph=glyphs[i]
-                glyphs[i]=glyph.copy(x=glyph.x+(advance-widths[line])/2,y=glyph.y+line*lineHeight)
+                glyphs[i]=glyph.copy(x=glyph.x+(i-starts[line])*expansion+(advance-widths[line])/2,y=glyph.y+line*pitch)
             }
         }
         val cuts=(listOf(0f)+glyphs.map { it.x.coerceIn(0f,advance) }+advance).distinct().sorted()
         return ByteBuffer.allocateDirect(32+cuts.size*4+glyphs.size*16).order(ByteOrder.LITTLE_ENDIAN).apply {
             putInt(0x314e5552);putInt(glyphs.size);putInt(cuts.size);putFloat(advance)
-            putFloat(lineHeight*paragraphs.size);putFloat(-ascent);putFloat(paint.fontMetrics.top);putInt(paragraphs.size)
+            putFloat(lineHeight+pitch*(paragraphs.size-1));putFloat(-ascent);putFloat(paint.fontMetrics.top);putInt(paragraphs.size)
             for(cut in cuts) putFloat(cut)
             for(glyph in glyphs) { putInt(glyph.font);putInt(glyph.id);putFloat(glyph.x);putFloat(glyph.y) }
             flip()

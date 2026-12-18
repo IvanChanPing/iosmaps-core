@@ -45,7 +45,9 @@ internal object MapTextPlatform {
      * generateGlyphInfosAndPositions adds CoreText feature type 38 selector 1 for it, and the iOS 26 Midtown shot's
      * GRAMERCY/KOREATOWN letter positions fit SF smcp+c2sc at opsz 17 within 0.6 px (plain capitals: 5-10 px off).
      * Visual: iOS spaced small-caps neighbourhood/street names. Verification: TextContractTest small-caps/opsz checks. */
-    @JvmStatic fun shape(font: Int,stretch: Float,source: String,uppercase: Boolean,pointBucket: Int=12,wrap: Int=0): ByteBuffer? {
+    /** expansion (Apple PID119, points) and lineFactor (PID402 x 0.01, 0 = none): globe continent/ocean captions, item 8c. */
+    @JvmStatic fun shape(font: Int,stretch: Float,source: String,uppercase: Boolean,pointBucket: Int=12,wrap: Int=0,
+                         expansion: Float=0f,lineFactor: Float=0f): ByteBuffer? {
         worker();val text=source
         if(text.isEmpty()) return null
         val face=if(font>=10000) LabelAppearanceBook.Face(CoreShields.face(font),1f) else book.face(font,pointBucket)
@@ -54,7 +56,10 @@ internal object MapTextPlatform {
             letterSpacing=if(font>=10000) 0f else SfProTracking.em(pointBucket.toFloat())
             if(uppercase) fontFeatureSettings="'smcp', 'c2sc'"
         }
-        return PlatformGlyphs.shape(text,paint,wrap)
+        // 32 shaping units = pointBucket points, so one point = 32 / pointBucket units (OURS: the optical bucket stands in for
+        // VectorKit's fitted size).
+        val unitsPerPoint=32f/pointBucket.coerceAtLeast(1)
+        return PlatformGlyphs.shape(text,paint,wrap,expansion*unitsPerPoint,lineFactor,unitsPerPoint)
     }
     /** Raster-worker boundary: FILL bitmaps, no stroked halo or Java pixel-array copies.
      * Native locks both buffers, writes RG8 once, then closes the owner. Font/glyph identity owns the

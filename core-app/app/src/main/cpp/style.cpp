@@ -416,7 +416,9 @@ Attrs Sheet::textAttributes(const Attrs& attrs){
         auto i=std::lower_bound(line.begin(),line.end(),key,[](const auto& a,auto b){return a.first<b;});
         if(i==line.end()||i->first!=key)line.insert(i,{key,0});else if(!onlyAbsent)i->second=0;
     };
-    set(65612,true);set(65594,false);return line;
+    // 65542 = 0 when absent (item 8c, Codex 2026-12-18): without it the continent/ocean styles match 5152/5136 and lose PID119
+    // (VERIFIED 0x1b6b96ad8); 0 is the value that reproduces the iOS globe frame (INFERRED: the English plist integer is unmeasured).
+    set(65612,true);set(65594,false);set(65542,true);return line;
 }
 
 std::array<float,2> Sheet::labelBounds(int style,const Attrs& attrs) const {

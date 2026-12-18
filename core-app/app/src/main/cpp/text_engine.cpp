@@ -96,9 +96,9 @@ struct Runs {
     }
 } runs;
 
-std::shared_ptr<const Word> shapeRun(JNIEnv* e,const std::string& key,int font,float stretch,const std::string& text,bool upper,int pointBucket,int wrap,bool& made){
+std::shared_ptr<const Word> shapeRun(JNIEnv* e,const std::string& key,int font,float stretch,const std::string& text,bool upper,int pointBucket,int wrap,bool& made,float expansion,float lineFactor){
     return runs.get(key,[&]()->std::shared_ptr<const Word>{
-        auto input=managed(e,text);auto packet=e->CallStaticObjectMethod(platform,shapeMethod,font,stretch,input,upper?JNI_TRUE:JNI_FALSE,pointBucket,wrap);
+        auto input=managed(e,text);auto packet=e->CallStaticObjectMethod(platform,shapeMethod,font,stretch,input,upper?JNI_TRUE:JNI_FALSE,pointBucket,wrap,expansion,lineFactor);
         e->DeleteLocalRef(input);checked(e,"platform shape run");if(!packet)return {};
         const auto size=e->GetDirectBufferCapacity(packet);const auto* data=static_cast<const std::uint8_t*>(e->GetDirectBufferAddress(packet));
         if(!data||size<32)throw std::runtime_error("run metadata header");
@@ -134,9 +134,10 @@ std::shared_ptr<const ShieldRecipe> shieldRecipe(JNIEnv* e,const std::string& pa
 }
 std::uint32_t bits(float f){std::uint32_t v;std::memcpy(&v,&f,4);return v;}
 // Case and optical point bucket belong to the run key; only its worker producer enters Kotlin.
-std::shared_ptr<const Word> word(JNIEnv* e,int font,float stretch,const std::string& text,int kind,bool& made,bool uppercase,int pointBucket,int wrap=0){
-    const std::string key=std::to_string(kind)+":"+std::to_string(font)+":"+std::to_string(bits(stretch))+":"+std::to_string(pointBucket)+":w"+std::to_string(wrap)+":"+(uppercase?"upper:":"source:")+text;
-    if(kind==0)return shapeRun(e,key,font,stretch,text,uppercase,pointBucket,wrap,made);
+std::shared_ptr<const Word> word(JNIEnv* e,int font,float stretch,const std::string& text,int kind,bool& made,bool uppercase,int pointBucket,int wrap=0,float expansion=0,float lineFactor=0){
+    std::string key=std::to_string(kind)+":"+std::to_string(font)+":"+std::to_string(bits(stretch))+":"+std::to_string(pointBucket)+":w"+std::to_string(wrap)+":"+(uppercase?"upper:":"source:")+text;
+    if(expansion!=0||lineFactor!=0)key+=":x"+std::to_string(bits(expansion))+":l"+std::to_string(bits(lineFactor));
+    if(kind==0)return shapeRun(e,key,font,stretch,text,uppercase,pointBucket,wrap,made,expansion,lineFactor);
     return artworkImages.get(key,[&]()->std::shared_ptr<const Word>{
         jstring input=managed(e,text);
         jobject packet=e->CallStaticObjectMethod(platform,rasterMethod,font,stretch,input,kind,uppercase?JNI_TRUE:JNI_FALSE);e->DeleteLocalRef(input);checked(e,"platform word raster");
@@ -193,6 +194,11 @@ std::shared_ptr<const TextLooks> looks(JNIEnv* e,const style::Sheet& sheet,int s
             // HorizontalTextLabelPart::updateWithStyle 0x1b67c8698 <- LabelPointStyleGroup+0xc <- PID112 (0x70);
             // 1 selects the part's default 18 glyphs (0x12), 0 disables wrapping. Point captions only (curved road text never wraps).
             if(type!=0&&styleIndex>=0&&values.has(112)){const auto limit=values.integer(112);out->wrapGlyphs[z]=std::uint8_t(limit==1?18:std::min(limit,255u));}
+            // Item 8c: PID119 Font Expansion (float points) and PID402 line height (integer hundredths), point captions only.
+            if(type!=0&&styleIndex>=0){float expansion=0;values.number(119,expansion);
+                if(!std::isfinite(expansion)||expansion<0||expansion>64)throw std::runtime_error("label font expansion");
+                out->expansion[z]=expansion;
+                if(values.has(402)){const auto hundredths=values.integer(402);if(hundredths>0&&hundredths<1000)out->lineFactor[z]=float(hundredths)*.01f;}}
         }
         e->DeleteLocalRef(packet);++lookCount;return out;
     },made);
@@ -208,7 +214,7 @@ void initTextBridge(JNIEnv* e,jobject assets){
     bootMethod=e->GetStaticMethodID(platform,"boot","(Landroid/content/res/AssetManager;)I");
     appearanceMethod=e->GetStaticMethodID(platform,"appearance","(I[IIII)Ljava/nio/ByteBuffer;");
     rasterMethod=e->GetStaticMethodID(platform,"raster","(IFLjava/lang/String;IZ)Ljava/nio/ByteBuffer;");checked(e,"text method signatures");
-    shapeMethod=e->GetStaticMethodID(platform,"shape","(IFLjava/lang/String;ZII)Ljava/nio/ByteBuffer;");
+    shapeMethod=e->GetStaticMethodID(platform,"shape","(IFLjava/lang/String;ZIIFF)Ljava/nio/ByteBuffer;");
     glyphMethod=e->GetStaticMethodID(platform,"rasterGlyph","(IIIFII)Lcom/iosmaps/core/GlyphBitmap;");
     auto bitmapClass=e->FindClass("com/iosmaps/core/GlyphBitmap");checked(e,"glyph bitmap class");
     bitmapLow=e->GetFieldID(bitmapClass,"low","Landroid/graphics/Bitmap;");bitmapHigh=e->GetFieldID(bitmapClass,"high","Landroid/graphics/Bitmap;");
@@ -329,7 +335,7 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
     for(std::size_t i=0;i<mesh.labels.size();++i){const auto& source=mesh.labels[i];auto& dest=ready->labels[i];
         if(source.attrs>=mesh.attrs.size())throw std::runtime_error("label attrs range");
         const auto& attrs=mesh.attrs[source.attrs];
-        auto retain=[&](int font,float stretch,const std::string& text,int kind,bool uppercase=false,int pointBucket=12,int wrap=0){bool made=false;auto w=word(e,font,stretch,text,kind,made,uppercase,pointBucket,wrap);
+        auto retain=[&](int font,float stretch,const std::string& text,int kind,bool uppercase=false,int pointBucket=12,int wrap=0,float expansion=0,float lineFactor=0){bool made=false;auto w=word(e,font,stretch,text,kind,made,uppercase,pointBucket,wrap,expansion,lineFactor);
             if(w){if(kind==0)distinct.insert(w.get());if(made){if(kind==0)++shaped;bytes+=w->pixels.size();}}return w;};
         if(source.isShield){
             const auto recipe=shieldRecipe(e,std::to_string(source.shield)+"\n"+source.text);
@@ -374,7 +380,8 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             const int last=std::clamp(int(std::floor(std::max(row.height,nextHeight))),7,23)+1;
             for(int bucket=first;bucket<=last;++bucket){
                 bool exists=false;for(const auto& v:dest.variants)if(v.font==row.font&&v.stretch==row.stretch&&v.trackingBucket==bucket){exists=true;break;}
-                if(!exists)dest.variants.push_back({row.font,row.stretch,retain(row.font,row.stretch,source.text,0,(*dest.looks).uppercase[z],bucket,(*dest.looks).wrapGlyphs[z]),bucket});}}
+                if(!exists)dest.variants.push_back({row.font,row.stretch,retain(row.font,row.stretch,source.text,0,(*dest.looks).uppercase[z],bucket,(*dest.looks).wrapGlyphs[z],
+                    (*dest.looks).expansion[z],(*dest.looks).lineFactor[z]),bucket});}}
     }
     for(const auto& label:ready->labels)for(const auto& variant:label.variants)if(variant.word)distinct.insert(variant.word.get());
     ready->distinctWords=distinct.size();ready->shaped=shaped;ready->nativeBytes=bytes;

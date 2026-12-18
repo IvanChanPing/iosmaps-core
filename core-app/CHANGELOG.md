@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-18 02:44 — Globe continent and ocean names now look like iOS: continents in wide-spaced small capitals on two lines (NORTH / AMERICA), oceans in spaced italics one word per line (North / Atlantic / Ocean), using Apple's own letter-spacing and line-height settings.
 - 2026-12-18 01:45 — Globe hill shading: mountains, ridges and valleys on the zoomed-out globe now catch Apple's daytime sun and sky light by their real slope (iOS's own terrain normals), instead of every spot being lit as flat ground. Subtle at globe zoom, exactly as iOS draws it with terrain mode off.
 - 2026-12-18 01:12 — Flyover: in Satellite mode, tilt or turn the map with two fingers (zoomed in to city level) and Apple's photo-real 3D city appears — buildings, bridges and trees from Apple's Flyover data, loading in around you with a short fade, coarser versions standing in while the detailed ones arrive.
 - 2026-12-18 01:30 — New "Satellite" switch: shows Apple's satellite photos instead of the drawn map (flat, tilted, turned and on the globe). Where a photo is still loading, a lower-detail photo of the same spot fills in until it arrives.
