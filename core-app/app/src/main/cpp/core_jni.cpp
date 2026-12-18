@@ -1,5 +1,6 @@
 // core_jni.cpp — JNI entry points of NativeCore.kt (iOS Maps Core). Thin: converts arguments and calls core.hpp.
 #include "core.hpp"
+#include "apple_directions.hpp"
 #include "flyover.hpp"
 #include "diag.hpp"
 #include "text_engine.hpp"
@@ -221,6 +222,22 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markLine(JNIE
     iosmaps::core::markLine(id, std::move(points), width, static_cast<std::uint32_t>(argb), z);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markRemove(JNIEnv*, jobject, jlong id) { iosmaps::core::markRemove(id); }
+// directions(...): iOS Maps routes from Apple (apple_directions.hpp), blocking, worker thread only. Returns the compact route
+// JSON, ASCII-escaped (NewStringUTF takes modified UTF-8 only), or {"error": "..."}.
+extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_directions(JNIEnv* env, jobject, jdouble fromLat, jdouble fromLng,
+        jdouble toLat, jdouble toLng, jstring mode, jboolean avoidTolls, jboolean avoidHighways, jdouble course) {
+    namespace dir = iosmaps::core::directions;
+    dir::Request r;
+    r.fromLat = fromLat; r.fromLng = fromLng; r.toLat = toLat; r.toLng = toLng; r.mode = text(env, mode);
+    r.avoidTolls = avoidTolls; r.avoidHighways = avoidHighways; r.course = course;
+    std::string out;
+    try { out = dir::directions(r).dump(-1, ' ', true); }
+    catch (const std::exception& e) {
+        iosmaps::core::diag::log("directions failed mode=%s: %s", r.mode.c_str(), e.what());
+        out = dir::Json{{"error", e.what()}}.dump(-1, ' ', true);
+    }
+    return env->NewStringUTF(out.c_str());
+}
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_mapCamera(JNIEnv* env, jobject) {
     const auto c = iosmaps::core::mapCamera();
     jdoubleArray out = env->NewDoubleArray(static_cast<jsize>(c.size()));

@@ -108,4 +108,10 @@ object NativeCore {
     external fun markPin(id: Long, image: Int, lat: Double, lon: Double, u: Float, v: Float, alpha: Float, rotation: Float, z: Float)
     external fun markLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float)
     external fun markRemove(id: Long)
+    /** iOS Maps' routes from Apple's directions server (C++ apple_directions.cpp: iOS's own request, decoded into the compact
+     *  route JSON {status, routes:[{name, label, distanceMeters, expectedTime, polyline, steps, arrival, signals ...}]}).
+     *  Blocks for the network (two requests): call from a worker thread. [mode] drive | walk | cycle | transit; [course] the
+     *  car's course 0..360 or -1. On failure returns {"error": "..."} (also in the core log). */
+    external fun directions(fromLat: Double, fromLng: Double, toLat: Double, toLng: Double, mode: String,
+                            avoidTolls: Boolean, avoidHighways: Boolean, course: Double): String
 }

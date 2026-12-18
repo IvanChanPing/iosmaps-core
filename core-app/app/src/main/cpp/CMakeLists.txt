@@ -15,6 +15,10 @@ set(IOSMAPS_BORINGSSL_COMMIT e03ce00244c9e38f60a52245d3c8a4e4669780ea)   # googl
 FetchContent_Declare(iosmaps_boringssl
     URL "https://github.com/google/boringssl/archive/${IOSMAPS_BORINGSSL_COMMIT}.tar.gz"
     URL_HASH SHA256=0fd24e1e93f199c443718d964881a43380dd6b628a49078b1af22dcddd01d8cd)
+# --- nlohmann/json 3.12.0 (MIT, header-only): the decoded protobuf tree + compact route JSON of apple_directions.cpp ---------
+FetchContent_Declare(iosmaps_json
+    URL "https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz"
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa)
 # --- curl ------------------------------------------------------------------------------------------------------------
 FetchContent_Declare(iosmaps_curl
     URL "https://curl.se/download/curl-8.24.0.tar.gz"
@@ -33,6 +37,11 @@ if(NOT iosmaps_boringssl_POPULATED)
   add_subdirectory("${iosmaps_boringssl_SOURCE_DIR}" "${iosmaps_boringssl_BINARY_DIR}" EXCLUDE_FROM_ALL)
 endif()
 set(IOSMAPS_BORINGSSL_INCLUDE "${iosmaps_boringssl_SOURCE_DIR}/include")
+
+FetchContent_GetProperties(iosmaps_json)
+if(NOT iosmaps_json_POPULATED)
+  FetchContent_Populate(iosmaps_json)   # header only: include dir below, no add_subdirectory
+endif()
 
 FetchContent_GetProperties(iosmaps_curl)
 if(NOT iosmaps_curl_POPULATED)
@@ -118,6 +127,11 @@ add_custom_command(OUTPUT "${output}"
     VERBATIM)
 list(APPEND IOSMAPS_SHADERS "${output}")
 add_custom_target(iosmaps_core_shaders DEPENDS ${IOSMAPS_SHADERS})
+# Apple directions protobuf schema (tools/directions_schema.py), embedded as bytes for apple_directions_schema.cpp.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/directions_schema.json")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/directions_schema.json" IOSMAPS_DIRSCHEMA_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," IOSMAPS_DIRSCHEMA_BYTES "${IOSMAPS_DIRSCHEMA_HEX}")
+file(WRITE "${IOSMAPS_SHADER_OUT}/directions_schema.json.inc" "${IOSMAPS_DIRSCHEMA_BYTES}")
 # Star catalogue for the globe sky (S2): VectorKit 24B156's embedded sky/stars.bin (10000 x 3 float32, extracted
 # 2026-12-17, sha256 ccbd07a8...), embedded as C bytes for globe::starVertices (vk_renderer.cpp kSkyStars).
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/sky_stars.bin")
@@ -138,6 +152,7 @@ file(WRITE "${IOSMAPS_SHADER_OUT}/sky20grey.rgba.inc" "${IOSMAPS_SKYGREY_BYTES}"
 set(IOSMAPS_RENDERER "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../renderer-core")
 add_library(iosmapscore SHARED
     core_jni.cpp core.cpp camera.cpp globe.cpp diag.cpp net.cpp vmp4.cpp scene.cpp mesh.cpp solid_mesh.cpp vk_renderer.cpp vertex_pool.cpp apple_tiles.cpp style.cpp text_engine.cpp label_gpu.cpp ground.cpp ground_gpu.cpp landmark.cpp landmark_gpu.cpp satellite.cpp sat_gpu.cpp flyover.cpp flyover_gpu.cpp marks_gpu.cpp
+    apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp
     third_party/libtess2/Source/bucketalloc.c third_party/libtess2/Source/dict.c third_party/libtess2/Source/geom.c
     third_party/libtess2/Source/mesh.c third_party/libtess2/Source/priorityq.c third_party/libtess2/Source/sweep.c third_party/libtess2/Source/tess.c
     third_party/volk/volk.c third_party/meshoptimizer/indexgenerator.cpp third_party/meshoptimizer/allocator.cpp
@@ -148,5 +163,6 @@ target_compile_options(iosmapscore PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wext
 target_compile_definitions(iosmapscore PRIVATE VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
 target_include_directories(iosmapscore PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libtess2/Include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/volk" "${IOSMAPS_SHADER_OUT}" "${iosmaps_curl_SOURCE_DIR}/include")
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/volk" "${IOSMAPS_SHADER_OUT}" "${iosmaps_curl_SOURCE_DIR}/include"
+    "${iosmaps_json_SOURCE_DIR}/single_include")
 target_link_libraries(iosmapscore PRIVATE CURL::libcurl_static ssl crypto z android jnigraphics log dl)
