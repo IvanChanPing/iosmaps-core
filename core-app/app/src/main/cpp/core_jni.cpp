@@ -59,6 +59,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setResumed(JN
 
 // Purpose: pass the UI-owned preference without raster, cache or network work on this caller.
 // Invocation: NativeCore.setMarkingsVisible. Contract: boolean only; Verification: Actions switch UI and native log.
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setBuildings3d(JNIEnv*, jobject, jboolean on) {
+    iosmaps::core::setBuildings3d(on == JNI_TRUE);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setMarkingsVisible(JNIEnv*, jobject, jboolean visible) {
     iosmaps::core::setMarkingsVisible(visible == JNI_TRUE);
 }

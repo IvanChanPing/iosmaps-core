@@ -1670,7 +1670,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // the only one that draws buildings on the rotated globe (the footprint pass above skips globeOn_), so walls are
             // squashed to 1% of their height (roofs = footprints, kept a hair above the ground for the depth test) and
             // landmark models are left out (owner 2026-12-18: "3D buildings stay on even when I turn them off").
-            const double rise=camera_.tilted()?1.0:0.01;
+            // Owner 2026-12-18 ("u never fixed the 3d buildin always on prob"): a tilt with the 3D switch OFF raised them too;
+            // now they stand only while the 3D switch is on (buildings3d_) AND the camera is really tilted.
+            const double rise=(buildings3d_&&camera_.tilted())?1.0:0.01;
             // Each building tile already has its record (live index, written above); walls rise along the tile's geodetic up (globe::upClip) by heightScale metres.
             auto& drawn=solidDrawn_;drawn.clear();
             vkCmdBindPipeline(f.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,solidGlobePipe_);bound=solidGlobePipe_;setScissor(full);
@@ -1691,7 +1693,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Item 13: 3D landmark models (style-73 ch147) placed on the WGS84 ground of their building tile, depth-tested
             // with the buildings. One MVP per instance (double): anchor ECEF + east/north turned by yaw + up, scaled by the
             // tile's metres per tile unit (instance scale is tile units per model unit). OURS: ground height 0, LOD 0.
-            if(landmarks_&&camera_.tilted()){
+            if(landmarks_&&buildings3d_&&camera_.tilted()){
                 constexpr double pi=3.14159265358979323846;
                 std::vector<TileId> placed;
                 for(const auto& l:live){

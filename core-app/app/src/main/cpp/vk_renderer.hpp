@@ -45,6 +45,7 @@ public:
     bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active(); }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
+    void setBuildings3d(bool on) { buildings3d_ = on; }   // 3D switch: walls/landmarks rise only while on
     void setCamera(const CameraState& camera) { camera_=camera; }
     // Purpose: the zoomed-out globe (owner 2026-12-16). Invocation: core, every drawn frame, before drawTiles: the frame's
     // geocentric view while the iOS spline gate is open (adjusted centre zoom <= 13), nullptr for the flat map.
@@ -205,6 +206,7 @@ private:
     CameraState layoutCamera_;
     bool labelRetry_=true,fadeWasActive_=false;
     bool markingsVisible_ = true; // render-owned display option; skips only style58 lane/crosswalk passes
+    bool buildings3d_ = false;    // 3D switch (core.cpp buildings3d), copied each frame
     VkInstance instance_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_ = VK_NULL_HANDLE;
