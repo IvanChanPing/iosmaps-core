@@ -19,7 +19,7 @@ struct Push { float rotation[4],fill[4],halo[4],sdf[4],retained[4]; };
 void rgba(std::uint32_t c,float* out){out[0]=float((c>>16)&255)/255;out[1]=float((c>>8)&255)/255;out[2]=float(c&255)/255;out[3]=float(c>>24)/255;}
 }
 std::uint32_t VkLabels::memoryType(std::uint32_t bits,VkMemoryPropertyFlags flags){
-    VkPhysicalDeviceMemoryProperties properties;vkGetPhysicalDeviceMemoryProperties(physical_,&properties);
+    if(!memoryKnown_){vkGetPhysicalDeviceMemoryProperties(physical_,&memoryProperties_);memoryKnown_=true;}const auto& properties=memoryProperties_;
     for(unsigned i=0;i<properties.memoryTypeCount;++i)if((bits&(1u<<i))&&(properties.memoryTypes[i].propertyFlags&flags)==flags)return i;
     throw std::runtime_error("label GPU memory type");
 }
@@ -37,7 +37,7 @@ bool VkLabels::makeBuffer(Buffer& b,VkDeviceSize bytes,VkBufferUsageFlags usage,
     return true;
 }
 VkLabels::~VkLabels(){
-    for(auto& slot:staging_)for(auto& b:slot)release(b);
+    for(auto& b:staging_)release(b);
     for(auto& b:vertices_)release(b);release(indices_);
     if(pipeline_)vkDestroyPipeline(device_,pipeline_,nullptr);if(layout_)vkDestroyPipelineLayout(device_,layout_,nullptr);
     for(auto& p:pages_){if(p.view)vkDestroyImageView(device_,p.view,nullptr);if(p.image)vkDestroyImage(device_,p.image,nullptr);if(p.memory)vkFreeMemory(device_,p.memory,nullptr);}
@@ -108,7 +108,7 @@ VkLabels::TrimStats VkLabels::trim(){
     glyphs_.clear();regions_.clear();retired_.clear();units_.clear();
     for(auto& q:quads_){q.used=false;q.dirty=3;}
     candidates_.clear();candidateSources_.clear();candidateTexts_.clear();
-    for(auto& slot:staging_){for(auto& b:slot)release(b);slot.clear();}
+    for(auto& b:staging_)release(b);stagingUsed_[0]=stagingUsed_[1]=0;
     for(auto& p:pages_)if(p.image){out.bytes+=p.bytes;++out.pages;releasePage(p);}
     return out;
 }
@@ -140,6 +140,12 @@ bool VkLabels::upload(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,cons
     const int w=word.width+2,h=word.height+2;
     const auto bytes=std::size_t(w)*h*word.channels;
     if(stats.uploadedBytes+bytes>1024*1024){stats.retry=true;++stats.pending;return false;}
+    // Room in this slot's upload buffer (4-byte aligned copy offsets); checked before any page state changes.
+    static constexpr VkDeviceSize kStagingBytes=1024*1024+256*1024;
+    auto& staging=staging_[slot];const std::size_t offset=(stagingUsed_[slot]+3)&~std::size_t(3);
+    if(offset+bytes>kStagingBytes){stats.retry=true;++stats.pending;return false;}
+    if(!staging.buffer){if(!makeBuffer(staging,kStagingBytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,nullptr,error))return false;
+        if(!ok(vkMapMemory(device_,staging.memory,0,VK_WHOLE_SIZE,0,&staging.mapped),"label staging map",error)){release(staging);return false;}}
     unsigned selected=unsigned(pages_.size());std::size_t freeIndex=0;
     auto fits=[&](Page& p){for(std::size_t i=0;i<p.free.size();++i)if(p.free[i][2]>=w&&p.free[i][3]>=h){freeIndex=i;return true;}return false;};
     unsigned count=0;
@@ -162,11 +168,10 @@ bool VkLabels::upload(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,cons
     if(rect[2]>w)p.free.push_back({rect[0]+w,rect[1],rect[2]-w,h});
     if(rect[3]>h)p.free.push_back({rect[0],rect[1]+h,rect[2],rect[3]-h});
     p.last=frame;
-    std::vector<std::uint8_t> bordered(bytes);
-    for(int row=0;row<word.height;++row)std::memcpy(bordered.data()+((std::size_t(row)+1)*w+1)*word.channels,
+    auto* bordered=static_cast<std::uint8_t*>(staging.mapped)+offset;std::memset(bordered,0,bytes); // host-coherent memory
+    for(int row=0;row<word.height;++row)std::memcpy(bordered+((std::size_t(row)+1)*w+1)*word.channels,
         word.pixels.data()+std::size_t(row)*word.width*word.channels,std::size_t(word.width)*word.channels);
-    Buffer staging;if(!makeBuffer(staging,bytes,VK_BUFFER_USAGE_TRANSFER_SRC_BIT,bordered.data(),error))return false;
-    staging_[slot].push_back(staging);
+    stagingUsed_[slot]=offset+bytes;
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};barrier.srcAccessMask=p.initialized?VK_ACCESS_SHADER_READ_BIT:0;barrier.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.oldLayout=p.initialized?VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:VK_IMAGE_LAYOUT_UNDEFINED;barrier.newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.image=p.image;barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
@@ -174,7 +179,7 @@ bool VkLabels::upload(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,cons
     if(p.clear){VkClearColorValue clear{};vkCmdClearColorImage(cmd,p.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,&clear,1,&barrier.subresourceRange);
         VkMemoryBarrier order{VK_STRUCTURE_TYPE_MEMORY_BARRIER};order.srcAccessMask=order.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&order,0,nullptr,0,nullptr);p.clear=false;}
-    VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageOffset={x-1,y-1,0};copy.imageExtent={unsigned(w),unsigned(h),1};
+    VkBufferImageCopy copy{};copy.bufferOffset=offset;copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageOffset={x-1,y-1,0};copy.imageExtent={unsigned(w),unsigned(h),1};
     vkCmdCopyBufferToImage(cmd,staging.buffer,p.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
     barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;barrier.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barrier.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,0,nullptr,0,nullptr,1,&barrier);p.initialized=true;
@@ -190,7 +195,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
     const float cameraZoom=float(camera.zoom+camera.zoomShift),density=camera.density;
     const auto width=unsigned(camera.widthPx),height=unsigned(camera.heightPx);
     camera_=camera;clock_=&clock;totals_=&totals;completedShowMs_=completedHideMs_=-1;
-    for(auto& b:staging_[slot])release(b);staging_[slot].clear();receipts_.clear();retirementPending_=false;
+    stagingUsed_[slot]=0;receipts_.clear();retirementPending_=false;
     // Purpose: tick retained units without layout/raster/buffer work on animation-only frames.
     // Invocation: the same acquired-frame clock as tiles. Contract: one unit alpha, source zoom cutoff,
     // active glyph/page references stamped before LRU retirement. Verification: presented fade receipts/CI.
@@ -446,7 +451,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
     if(retirementPending_&&std::any_of(pages_.begin(),pages_.end(),[&](const auto& p){return p.last<frame;}))stats.retry=true;
     uploadedTotal_+=stats.uploadedBytes;stats.uploadedBytes=uploadedTotal_;
     for(auto& p:pages_)stats.atlasBytes+=p.bytes;stats.gpuBytes=stats.atlasBytes+indices_.bytes;
-    for(const auto& b:vertices_)stats.gpuBytes+=b.bytes;for(const auto& s:staging_)for(const auto& b:s)stats.gpuBytes+=b.bytes;
+    for(const auto& b:vertices_)stats.gpuBytes+=b.bytes;for(const auto& b:staging_)stats.gpuBytes+=b.bytes;
     return true;
 }
 // Purpose: submit retained quads with one premultiplied alpha per label unit.

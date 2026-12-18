@@ -82,11 +82,12 @@ jobs:
             -Dorg.gradle.jvmargs=-Xmx4g \
             -Pkotlin.compiler.execution.strategy=in-process \
             -PnativeAbis=arm64-v8a,x86_64 \
-            -p core-app :app:assembleDebug
-          cp core-app/app/build/outputs/apk/debug/app-debug.apk iosmaps-core-debug.apk
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs iosmaps-core-debug.apk | tee signature.txt
+            -p core-app :app:assembleRelease
+          # Release (not debuggable) build signed with the fixed key; the emulator workflow keeps the debug build for profiling.
+          cp core-app/app/build/outputs/apk/release/app-release.apk iosmaps-core.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs iosmaps-core.apk | tee signature.txt
           grep -q 'certificate SHA-256 digest: 546d860da2ea86704965aedc65fdf95a2e5cdbf6c0ff8aa365a8cbd006910154' signature.txt
-          sha256sum iosmaps-core-debug.apk > iosmaps-core-debug.apk.sha256
+          sha256sum iosmaps-core.apk > iosmaps-core.apk.sha256
           # Unstripped arm64 library so a phone crash (pc offsets + build id) can be symbolised; published with the release.
           SYM=$(find core-app/app/build/intermediates -path '*merged_native_libs*' -path '*arm64-v8a/libiosmapscore.so' | head -1)
           if [ -n "$SYM" ]; then cp "$SYM" iosmaps-core-arm64-symbols.so; fi
@@ -105,8 +106,8 @@ jobs:
           else
             { echo "First build of iOS Maps Core in its own repo. Latest changes:"; echo; awk '/^## /{n++} n==1 && !/^## /' core-app/CHANGELOG.md; } > notes.md
           fi
-          printf '\nDebug build %s (build %s). Install **iosmaps-core-debug.apk**; it installs over earlier iOS Maps Core builds (same key).\n' "${GITHUB_SHA::7}" "$GITHUB_RUN_NUMBER" >> notes.md
-          ASSETS=(iosmaps-core-debug.apk iosmaps-core-debug.apk.sha256)
+          printf '\nRelease build %s (build %s). Install **iosmaps-core.apk**; it installs over earlier iOS Maps Core builds (same key).\n' "${GITHUB_SHA::7}" "$GITHUB_RUN_NUMBER" >> notes.md
+          ASSETS=(iosmaps-core.apk iosmaps-core.apk.sha256)
           if [ -f iosmaps-core-arm64-symbols.so ]; then ASSETS+=(iosmaps-core-arm64-symbols.so); fi
           gh release create "build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" "${ASSETS[@]}" \
             --title "iOS Maps Core build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" --notes-file notes.md --latest
@@ -117,7 +118,7 @@ jobs:
         with:
           name: iosmaps-core-${{ github.run_number }}
           path: |
-            iosmaps-core-debug.apk
+            iosmaps-core.apk
             iosmaps-core-arm64-symbols.so
           if-no-files-found: warn
           retention-days: 7

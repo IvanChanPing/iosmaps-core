@@ -58,6 +58,9 @@ internal object PlatformGlyphs {
         val paragraphs=SourceLineBreaks.paragraphs(text).flatMap { SourceLineBreaks.wrap(it,wrap) }
         val glyphs=ArrayList<Glyph>();val widths=FloatArray(paragraphs.size);val starts=IntArray(paragraphs.size)
         var ascent=paint.fontMetrics.ascent;var descent=paint.fontMetrics.descent
+        // Consecutive glyphs of one shaping run share one Font object, and Font.hashCode rebuilds its variation axes (a regex
+        // per axis; 37% of the label thread in lag run 50348875053), so the id map is only consulted when the object changes.
+        var lastFont: Font?=null;var lastToken=0
         for((line,paragraph) in paragraphs.withIndex()) {
             starts[line]=glyphs.size
             if(paragraph.isEmpty()) continue
@@ -70,8 +73,8 @@ internal object PlatformGlyphs {
                 ascent=minOf(ascent,shaped.ascent);descent=maxOf(descent,shaped.descent)
                 for(i in 0 until shaped.glyphCount()) {
                     val font=shaped.getFont(i)
-                    val token=fontIds.computeIfAbsent(font) { nextFont.incrementAndGet().also { id -> fonts[id]=font } }
-                    glyphs.add(Glyph(token,shaped.getGlyphId(i),widths[line]+shaped.getGlyphX(i),shaped.getGlyphY(i)))
+                    if(font!==lastFont){lastFont=font;lastToken=fontIds.computeIfAbsent(font) { nextFont.incrementAndGet().also { id -> fonts[id]=font } }}
+                    glyphs.add(Glyph(lastToken,shaped.getGlyphId(i),widths[line]+shaped.getGlyphX(i),shaped.getGlyphY(i)))
                 }
                 widths[line]+=shaped.advance
             }

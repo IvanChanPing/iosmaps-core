@@ -81,7 +81,10 @@ private:
     VkPhysicalDevice physical_;VkDevice device_;VkRenderPass pass_;
     VkDescriptorSetLayout descriptors_=VK_NULL_HANDLE;VkDescriptorPool pool_=VK_NULL_HANDLE;VkSampler sampler_=VK_NULL_HANDLE;
     VkPipelineLayout layout_=VK_NULL_HANDLE;VkPipeline pipeline_=VK_NULL_HANDLE;
-    Buffer indices_,vertices_[2];std::vector<Buffer> staging_[2];std::vector<Page> pages_;
+    // One mapped upload buffer per frame slot, filled from offset 0 each frame (was one new Vulkan buffer per glyph:
+    // create + allocate + map + bind each time, lag run 50348875053). Cleared at prepare after the slot fence.
+    Buffer indices_,vertices_[2],staging_[2];std::size_t stagingUsed_[2]{};std::vector<Page> pages_;
+    VkPhysicalDeviceMemoryProperties memoryProperties_{};bool memoryKnown_=false; // read once, not per buffer
     std::unordered_map<std::string,Region> regions_;
     struct Retired { Region region;std::uint64_t frame; };
     std::vector<Retired> retired_;

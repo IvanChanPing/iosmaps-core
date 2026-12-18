@@ -320,6 +320,14 @@ private:
     std::size_t recordSamples_ = 0;
     bool worstRecordLayout_ = false;
     std::chrono::steady_clock::time_point lastRecordReport_{};
+    // Graphics-chip time per frame (owner 2026-12-18 lag list item 4): two timestamps per frame slot, written at the start
+    // and end of the command buffer, read after that slot's fence; reported per second next to the record breakdown.
+    VkQueryPool timestamps_ = VK_NULL_HANDLE;
+    double timestampMsPerTick_ = 0;
+    std::uint64_t timestampMask_ = 0;
+    bool timestampWritten_[2]{};
+    double gpuMsMax_ = 0, gpuMsSum_ = 0;
+    std::size_t gpuSamples_ = 0;
     float density_ = 1.f;
     std::string description_;
 };

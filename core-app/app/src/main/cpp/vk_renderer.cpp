@@ -193,6 +193,7 @@ VkRenderer::~VkRenderer() {
             if (f.acquired) vkDestroySemaphore(device_, f.acquired, nullptr);
             if (f.pool) vkDestroyCommandPool(device_, f.pool, nullptr);
         }
+        if (timestamps_) vkDestroyQueryPool(device_, timestamps_, nullptr);
         vkDestroyDevice(device_, nullptr);
     }
     if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
@@ -282,6 +283,20 @@ bool VkRenderer::init(std::string& error) {
     if (r != VK_SUCCESS) { error = vkError("vkCreateDevice", r); return false; }
     volkLoadDevice(device_);
     vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
+    {   // GPU frame timing: only when the queue family has timestamp bits and the device reports a tick period.
+        std::uint32_t families = 0; vkGetPhysicalDeviceQueueFamilyProperties(physical_, &families, nullptr);
+        std::vector<VkQueueFamilyProperties> props(families); vkGetPhysicalDeviceQueueFamilyProperties(physical_, &families, props.data());
+        const std::uint32_t bits = queueFamily_ < families ? props[queueFamily_].timestampValidBits : 0;
+        if (bits && chosen.limits.timestampPeriod > 0) {
+            VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qp.queryType = VK_QUERY_TYPE_TIMESTAMP; qp.queryCount = 4;   // begin/end for each of the two frame slots
+            if (vkCreateQueryPool(device_, &qp, nullptr, &timestamps_) == VK_SUCCESS) {
+                timestampMsPerTick_ = chosen.limits.timestampPeriod / 1e6;
+                timestampMask_ = bits >= 64 ? ~0ull : ((1ull << bits) - 1);
+            } else timestamps_ = VK_NULL_HANDLE;
+        }
+        diag::log("vk gpu timing %s bits=%u periodNs=%.3f", timestamps_ ? "on" : "off", bits, chosen.limits.timestampPeriod);
+    }
     for (auto& f : frames_) {
         VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex = queueFamily_;
@@ -1097,6 +1112,15 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     VkResult r = vkWaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX);
     if (r != VK_SUCCESS) { error = vkError("vkWaitForFences", r); return Result::Failed; }
     finishStage(0);
+    if (timestamps_ && timestampWritten_[frame_]) {   // this slot's previous frame finished (fence above): read its GPU time
+        std::uint64_t ticks[2]{};
+        if (vkGetQueryPoolResults(device_, timestamps_, frame_ * 2, 2, sizeof ticks, ticks, sizeof(std::uint64_t),
+                                  VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            const double ms = static_cast<double>((ticks[1] - ticks[0]) & timestampMask_) * timestampMsPerTick_;
+            gpuMsMax_ = std::max(gpuMsMax_, ms); gpuMsSum_ += ms; ++gpuSamples_;
+        }
+        timestampWritten_[frame_] = false;
+    }
     destroyRetired(false);   // this slot's previous frame (frameNumber_ - 2) is done: its retired buffers can go
     if (ground_) ground_->destroyRetired(frameNumber_, false);
     if (landmarks_) landmarks_->destroyRetired(frameNumber_, false);
@@ -1125,6 +1149,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     if ((r = vkResetCommandBuffer(f.cmd, 0)) != VK_SUCCESS) { error = vkError("vkResetCommandBuffer", r); return Result::Failed; }
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if ((r = vkBeginCommandBuffer(f.cmd, &begin)) != VK_SUCCESS) { error = vkError("vkBeginCommandBuffer", r); return Result::Failed; }
+    if (timestamps_) {   // outside any render pass: reset this slot's pair, then the frame-start stamp (covers uploads too)
+        vkCmdResetQueryPool(f.cmd, timestamps_, frame_ * 2, 2);
+        vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamps_, frame_ * 2);
+    }
     // Purpose: prepare event-driven display layout/first-use glyph and artwork transfers before map drawing.
     // Invocation: demanded frame after its fence. Contract: source packed paths stay immutable;
     // platform shaping is worker-owned; raster callbacks demand another frame, no UI work/full-screen bitmap.
@@ -1680,6 +1708,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     const VkRect2D textScissor{{0,0},extent_};vkCmdSetScissor(f.cmd,0,1,&textScissor);
     float textRotation[4];rotationFor(transform_,textRotation);labels_->draw(f.cmd,frame_,textRotation,stats.labels);
     vkCmdEndRenderPass(f.cmd);
+    if (timestamps_) vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamps_, frame_ * 2 + 1);
     if ((r = vkEndCommandBuffer(f.cmd)) != VK_SUCCESS) { error = vkError("vkEndCommandBuffer", r); return Result::Failed; }
     finishRecordPart(3);
     finishStage(2);
@@ -1688,6 +1717,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     si.waitSemaphoreCount = 1; si.pWaitSemaphores = &f.acquired; si.pWaitDstStageMask = &wait;
     si.commandBufferCount = 1; si.pCommandBuffers = &f.cmd; si.signalSemaphoreCount = 1; si.pSignalSemaphores = &rendered_[index];
     if ((r = vkQueueSubmit(queue_, 1, &si, f.fence)) != VK_SUCCESS) { error = vkError("vkQueueSubmit", r); return Result::Failed; }
+    timestampWritten_[frame_] = timestamps_ != VK_NULL_HANDLE;
     finishStage(3);
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &rendered_[index]; pi.swapchainCount = 1; pi.pSwapchains = &swapchain_; pi.pImageIndices = &index;
@@ -1720,6 +1750,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Command totals for this second (issued vs identical repeats skipped), map pass then label pass.
         diag::log("vk commands per second map pushes=%zu scissors=%zu skipped=%zu labels binds=%zu pushes=%zu skipped=%zu",
                   commandCounts_[0], commandCounts_[1], commandCounts_[2], commandCounts_[3], commandCounts_[4], commandCounts_[5]);
+        if (gpuSamples_) diag::log("vk gpu frame ms samples=%zu max=%.2f avg=%.2f", gpuSamples_, gpuMsMax_, gpuMsSum_ / gpuSamples_);
+        gpuSamples_ = 0; gpuMsMax_ = gpuMsSum_ = 0;
         commandCounts_.fill(0);
         recordSamples_ = 0;
         worstRecordMs_ = 0;

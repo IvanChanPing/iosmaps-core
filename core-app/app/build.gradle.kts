@@ -37,7 +37,9 @@ android {
         if (nativeAbis.isNotEmpty()) ndk { abiFilters += nativeAbis }
     }
     // Native code is always optimised (CMakeLists.txt sets -O2 for Debug too; the old app measured -O0 decode at 7x slower).
-    buildTypes { release { isMinifyEnabled = false } }
+    // Phone build = release (owner 2026-12-18 "Yes to non debug"): not debuggable, so Java/Kotlin runs compiled instead of
+    // interpreted with CheckJNI (lag run 50348875053). Signed with the same fixed key as debug so it installs over earlier builds.
+    buildTypes { release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") } }
     buildFeatures { compose = true; buildConfig = true }
     // Purpose: let Android map packaged font data once instead of inflating separate asset buffers.
     // Invocation: APK resource packaging; Font.Builder(AssetManager, path) opens these assets on startup.
