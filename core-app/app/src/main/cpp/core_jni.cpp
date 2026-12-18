@@ -1,5 +1,6 @@
 // core_jni.cpp — JNI entry points of NativeCore.kt (iOS Maps Core). Thin: converts arguments and calls core.hpp.
 #include "core.hpp"
+#include "flyover.hpp"
 #include "diag.hpp"
 #include "text_engine.hpp"
 #include <android/asset_manager_jni.h>
@@ -67,6 +68,77 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setOblique(JN
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setSatellite(JNIEnv*, jobject, jboolean enabled) {
     iosmaps::core::setSatellite(enabled == JNI_TRUE);
+}
+
+// Flyover loader (FlyoverLoader.kt, background threads). flyoverAwaitPlan(lastId) -> {planId, packed keys...}.
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_iosmaps_core_NativeCore_flyoverAwaitPlan(JNIEnv* env, jobject, jlong lastId) {
+    const auto plan = iosmaps::core::flyoverAwaitPlan(static_cast<std::int64_t>(lastId));
+    jlongArray out = env->NewLongArray(static_cast<jsize>(plan.size()));
+    if (out) env->SetLongArrayRegion(out, 0, static_cast<jsize>(plan.size()), reinterpret_cast<const jlong*>(plan.data()));
+    return out;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_flyoverEmpty(JNIEnv*, jobject, jint z, jint x, jint y) {
+    iosmaps::core::flyoverEmpty(z, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+}
+// flyoverTile: one decoded AppleFlyoverSource.Tile. Per part i: verts[i] (count[i] * 5 floats), atlas wh[2i] x wh[2i+1] as
+// either rgba[i] (direct RGBA8) or y[i] + uv[i] (direct planes, colour[6i..6i+5]). Returns 1 queued, 0 full, -1 not wanted,
+// -2 malformed input (logged).
+extern "C" JNIEXPORT jint JNICALL Java_com_iosmaps_core_NativeCore_flyoverTile(JNIEnv* env, jobject, jint z, jint x, jint y, jdouble lat,
+        jdouble lon, jdouble ground, jobjectArray verts, jintArray counts, jobjectArray rgba, jobjectArray yPlanes, jobjectArray uvPlanes,
+        jintArray wh, jfloatArray colour, jbyteArray splats, jint splatVerts, jfloatArray groups) {
+    auto tile = std::make_shared<iosmaps::core::flyover::Tile>();
+    tile->key = {z, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)};
+    tile->lat = lat; tile->lon = lon; tile->ground = ground;
+    const auto bad = [&](const char* why) {
+        iosmaps::core::diag::log("ERROR flyover tile %d/%d/%d rejected: %s", z, x, y, why);
+        return static_cast<jint>(-2);
+    };
+    const jsize n = env->GetArrayLength(counts);
+    if (env->GetArrayLength(verts) != n || env->GetArrayLength(rgba) != n || env->GetArrayLength(yPlanes) != n ||
+        env->GetArrayLength(uvPlanes) != n || env->GetArrayLength(wh) != 2 * n || env->GetArrayLength(colour) != 6 * n) return bad("array sizes");
+    std::vector<jint> cnt(static_cast<std::size_t>(n)), dims(static_cast<std::size_t>(2 * n));
+    std::vector<jfloat> col(static_cast<std::size_t>(6 * n));
+    if (n) { env->GetIntArrayRegion(counts, 0, n, cnt.data()); env->GetIntArrayRegion(wh, 0, 2 * n, dims.data()); env->GetFloatArrayRegion(colour, 0, 6 * n, col.data()); }
+    for (jsize i = 0; i < n; ++i) {
+        iosmaps::core::flyover::Part p;
+        auto va = static_cast<jfloatArray>(env->GetObjectArrayElement(verts, i));
+        const jsize vn = va ? env->GetArrayLength(va) : 0;
+        if (cnt[i] <= 0 || static_cast<long long>(cnt[i]) * 5 > vn || dims[2 * i] <= 0 || dims[2 * i + 1] <= 0) { if (va) env->DeleteLocalRef(va); return bad("part size"); }
+        p.count = static_cast<std::uint32_t>(cnt[i]);
+        p.verts.resize(static_cast<std::size_t>(cnt[i]) * 5);
+        env->GetFloatArrayRegion(va, 0, cnt[i] * 5, p.verts.data());
+        env->DeleteLocalRef(va);
+        p.width = dims[2 * i]; p.height = dims[2 * i + 1];
+        const std::size_t w = static_cast<std::size_t>(p.width), h = static_cast<std::size_t>(p.height);
+        jobject yb = env->GetObjectArrayElement(yPlanes, i), uvb = env->GetObjectArrayElement(uvPlanes, i), rb = env->GetObjectArrayElement(rgba, i);
+        const auto direct = [&](jobject b, std::size_t need, std::vector<std::uint8_t>& to) {
+            if (!b) return false;
+            auto* src = static_cast<const std::uint8_t*>(env->GetDirectBufferAddress(b));
+            if (!src || env->GetDirectBufferCapacity(b) < static_cast<jlong>(need)) return false;
+            to.assign(src, src + need);
+            return true;
+        };
+        bool ok;
+        if (yb) {
+            p.yuv = true;
+            ok = direct(yb, w * h, p.y) && direct(uvb, ((w + 1) / 2) * ((h + 1) / 2) * 2, p.uv);
+            for (int c = 0; c < 6; ++c) p.colour[c] = col[6 * i + c];
+        } else ok = direct(rb, w * h * 4, p.rgba);
+        if (yb) env->DeleteLocalRef(yb);
+        if (uvb) env->DeleteLocalRef(uvb);
+        if (rb) env->DeleteLocalRef(rb);
+        if (!ok) return bad("atlas buffer");
+        tile->parts.push_back(std::move(p));
+    }
+    const jsize sb = splats ? env->GetArrayLength(splats) : 0;
+    if (splatVerts < 0 || static_cast<long long>(splatVerts) * iosmaps::core::flyover::kSplatStride != sb) return bad("splat size");
+    tile->splatVerts = static_cast<std::uint32_t>(splatVerts);
+    tile->splats.resize(static_cast<std::size_t>(sb));
+    if (sb) env->GetByteArrayRegion(splats, 0, sb, reinterpret_cast<jbyte*>(tile->splats.data()));
+    const jsize gn = groups ? env->GetArrayLength(groups) : 0;
+    tile->groups.resize(static_cast<std::size_t>(gn));
+    if (gn) env->GetFloatArrayRegion(groups, 0, gn, tile->groups.data());
+    return iosmaps::core::flyoverOffer(std::move(tile));
 }
 
 // touch(action, ids, xs, ys): equal-length arrays (checked; at most 10 pointers used).

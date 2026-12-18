@@ -8,6 +8,7 @@
 #include "globe.hpp"
 #include "ground.hpp"
 #include "landmark.hpp"
+#include "flyover.hpp"
 #include "satellite.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
@@ -875,6 +876,19 @@ std::atomic<bool> satelliteMode{false};
 std::vector<TileKey> satWanted;
 std::set<TileKey> satBusy, satFailed, satEmpty;
 std::vector<std::pair<TileKey, std::shared_ptr<const satellite::Image>>> satBuilt;
+// Flyover (item 13c-S2): the Kotlin loader (FlyoverLoader.kt) waits for flyWanted (flyoverAwaitPlan), reports empty tiles
+// (flyoverEmpty) and hands decoded tiles over (flyoverOffer -> flyBuilt, at most kFlyPendingBytes waiting); the render
+// thread uploads them and rebuilds flyWanted every frame. All guarded by `mutex`.
+std::vector<TileKey> flyWanted;
+std::uint64_t flyPlanId = 0;
+std::condition_variable flyPlanChanged, flyRoom;
+std::set<TileKey> flyEmptySet;
+std::deque<TileKey> flyEmptyOrder;
+std::vector<std::shared_ptr<flyover::Tile>> flyBuilt;
+std::size_t flyPendingBytes = 0;
+constexpr std::size_t kFlyPendingBytes = 96u << 20;    // OURS: decoded tiles waiting for upload
+constexpr std::size_t kFlyEmptyMax = 4096;             // OURS: remembered empty tiles (oldest dropped)
+constexpr std::size_t kFlyGpuBudget = 400u << 20;      // LiveFlyover GPU_BUDGET_MB (owner-approved 2026-12-01)
 std::vector<TileKey> groundWanted;
 std::set<TileKey> groundBusy, groundFailed;
 std::vector<std::pair<TileKey, std::shared_ptr<const ground::GroundTile>>> groundBuilt;
@@ -1606,6 +1620,179 @@ void renderLoop() {
             std::lock_guard<std::mutex> l(mutex);
             if (missing != landmarkWanted) { landmarkWanted = std::move(missing); changed.notify_all(); }
         }
+        // Item 13c-S2 Flyover = LiveFlyover.kt doPlan + glFrame (old test app, phone-run 2026-12-02) on this camera:
+        // satellite mode from iOS zoom 13 plans the screen-size quadtree (flyover::selectTiles) plus stand-ins <= 3 levels
+        // coarser; tiles not resident, not empty and not arriving become the loader's wanted list (stand-ins coarsest first,
+        // then the view nearest the centre first). Drawing needs the near perspective camera (tilted or rotated, not the
+        // splined globe): each view tile once resident, else its nearest resident ancestor <= 3 levels (a tile covered by
+        // a drawn ancestor is dropped); one shared height datum (finest drawn tile under the target, re-picked after 5 km);
+        // a new tile fades in over 250 ms on top of what it replaces (clipped to its square). Uploads <= 4 ms per frame
+        // (at least one), GPU <= 400 MB (finest, farthest, oldest unprotected tiles go first).
+        bool flyoverNeedsFrame = false;
+        {
+            struct FlyState {
+                std::deque<std::shared_ptr<flyover::Tile>> arrived;
+                std::map<TileKey, Clock::time_point> shownAt;
+                std::map<TileKey, std::vector<TileKey>> underOf;
+                std::vector<TileKey> prevOut;
+                double datum = std::nan(""), datumX = 0, datumY = 0;
+                Clock::time_point summaryAt{};
+                int uploads = 0, uploadFails = 0, sorts = 0;
+                double uploadMsMax = 0;
+            };
+            static FlyState fly;   // render thread only
+            {
+                std::lock_guard<std::mutex> l(mutex);
+                for (auto& t : flyBuilt) fly.arrived.push_back(std::move(t));
+                flyBuilt.clear();
+            }
+            const auto u0 = Clock::now();
+            int uploadedNow = 0;
+            std::size_t freed = 0;
+            while (!fly.arrived.empty()) {
+                if (uploadedNow > 0 && msSince(u0) >= 4.0) break;
+                const auto tile = std::move(fly.arrived.front());
+                fly.arrived.pop_front();
+                const auto t1 = Clock::now();
+                std::string why;
+                const bool ok = renderer->uploadFlyover(*tile, why);
+                const double ms = msSince(t1);
+                ++uploadedNow; freed += tile->bytes();
+                if (ok) ++fly.uploads; else ++fly.uploadFails;
+                fly.uploadMsMax = std::max(fly.uploadMsMax, ms);
+                diag::log("flyover upload %d/%u/%u %s parts=%zu splatTris=%u ms=%.1f resident=%zu MB=%.1f %s", tile->key.z, tile->key.x,
+                          tile->key.y, ok ? "ok" : "FAILED", tile->parts.size(), tile->splatVerts / 3, ms, renderer->flyoverTiles(),
+                          renderer->flyoverBytes() / 1048576.0, why.c_str());
+            }
+            if (freed) {
+                { std::lock_guard<std::mutex> l(mutex); flyPendingBytes -= std::min(flyPendingBytes, freed); }
+                flyRoom.notify_all();
+            }
+            const bool sat = satelliteMode.load();
+            const double iosZ = globe::iosZoom(cam.zoom + cam.zoomShift, cam.widthPx, cam.density);
+            const bool planOn = sat && !cam.oblique && iosZ >= flyover::kMinZ;   // OURS: style 98 starts at z13
+            std::vector<TileKey> view;
+            if (planOn) view = flyover::selectTiles(globeView, cam.cx, cam.cy);
+            const auto tileDist = [&](const TileKey& k) {   // centre distance in units of the tile's own size
+                const double s = std::ldexp(1.0, -k.z);
+                double dx = (k.x + 0.5) * s - cam.cx; dx -= std::round(dx);
+                return std::hypot(dx, (k.y + 0.5) * s - cam.cy) / s;
+            };
+            std::sort(view.begin(), view.end(), [&](const TileKey& a, const TileKey& b) { return tileDist(a) < tileDist(b); });
+            const std::set<TileKey> viewSet(view.begin(), view.end());
+            std::vector<TileKey> standIns;
+            for (const auto& k : view) {
+                TileKey a = k;
+                for (int i = 0; i < 3 && a.z > flyover::kMinZ; ++i) {
+                    a = a.parent();
+                    if (!viewSet.count(a) && std::find(standIns.begin(), standIns.end(), a) == standIns.end()) standIns.push_back(a);
+                }
+            }
+            std::stable_sort(standIns.begin(), standIns.end(), [](const TileKey& a, const TileKey& b) { return a.z < b.z; });
+            std::set<TileKey> emptyNow, arriving;
+            for (const auto& t : fly.arrived) arriving.insert(t->key);
+            {
+                std::lock_guard<std::mutex> l(mutex);
+                emptyNow = flyEmptySet;
+                for (const auto& t : flyBuilt) arriving.insert(t->key);
+                std::vector<TileKey> wanted;
+                for (const auto* list : {&standIns, &view})
+                    for (const auto& k : *list)
+                        if (!renderer->hasFlyover(k) && !emptyNow.count(k) && !arriving.count(k)) wanted.push_back(k);
+                if (wanted != flyWanted) { flyWanted = std::move(wanted); ++flyPlanId; flyPlanChanged.notify_all(); }
+            }
+            std::vector<VkRenderer::FlyDraw> draws;
+            std::vector<TileKey> drawn;
+            const auto related = [](const TileKey& a, const TileKey& b) {
+                const TileKey& hi = a.z >= b.z ? a : b; const TileKey& lo = a.z >= b.z ? b : a;
+                const int d = hi.z - lo.z;
+                return (hi.x >> d) == lo.x && (hi.y >> d) == lo.y;
+            };
+            if (planOn && globeOn && !globeSplined) {
+                std::vector<TileKey> pick;
+                for (const auto& k : view) {
+                    if (renderer->hasFlyover(k)) { if (std::find(pick.begin(), pick.end(), k) == pick.end()) pick.push_back(k); continue; }
+                    if (emptyNow.count(k)) continue;
+                    TileKey a = k;
+                    for (int i = 0; i < 3 && a.z > flyover::kMinZ; ++i) {
+                        a = a.parent();
+                        if (renderer->hasFlyover(a)) { if (std::find(pick.begin(), pick.end(), a) == pick.end()) pick.push_back(a); break; }
+                    }
+                }
+                const std::set<TileKey> pickSet(pick.begin(), pick.end());
+                for (const auto& k : pick) {
+                    bool covered = false; TileKey a = k;
+                    for (int i = 0; i < 3 && a.z > flyover::kMinZ && !covered; ++i) { a = a.parent(); covered = pickSet.count(a) != 0; }
+                    if (!covered) drawn.push_back(k);
+                }
+                // Shared height datum: the finest drawn tile under the camera target, re-picked after the target moved 5 km.
+                const double mpu = 40075016.686 * std::cos(std::atan(std::sinh(3.141592653589793 * (1 - 2 * cam.cy))));
+                double ddx = cam.cx - fly.datumX; ddx -= std::round(ddx);
+                if (std::isnan(fly.datum) || std::hypot(ddx, cam.cy - fly.datumY) * mpu > 5000) {
+                    const TileKey* best = nullptr;
+                    for (const auto& k : drawn) {
+                        const double n = std::ldexp(1.0, k.z);
+                        if (cam.cx * n >= k.x && cam.cx * n < k.x + 1 && cam.cy * n >= k.y && cam.cy * n < k.y + 1 && (!best || k.z > best->z)) best = &k;
+                    }
+                    double la, lo, g;
+                    if (best && renderer->flyoverInfo(*best, la, lo, g)) {
+                        diag::log("flyover height datum %.1f m from tile %d/%u/%u (was %.1f)", g, best->z, best->x, best->y, fly.datum);
+                        fly.datum = g; fly.datumX = cam.cx; fly.datumY = cam.cy;
+                    }
+                }
+                const auto now = Clock::now();
+                for (const auto& k : drawn)
+                    if (!fly.shownAt.count(k)) {
+                        fly.shownAt[k] = now;
+                        auto& under = fly.underOf[k];
+                        for (const auto& q : fly.prevOut) if (q != k && related(q, k) && renderer->hasFlyover(q)) under.push_back(q);
+                    }
+                const std::set<TileKey> keep(drawn.begin(), drawn.end());
+                for (auto it = fly.shownAt.begin(); it != fly.shownAt.end();) it = keep.count(it->first) ? std::next(it) : fly.shownAt.erase(it);
+                for (auto it = fly.underOf.begin(); it != fly.underOf.end();) it = keep.count(it->first) ? std::next(it) : fly.underOf.erase(it);
+                fly.prevOut = drawn;
+                const auto fadeOf = [&](const TileKey& k) {
+                    return static_cast<float>(std::clamp(std::chrono::duration<double, std::milli>(now - fly.shownAt[k]).count() / 250.0, 0.0, 1.0));
+                };
+                const auto add = [&](const TileKey& k, const TileKey* clipTo, float alpha) {
+                    double la, lo, g;
+                    if (!renderer->flyoverInfo(k, la, lo, g)) return;
+                    VkRenderer::FlyDraw d{k, la, lo, std::isnan(fly.datum) ? 0.0 : g - fly.datum, alpha, {0, 0, 0, 0}};
+                    if (clipTo) flyover::squareInTile(*clipTo, la, lo, d.clip);
+                    draws.push_back(d);
+                };
+                for (const auto& k : drawn) if (fadeOf(k) >= 1.f) add(k, nullptr, 1.f);
+                for (const auto& k : drawn) if (fadeOf(k) < 1.f) for (const auto& u : fly.underOf[k]) add(u, &k, 1.f);
+                for (const auto& k : drawn) if (fadeOf(k) < 1.f) { add(k, nullptr, fadeOf(k)); flyoverNeedsFrame = true; }
+            } else if (!fly.prevOut.empty()) {
+                fly.shownAt.clear(); fly.underOf.clear(); fly.prevOut.clear();
+            }
+            const std::size_t drawCount = draws.size();
+            renderer->setFlyoverDraws(std::move(draws));
+            std::set<TileKey> protect(view.begin(), view.end());
+            protect.insert(standIns.begin(), standIns.end());
+            protect.insert(drawn.begin(), drawn.end());
+            for (const auto& [k, under] : fly.underOf) protect.insert(under.begin(), under.end());
+            renderer->evictFlyover(protect, kFlyGpuBudget, cam.cx, cam.cy);
+            fly.sorts += renderer->flyoverSorts();
+            flyoverNeedsFrame = flyoverNeedsFrame || !fly.arrived.empty() || renderer->flyoverPendingSorts() > 0;
+            if (planOn && Clock::now() - fly.summaryAt > std::chrono::seconds(2)) {
+                fly.summaryAt = Clock::now();
+                std::map<int, int> byZ;
+                for (const auto& k : drawn) ++byZ[k.z];
+                std::string zs;
+                for (const auto& [z, c] : byZ) zs += (zs.empty() ? "" : ",") + std::string("z") + std::to_string(z) + ":" + std::to_string(c);
+                std::size_t wantedNow, pendingNow;
+                { std::lock_guard<std::mutex> l(mutex); wantedNow = flyWanted.size(); pendingNow = flyPendingBytes; }
+                diag::log("flyover frame view=%zu standIns=%zu wanted=%zu empty=%zu drawn=%zu [%s] draws=%zu resident=%zu MB=%.1f uploads=%d "
+                          "uploadFails=%d uploadMsMax=%.1f arrived=%zu pendingMB=%.1f sorts=%d sortPending=%d datum=%.1f iosZoom=%.2f "
+                          "pitch=%.1f perspective=%d", view.size(), standIns.size(), wantedNow, emptyNow.size(), drawn.size(), zs.c_str(),
+                          drawCount, renderer->flyoverTiles(), renderer->flyoverBytes() / 1048576.0,
+                          fly.uploads, fly.uploadFails, fly.uploadMsMax, fly.arrived.size(), pendingNow / 1048576.0, fly.sorts,
+                          renderer->flyoverPendingSorts(), fly.datum, iosZ, cam.pitch * 57.29577951308232, (globeOn && !globeSplined) ? 1 : 0);
+                fly.uploads = fly.uploadFails = fly.sorts = 0; fly.uploadMsMax = 0;
+            }
+        }
         if (committedRevision != revision) {
             committedPlaces.clear();
             haveLastCam = false; committedRevision = revision;
@@ -1833,7 +2020,7 @@ void renderLoop() {
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetZoom,
                                                 satelliteMode ? 0xFF7F7F7Fu : 0xFFF9F5EDu, error, cpuMs, stats);
         // Upload backlog draws another frame; all other arrivals and touches wake the condition variable.
-        redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading(); // bounded atlas transfer/retirement backlog; rasters wake by event
+        redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts
         if (result == VkRenderer::Result::Failed) { fail("draw: " + error); renderer.reset(); releaseResults(pendingUploads); continue; }
         if (result == VkRenderer::Result::Retry) { redraw = true; continue; }
         if (result == VkRenderer::Result::Recreate) {
@@ -2209,6 +2396,37 @@ void setSatellite(bool enabled) {
     if (satelliteMode.exchange(enabled) == enabled) return;
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map satellite enabled=%d",enabled?1:0);changed.notify_all();
+}
+// Flyover loader boundary (FlyoverLoader.kt via core_jni.cpp). Keys packed z << 56 | x << 28 | y.
+std::vector<std::int64_t> flyoverAwaitPlan(std::int64_t lastId) {
+    std::unique_lock<std::mutex> l(mutex);
+    flyPlanChanged.wait_for(l, std::chrono::seconds(1), [&] { return static_cast<std::int64_t>(flyPlanId) != lastId; });
+    std::vector<std::int64_t> out{static_cast<std::int64_t>(flyPlanId)};
+    if (static_cast<std::int64_t>(flyPlanId) != lastId)
+        for (const auto& k : flyWanted)
+            out.push_back((static_cast<std::int64_t>(k.z) << 56) | (static_cast<std::int64_t>(k.x) << 28) | static_cast<std::int64_t>(k.y));
+    return out;
+}
+void flyoverEmpty(int z, std::uint32_t x, std::uint32_t y) {
+    std::lock_guard<std::mutex> l(mutex);
+    const TileKey k{z, x, y};
+    if (flyEmptySet.insert(k).second) flyEmptyOrder.push_back(k);
+    while (flyEmptyOrder.size() > kFlyEmptyMax) { flyEmptySet.erase(flyEmptyOrder.front()); flyEmptyOrder.pop_front(); }
+    dirty = true;
+    changed.notify_all();
+}
+int flyoverOffer(std::shared_ptr<flyover::Tile> tile) {
+    if (!tile) return -1;
+    std::unique_lock<std::mutex> l(mutex);
+    const auto wanted = [&] { return std::find(flyWanted.begin(), flyWanted.end(), tile->key) != flyWanted.end(); };
+    flyRoom.wait_for(l, std::chrono::milliseconds(250), [&] { return flyPendingBytes < kFlyPendingBytes || !wanted(); });
+    if (!wanted()) return -1;
+    if (flyPendingBytes >= kFlyPendingBytes) return 0;
+    flyPendingBytes += tile->bytes();
+    flyBuilt.push_back(std::move(tile));
+    dirty = true;
+    changed.notify_all();
+    return 1;
 }
 void setOblique(bool enabled) {
     if(!camera.setOblique(enabled))return;

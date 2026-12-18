@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
         // Built tiles live in the app's cache folder (Android may clear it when storage is low; the map then downloads again).
         NativeCore.start(assets, Build.MODEL, BuildConfig.DIAG_URL, BuildConfig.BUILD_ID, File(cacheDir, "tiles").absolutePath)
         NativeCore.observeStatus()
+        FlyoverLoader.start(applicationContext)   // item 13c-S2: idle until satellite mode plans Flyover tiles
         installJavaCrashNote()
         if (savedInstanceState == null) Thread({ reportPreviousExits() }, "exit-report").start()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkWatch)

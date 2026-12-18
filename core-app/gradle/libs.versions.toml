@@ -8,6 +8,10 @@ composeBom = "2026.11.01"
 testRunner = "1.7.0"
 testExtJunit = "1.3.0"
 uiautomator = "2.4.1"
+# Flyover (item 13c-S2): the old test app's phone-run loader uses OkHttp (HTTP/2) and xz (LZMA height index); latest
+# stable on Maven Central 2026-12-18.
+okhttp = "5.5.1"
+xz = "1.13"
 
 [libraries]
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
@@ -17,6 +21,9 @@ androidx-foundation = { group = "androidx.compose.foundation", name = "foundatio
 androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "testRunner" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "testExtJunit" }
 androidx-test-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
+
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

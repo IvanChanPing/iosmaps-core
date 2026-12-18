@@ -9,8 +9,11 @@
 #include <string>
 #include <functional>
 #include <cstdint>
+#include <memory>
+#include <vector>
 
 namespace iosmaps::core {
+namespace flyover { struct Tile; }
 // tileCacheDir: folder for built tiles (2026-12-10 build-once disk cache, created if missing); empty = no disk cache.
 void start(AAssetManager* assets, const std::string& device, const std::string& diagUrl, const std::string& buildId,
            const std::string& tileCacheDir,const std::function<void()>& initializeText);
@@ -38,6 +41,14 @@ void setMarkingsVisible(bool visible);
 void setOblique(bool enabled);
 // Satellite map mode (Apple style-7 imagery only, iOS mode 3): no vector map, labels or ground while on.
 void setSatellite(bool enabled);
+// Flyover (item 13c-S2) loader boundary, FlyoverLoader.kt background threads only:
+//  flyoverAwaitPlan waits up to 1 s for a plan other than lastId; returns {planId, packed wanted keys...} (keys only when
+//  the plan changed; z << 56 | x << 28 | y, stand-ins coarsest first, then the view nearest the centre first).
+//  flyoverEmpty: Apple has no Flyover at this tile. flyoverOffer: 1 queued for upload, 0 upload queue full after 250 ms
+//  (try again), -1 no longer wanted (drop it).
+std::vector<std::int64_t> flyoverAwaitPlan(std::int64_t lastId);
+void flyoverEmpty(int z, std::uint32_t x, std::uint32_t y);
+int flyoverOffer(std::shared_ptr<flyover::Tile> tile);
 // Slice 3a: map-surface touches (MotionEvent action masked; pointers still down after the event). Moves the camera.
 void touch(int action, int count, const int* ids, const float* xs, const float* ys);
 // One-finger pan lifted with this release speed (px/s, Android VelocityTracker): the camera slides on (Camera::fling).

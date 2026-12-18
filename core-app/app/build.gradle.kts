@@ -57,6 +57,8 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.foundation)
+    implementation(libs.okhttp)   // Flyover tile downloads (AppleFlyoverSource)
+    implementation(libs.xz)       // Flyover height index LZMA (R3dCodec.heightCells)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.uiautomator)

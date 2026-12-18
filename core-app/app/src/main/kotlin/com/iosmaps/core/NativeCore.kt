@@ -60,6 +60,17 @@ object NativeCore {
     external fun setOblique(enabled: Boolean)
     // Satellite map mode (Apple style-7 imagery only); restored from preferences like the 3D switch.
     external fun setSatellite(enabled: Boolean)
+    /** Flyover (item 13c-S2, FlyoverLoader background threads only). Waits up to 1 s for a plan other than [lastId];
+     *  returns {planId, wanted keys packed z shl 56 or x shl 28 or y} (keys only when the plan changed). */
+    external fun flyoverAwaitPlan(lastId: Long): LongArray
+    /** Apple has no Flyover at this tile (every height empty). */
+    external fun flyoverEmpty(z: Int, x: Int, y: Int)
+    /** One decoded tile: per part verts (count * 5 floats), atlas size wh[2i], wh[2i+1] as direct RGBA8 [rgba] or direct
+     *  [yPlanes] + [uvPlanes] with 6 colour floats (y offset, y scale, rv, gu, gv, bu). 1 queued, 0 upload queue full
+     *  (offer again), -1 no longer wanted, -2 malformed. Blocks at most 250 ms. */
+    external fun flyoverTile(z: Int, x: Int, y: Int, lat: Double, lon: Double, ground: Double, verts: Array<FloatArray>, counts: IntArray,
+                             rgba: Array<java.nio.ByteBuffer?>, yPlanes: Array<java.nio.ByteBuffer?>, uvPlanes: Array<java.nio.ByteBuffer?>,
+                             wh: IntArray, colour: FloatArray, splats: ByteArray, splatVerts: Int, groups: FloatArray): Int
     /** The default network became usable (MainActivity's network callback): a load waiting in its retry back-off tries now. */
     external fun networkChanged()
     /** MainActivity onResume (true) / onPause (false): network retries only start while the activity is resumed. */

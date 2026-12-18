@@ -61,6 +61,18 @@ const std::uint32_t kSatFragmentShader[] =
 const std::uint32_t kLandmarkVertexShader[] =
 #include "landmark.vert.inc"
 ;
+const std::uint32_t kFlyoverMeshVertexShader[] =
+#include "flyover_mesh.vert.inc"
+;
+const std::uint32_t kFlyoverMeshFragmentShader[] =
+#include "flyover_mesh.frag.inc"
+;
+const std::uint32_t kFlyoverSplatVertexShader[] =
+#include "flyover_splat.vert.inc"
+;
+const std::uint32_t kFlyoverSplatFragmentShader[] =
+#include "flyover_splat.frag.inc"
+;
 const std::uint32_t kLandmarkFragmentShader[] =
 #include "landmark.frag.inc"
 ;
@@ -146,6 +158,7 @@ VkRenderer::~VkRenderer() {
         ground_.reset(); // before globeSetLayout_ (its pipeline layout references it) and the device
         landmarks_.reset();
         satellite_.reset();   // before globeSetLayout_ (its pipeline layout references it)
+        flyover_.reset();
         destroySwapchain();
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
         tiles_.clear();
@@ -283,6 +296,10 @@ bool VkRenderer::init(std::string& error) {
     satellite_ = std::make_unique<VkSatellite>(device_, physical_, queue_, queueFamily_);
     if (!satellite_->init(renderPass_, globeSetLayout_, kSatVertexShader, sizeof kSatVertexShader, kSatFragmentShader,
                           sizeof kSatFragmentShader, error)) return false;
+    flyover_ = std::make_unique<VkFlyover>(device_, physical_, queue_, queueFamily_);
+    if (!flyover_->init(renderPass_, kFlyoverMeshVertexShader, sizeof kFlyoverMeshVertexShader, kFlyoverMeshFragmentShader,
+                        sizeof kFlyoverMeshFragmentShader, kFlyoverSplatVertexShader, sizeof kFlyoverSplatVertexShader,
+                        kFlyoverSplatFragmentShader, sizeof kFlyoverSplatFragmentShader, error)) return false;
     ground_ = std::make_unique<VkGround>(device_, physical_, queue_, queueFamily_);
     if (!ground_->init(renderPass_, globeSetLayout_, kGroundVertexShader, sizeof kGroundVertexShader, kGroundFragmentShader,
                        sizeof kGroundFragmentShader, kGroundEcefVertexShader, sizeof kGroundEcefVertexShader,
@@ -1031,6 +1048,7 @@ VkRenderer::Trimmed VkRenderer::trimMemory(bool all) {
     if (ground_) { out.tileBytes += ground_->bytes(); out.tiles += ground_->tileCount(); ground_->trim(frameNumber_); ground_->destroyRetired(frameNumber_, true); }
     if (landmarks_) { out.tileBytes += landmarks_->bytes(); landmarks_->trim(); landmarks_->destroyRetired(frameNumber_, true); }
     if (satellite_) { out.tileBytes += satellite_->bytes(); satellite_->trim(); satellite_->destroyRetired(frameNumber_, true); }
+    if (flyover_) { out.tileBytes += flyover_->bytes(); flyover_->trim(); flyover_->destroyRetired(frameNumber_, true); }
     if (labels_) { const auto l = labels_->trim(); out.atlasPages = l.pages; out.atlasBytes = l.bytes; out.glyphs = l.glyphs; }
     labelRetry_ = true;   // the next frame lays labels out again from scratch
     return out;
@@ -1076,6 +1094,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     if (ground_) ground_->destroyRetired(frameNumber_, false);
     if (landmarks_) landmarks_->destroyRetired(frameNumber_, false);
     if (satellite_) satellite_->destroyRetired(frameNumber_, false);
+    if (flyover_) flyover_->destroyRetired(frameNumber_, false);
     std::uint32_t index = 0;
     r = vkAcquireNextImageKHR(device_, swapchain_, 1000000000ull, f.acquired, VK_NULL_HANDLE, &index);   // 1 s, never forever
     if (r == VK_TIMEOUT || r == VK_NOT_READY) return Result::Retry;
@@ -1311,6 +1330,26 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, satellite_->layout(), 0, 1, &globeFrames_[frame_].set, 0, nullptr);
             setScissor(full);
             stats.batches += satellite_->draw(f.cmd, sd, push.rotation, camera_.groundCos(), frameNumber_);
+            bound = VK_NULL_HANDLE; havePush = false;
+        }
+        // Item 13c-S2 Flyover: photo meshes + vegetation splats over the imagery (satellite writes no depth), near
+        // perspective camera only. MVP and eye per tile in double from this frame's view (flyover.cpp tileMvp/eyeLocal).
+        flyPending_ = 0; flySorts_ = 0;
+        if (globeNearDraw && flyover_ && !flyDraws_.empty()) {
+            std::vector<VkFlyover::Draw> fd;
+            fd.reserve(flyDraws_.size());
+            for (const auto& d : flyDraws_) {
+                if (!flyover_->has(d.key)) continue;
+                VkFlyover::Draw x{};
+                x.key = d.key; x.alpha = d.alpha; std::copy(d.clip, d.clip + 4, x.clip);
+                const auto frameAxes = flyover::tileFrame(d.lat, d.lon, d.h);
+                flyover::tileMvp(globeView_, frameAxes, x.mvp);
+                flyover::eyeLocal(globeView_, frameAxes, x.eye);
+                fd.push_back(x);
+            }
+            setScissor(full);
+            flyPending_ = flyover_->draw(f.cmd, fd, push.rotation, frame_, frameNumber_, flySorts_);
+            stats.batches += fd.size();
             bound = VK_NULL_HANDLE; havePush = false;
         }
         const Live* current = nullptr;

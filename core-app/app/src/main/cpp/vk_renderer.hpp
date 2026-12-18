@@ -15,6 +15,7 @@
 #include "ground_gpu.hpp"
 #include "landmark_gpu.hpp"
 #include "sat_gpu.hpp"
+#include "flyover_gpu.hpp"
 #include "satellite.hpp"
 #include <android/native_window.h>
 #include <volk.h>
@@ -75,6 +76,21 @@ public:
     std::size_t satelliteTiles() const { return satellite_ ? satellite_->count() : 0; }
     std::size_t satelliteBytes() const { return satellite_ ? satellite_->bytes() : 0; }
     std::size_t landmarkModels() const { return landmarks_ ? landmarks_->count() : 0; }
+    // Flyover (item 13c-S2, satellite mode under the tilted/rotated camera): this frame's tiles (core.cpp draw list: centre,
+    // local zero above the ellipsoid = tile ground - shared datum, fade alpha, clip rectangle in its local metres), upload,
+    // residency and the GPU budget. Drawn right after the satellite imagery, only on the near perspective camera.
+    struct FlyDraw { TileKey key; double lat, lon, h; float alpha; float clip[4]; };
+    void setFlyoverDraws(std::vector<FlyDraw> draws) { flyDraws_ = std::move(draws); }
+    bool uploadFlyover(const flyover::Tile& tile, std::string& error) { return flyover_ && flyover_->upload(tile, frameNumber_, error); }
+    bool hasFlyover(const TileKey& key) const { return flyover_ && flyover_->has(key); }
+    bool flyoverInfo(const TileKey& key, double& lat, double& lon, double& ground) const { return flyover_ && flyover_->info(key, lat, lon, ground); }
+    void evictFlyover(const std::set<TileKey>& protect, std::size_t budget, double cx, double cy) {
+        if (flyover_) flyover_->evict(protect, budget, cx, cy, frameNumber_);
+    }
+    std::size_t flyoverBytes() const { return flyover_ ? flyover_->bytes() : 0; }
+    std::size_t flyoverTiles() const { return flyover_ ? flyover_->count() : 0; }
+    int flyoverPendingSorts() const { return flyPending_; }
+    int flyoverSorts() const { return flySorts_; }
     void setGroundKeys(std::vector<TileKey> keys) { groundKeys_ = std::move(keys); }
     std::size_t groundBytes() const { return ground_ ? ground_->bytes() : 0; }
     std::size_t groundTiles() const { return ground_ ? ground_->tileCount() : 0; }
@@ -252,6 +268,9 @@ private:
     std::unique_ptr<VkGround> ground_;
     std::unique_ptr<VkLandmarks> landmarks_;          // item 13: DVas landmark models (landmark_gpu.hpp)
     std::unique_ptr<VkSatellite> satellite_;          // satellite mode imagery (sat_gpu.hpp)
+    std::unique_ptr<VkFlyover> flyover_;              // item 13c-S2: Apple Flyover tiles (flyover_gpu.hpp)
+    std::vector<FlyDraw> flyDraws_;
+    int flyPending_ = 0, flySorts_ = 0;                // last frame: splat tiles waiting for a re-sort / re-sorts done
     std::vector<SatPlan> satellitePlan_;
     bool satelliteOn_ = false;
     std::vector<VkLandmarks::Key> landmarkMissing_;   // keys placed this frame without a resident model
