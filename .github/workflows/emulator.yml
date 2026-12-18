@@ -6,6 +6,12 @@ name: iOS Maps Core on the emulator
 
 on:
   workflow_dispatch:
+    inputs:
+      check:
+        description: "feature = screenshots of the owner's list; lag = busy touch tour + simpleperf CPU profile (LagTourTest)"
+        type: choice
+        options: [feature, lag]
+        default: feature
 
 permissions:
   contents: read
@@ -74,6 +80,8 @@ jobs:
 
       - name: Run the feature check on the emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        env:
+          CHECK: ${{ inputs.check }}
         with:
           api-level: 35
           arch: x86_64

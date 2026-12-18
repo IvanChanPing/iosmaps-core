@@ -3,6 +3,7 @@
 emulator of emulator.yml and keeps its screenshots and logcat in capture/. Every command is bounded; a failure is recorded
 and the remaining collection (pictures, logcat) still runs. Exit status = the instrumentation result.
 """
+import os
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,47 @@ from pathlib import Path
 def run(text, timeout=240):
     r = subprocess.run(["timeout", "--kill-after=10s", f"{timeout}s", "bash", "-euo", "pipefail", "-c", text], capture_output=True)
     return r.returncode, r.stdout + r.stderr
+
+
+def lag(cap):
+    """CHECK=lag: LagTourTest drives the map; when it logs LAG_START, simpleperf (NDK app_profiler.py) records 60 s of
+    the app's CPU with call graphs (task-clock: the emulator has no hardware counters). Symbols come from the unstripped
+    libraries Gradle left in core-app/app/build/intermediates/cxx (matched by build id). Reports: per thread, the render
+    thread's functions (self and inclusive), and the whole app."""
+    ndk = Path(os.environ["ANDROID_HOME"]) / "ndk" / "28.2.13676358" / "simpleperf"
+    _, libs = run("find core-app/app/build/intermediates -name libiosmapscore.so -exec file {} +")
+    (cap / "native-libs.txt").write_bytes(libs)   # which copies exist and which keep their symbols
+    run("adb logcat -c")
+    with (cap / "logcat-live.txt").open("wb") as stream:
+        live = subprocess.Popen(["adb", "logcat", "-v", "threadtime"], stdout=stream, stderr=subprocess.STDOUT)
+        out = (cap / "instrument.txt").open("wb")
+        inst = subprocess.Popen(["adb", "shell", "am instrument -w -e class com.iosmaps.core.LagTourTest "
+                                 "com.iosmaps.core.test/androidx.test.runner.AndroidJUnitRunner"], stdout=out, stderr=subprocess.STDOUT)
+        try:
+            code, marker = run("adb logcat -v brief -s coreci:I -e LAG_START -m 1", timeout=300)
+            (cap / "lag-start.txt").write_bytes(marker)
+            code, prof = run(f"python3 {ndk}/app_profiler.py -p com.iosmaps.core "
+                             f"-r '-e task-clock:u -f 1000 -g --duration 60' "
+                             f"-lib core-app/app/build/intermediates/cxx -o {cap}/perf.data", timeout=600)
+            (cap / "profiler.txt").write_bytes(prof)
+            inst.wait(timeout=900)
+        finally:
+            if inst.poll() is None:
+                inst.kill()
+            out.close()
+            live.terminate()
+            live.wait(timeout=15)
+    sp = f"{ndk}/bin/linux/x86_64/simpleperf report -i {cap}/perf.data --symfs binary_cache"
+    for name, args in (("threads", "--sort comm -n"),
+                       ("render-self", "--comms core-render --sort dso,symbol -n --percent-limit 0.3"),
+                       ("render-inclusive", "--comms core-render --children --sort symbol --percent-limit 1"),
+                       ("app", "--sort comm,symbol -n --percent-limit 0.5")):
+        _, rep = run(f"{sp} {args}", timeout=300)
+        (cap / f"report-{name}.txt").write_bytes(rep)
+    _, dump = run("adb logcat -d -v threadtime", timeout=60)
+    (cap / "logcat.txt").write_bytes(dump)
+    text = (cap / "instrument.txt").read_bytes()
+    return 1 if (code or b"OK (1 test)" not in text) else 0
 
 
 def main():
@@ -20,6 +62,8 @@ def main():
         (cap / f"install-{apk}.txt").write_bytes(out)
         if code:
             return code
+    if os.environ.get("CHECK", "feature") == "lag":
+        return lag(cap)
     run("adb logcat -G 32M")
     failed = True
     with (cap / "logcat-live.txt").open("wb") as stream:
