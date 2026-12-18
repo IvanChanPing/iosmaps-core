@@ -1,6 +1,7 @@
 // ground_gpu.cpp — see ground_gpu.hpp (globe ground tiles on the GPU). Claude 2026-12-17.
 #include "ground_gpu.hpp"
 #include "diag.hpp"
+#include "globe.hpp"
 #include <algorithm>
 #include <cstring>
 
@@ -24,6 +25,9 @@ VkGround::~VkGround() {
     if (uploadFence_) vkDestroyFence(device_, uploadFence_, nullptr);
     if (uploadPool_) vkDestroyCommandPool(device_, uploadPool_, nullptr);
     if (pool_) vkDestroyDescriptorPool(device_, pool_, nullptr);
+    if (sky_.view) vkDestroyImageView(device_, sky_.view, nullptr);
+    if (sky_.image) vkDestroyImage(device_, sky_.image, nullptr);
+    if (sky_.memory) vkFreeMemory(device_, sky_.memory, nullptr);
     if (nearest_) vkDestroySampler(device_, nearest_, nullptr);
     if (linear_) vkDestroySampler(device_, linear_, nullptr);
     if (pipe_) vkDestroyPipeline(device_, pipe_, nullptr);
@@ -42,12 +46,12 @@ std::uint32_t VkGround::memoryType(std::uint32_t bits, VkMemoryPropertyFlags fla
 
 bool VkGround::init(VkRenderPass renderPass, VkDescriptorSetLayout records, const std::uint32_t* vs, std::size_t vsBytes,
                     const std::uint32_t* fs, std::size_t fsBytes, const std::uint32_t* vsEcef, std::size_t vsEcefBytes,
-                    std::string& error) {
+                    const std::uint8_t* skyGrey, std::size_t skyGreyBytes, std::string& error) {
     VkResult r;
     {
-        VkDescriptorSetLayoutBinding b[4];
-        for (std::uint32_t i = 0; i < 4; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-        VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; si.bindingCount = 4; si.pBindings = b;
+        VkDescriptorSetLayoutBinding b[5];
+        for (std::uint32_t i = 0; i < 5; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; si.bindingCount = 5; si.pBindings = b;
         if ((r = vkCreateDescriptorSetLayout(device_, &si, nullptr, &texLayout_)) != VK_SUCCESS) { error = vkFail("ground set layout", r); return false; }
     }
     {
@@ -111,7 +115,7 @@ bool VkGround::init(VkRenderPass renderPass, VkDescriptorSetLayout records, cons
         if ((r = vkCreateSampler(device_, &s, nullptr, linear ? &linear_ : &nearest_)) != VK_SUCCESS) { error = vkFail("ground sampler", r); return false; }
     }
     {
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * kMaxTiles};
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * kMaxTiles};
         VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; pci.maxSets = kMaxTiles; pci.poolSizeCount = 1; pci.pPoolSizes = &size;
         if ((r = vkCreateDescriptorPool(device_, &pci, nullptr, &pool_)) != VK_SUCCESS) { error = vkFail("ground descriptor pool", r); return false; }
@@ -121,7 +125,78 @@ bool VkGround::init(VkRenderPass renderPass, VkDescriptorSetLayout records, cons
     if ((r = vkCreateCommandPool(device_, &cp, nullptr, &uploadPool_)) != VK_SUCCESS) { error = vkFail("ground command pool", r); return false; }
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if ((r = vkCreateFence(device_, &fi, nullptr, &uploadFence_)) != VK_SUCCESS) { error = vkFail("ground fence", r); return false; }
+    if (!uploadSky(skyGrey, skyGreyBytes, error)) return false;
     diag::log("vk ground ready maxTiles=%u", kMaxTiles);
+    return true;
+}
+
+// sky20Grey (item 5b): Apple's cube loader draws the untagged PNGs into a kCGColorSpaceLinearSRGB bitmap (Codex conflict
+// answer l.8, 10), so each RGB byte goes through ground::linearFromSrgb and is rounded back to 8 bits; alpha stays.
+bool VkGround::uploadSky(const std::uint8_t* faces, std::size_t bytes, std::string& error) {
+    constexpr std::uint32_t kFace = 8, kFaceBytes = kFace * kFace * 4;
+    if (!faces || bytes != 6 * kFaceBytes) { error = "ground: sky20Grey faces missing"; return false; }
+    std::vector<std::uint8_t> linear(faces, faces + bytes);
+    for (std::size_t i = 0; i < linear.size(); ++i)
+        if (i % 4 != 3) linear[i] = std::uint8_t(std::lround(ground::linearFromSrgb(linear[i] / 255.f) * 255.f));
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT; ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ii.extent = {kFace, kFace, 1}; ii.mipLevels = 1; ii.arrayLayers = 6; ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL; ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkResult r = vkCreateImage(device_, &ii, nullptr, &sky_.image);
+    if (r != VK_SUCCESS) { error = vkFail("ground sky image", r); return false; }
+    VkMemoryRequirements req; vkGetImageMemoryRequirements(device_, sky_.image, &req);
+    auto type = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (type == UINT32_MAX) type = memoryType(req.memoryTypeBits, 0);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = req.size; ai.memoryTypeIndex = type;
+    if ((r = vkAllocateMemory(device_, &ai, nullptr, &sky_.memory)) != VK_SUCCESS) { error = vkFail("ground sky memory", r); return false; }
+    if ((r = vkBindImageMemory(device_, sky_.image, sky_.memory, 0)) != VK_SUCCESS) { error = vkFail("ground sky bind", r); return false; }
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = sky_.image; vi.viewType = VK_IMAGE_VIEW_TYPE_CUBE; vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 6};
+    if ((r = vkCreateImageView(device_, &vi, nullptr, &sky_.view)) != VK_SUCCESS) { error = vkFail("ground sky view", r); return false; }
+    VkBuffer stage = VK_NULL_HANDLE; VkDeviceMemory stageMemory = VK_NULL_HANDLE;
+    const auto drop = [&] { if (stage) vkDestroyBuffer(device_, stage, nullptr); if (stageMemory) vkFreeMemory(device_, stageMemory, nullptr); };
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = bytes; bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if ((r = vkCreateBuffer(device_, &bi, nullptr, &stage)) != VK_SUCCESS) { drop(); error = vkFail("ground sky staging", r); return false; }
+    vkGetBufferMemoryRequirements(device_, stage, &req);
+    const auto hostType = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkMemoryAllocateInfo si{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; si.allocationSize = req.size; si.memoryTypeIndex = hostType;
+    void* mapped = nullptr;
+    if (hostType == UINT32_MAX || vkAllocateMemory(device_, &si, nullptr, &stageMemory) != VK_SUCCESS ||
+        vkBindBufferMemory(device_, stage, stageMemory, 0) != VK_SUCCESS ||
+        vkMapMemory(device_, stageMemory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) { drop(); error = "ground sky staging memory"; return false; }
+    std::memcpy(mapped, linear.data(), bytes);
+    vkUnmapMemory(device_, stageMemory);
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ca.commandPool = uploadPool_; ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; ca.commandBufferCount = 1;
+    if (vkAllocateCommandBuffers(device_, &ca, &cmd) != VK_SUCCESS) { drop(); error = "ground sky command buffer"; return false; }
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &begin);
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.image = sky_.image; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 6};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6};
+    copy.imageExtent = {kFace, kFace, 1};
+    vkCmdCopyBufferToImage(cmd, stage, sky_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount = 1; submit.pCommandBuffers = &cmd;
+    r = vkQueueSubmit(queue_, 1, &submit, uploadFence_);
+    if (r == VK_SUCCESS) r = vkWaitForFences(device_, 1, &uploadFence_, VK_TRUE, 2'000'000'000ull);
+    if (r != VK_SUCCESS) vkDeviceWaitIdle(device_);
+    vkResetFences(device_, 1, &uploadFence_);
+    vkFreeCommandBuffers(device_, uploadPool_, 1, &cmd);
+    drop();
+    if (r != VK_SUCCESS) { error = vkFail("ground sky upload", r); return false; }
+    diag::log("vk ground sky20Grey cube ready (+Z centre linear %u,%u,%u)", linear[4 * kFaceBytes + 27 * 4], linear[4 * kFaceBytes + 27 * 4 + 1],
+              linear[4 * kFaceBytes + 27 * 4 + 2]);
     return true;
 }
 
@@ -257,15 +332,15 @@ bool VkGround::upload(const TileKey& key, const ground::GroundTile& g, std::uint
     VkDescriptorSetAllocateInfo dsa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dsa.descriptorPool = pool_; dsa.descriptorSetCount = 1; dsa.pSetLayouts = &texLayout_;
     if ((r = vkAllocateDescriptorSets(device_, &dsa, &t.set)) != VK_SUCCESS) return fail(vkFail("ground descriptor set", r));
-    VkDescriptorImageInfo infos[4];
-    VkWriteDescriptorSet writes[4];
-    for (int i = 0; i < 4; ++i) {
-        infos[i] = {i == 0 ? nearest_ : linear_, t.images[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo infos[5];
+    VkWriteDescriptorSet writes[5];
+    for (int i = 0; i < 5; ++i) {
+        infos[i] = {i == 0 ? nearest_ : linear_, i == 4 ? sky_.view : t.images[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         writes[i].dstSet = t.set; writes[i].dstBinding = std::uint32_t(i); writes[i].descriptorCount = 1;
         writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; writes[i].pImageInfo = &infos[i];
     }
-    vkUpdateDescriptorSets(device_, 4, writes, 0, nullptr);
+    vkUpdateDescriptorSets(device_, 5, writes, 0, nullptr);
     t.draws = g.draws;
     t.ecef = g.ecef; std::copy(g.box, g.box + 6, t.box);
     std::copy(g.quant, g.quant + 4, t.quant);
@@ -278,7 +353,7 @@ bool VkGround::upload(const TileKey& key, const ground::GroundTile& g, std::uint
 }
 
 std::size_t VkGround::draw(VkCommandBuffer cmd, const std::vector<std::pair<TileKey, std::uint32_t>>& tiles, const float rotation[4],
-                           std::uint64_t frame) {
+                           const double lightEcef[3], std::uint64_t frame) {
     std::size_t drawn = 0;
     VkPipeline bound = VK_NULL_HANDLE;
     for (const auto& [key, record] : tiles) {
@@ -297,6 +372,8 @@ std::size_t VkGround::draw(VkCommandBuffer cmd, const std::vector<std::pair<Tile
         std::copy(t.params, t.params + 4, p.color);
         p.line[3] = 1.f;
         p.view[0] = static_cast<float>(record);
+        if (t.ecef) for (int k = 0; k < 3; ++k) p.stripe[k] = static_cast<float>(lightEcef[k]);   // box axes = ECEF
+        else globe::lightInTile(key, lightEcef, p.stripe);
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         for (const auto& d : t.draws) vkCmdDrawIndexed(cmd, d.indexCount, 1, d.firstIndex, d.vertexOffset, 0);
         t.lastFrame = frame;

@@ -105,7 +105,7 @@ Material resolve(const std::uint8_t* data, std::size_t size, const Client& clien
         return nullptr;
     };
     Material m;
-    if (const auto* r = find(27, 7)) for (int i = 0; i < 3; ++i) m.rgb[i] = r->bytes[i] / 255.f;
+    if (const auto* r = find(27, 7)) for (int i = 0; i < 3; ++i) m.rgb[i] = linearFromSrgb(r->bytes[i] / 255.f);   // 0x1b6931b08
     if (const auto* r = find(26, 3)) m.alpha = f32(r->bytes.data());
     if (const auto* r = find(9, 2)) { std::int32_t z; std::memcpy(&z, r->bytes.data(), 4); m.zIndex = z; }
     if (const auto* r = find(11, 4)) m.visible = r->bytes[0] != 0;
@@ -121,7 +121,8 @@ Material resolve(const std::uint8_t* data, std::size_t size, const Client& clien
         const int n = ramp->bytes[0];
         for (int i = 0; i < n; ++i) {
             const auto* k = ramp->bytes.data() + 1 + std::size_t(i) * stride;
-            m.knots.push_back({f32(k), {k[4] / 255.f, k[5] / 255.f, k[6] / 255.f}});
+            // Kind 8 knots decode to linear (0x1b6930ad4); kind 6 (key 17) handled the same way (INFERRED).
+            m.knots.push_back({f32(k), {linearFromSrgb(k[4] / 255.f), linearFromSrgb(k[5] / 255.f), linearFromSrgb(k[6] / 255.f)}});
         }
         std::stable_sort(m.knots.begin(), m.knots.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         if (m.knots.empty()) m.ramp = false;
@@ -223,6 +224,15 @@ Palette buildPalette(const std::vector<std::vector<std::uint16_t>>& stacks, cons
     return out;
 }
 
+float linearFromSrgb(float c) {
+    return c < 0.040449936f ? c * 0.07739938f : std::pow(std::fma(c, 0.947867334f, 0.0521327034f), 2.4f);
+}
+
+float srgbFromLinear(float x) {
+    x = std::clamp(x, 0.f, 1.f);
+    return x <= 0.0031308f ? 12.92f * x : 1.055f * std::pow(x, 1.f / 2.4f) - 0.055f;
+}
+
 Ramp buildRamp(const Material& m) {
     Ramp r;
     if (m.knots.empty()) return r;
@@ -261,7 +271,8 @@ std::uint16_t toHalf(float f) {   // IEEE binary16, round to nearest, no NaN inp
     if (mant & 0x1000u) ++h;
     return std::uint16_t(sign | std::min<std::uint32_t>(h, 0x7bffu));
 }
-std::uint8_t unorm8(float v) { return std::uint8_t(std::lround(std::clamp(v, 0.f, 1.f) * 255.f)); }
+// Palette / ramp texels: truncate(255 * linear) (climate palette 0x1b70777ac, ramp 0x1b6d90158..902a8).
+std::uint8_t unorm8(float v) { return std::uint8_t(std::clamp(v, 0.f, 1.f) * 255.f); }
 }  // namespace
 static void finishMaterials(GroundTile& out, const MaterialRaster& raster, const std::function<const Material*(std::uint64_t)>& material);
 

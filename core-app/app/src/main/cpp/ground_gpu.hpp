@@ -27,15 +27,17 @@ public:
     // samplers, descriptor pool and upload command pool.
     // vsEcef = ground_ecef.vert (style-79 caps, PoleVertex input, same layout and fragment stage).
     bool init(VkRenderPass renderPass, VkDescriptorSetLayout records, const std::uint32_t* vs, std::size_t vsBytes,
-              const std::uint32_t* fs, std::size_t fsBytes, const std::uint32_t* vsEcef, std::size_t vsEcefBytes, std::string& error);
+              const std::uint32_t* fs, std::size_t fsBytes, const std::uint32_t* vsEcef, std::size_t vsEcefBytes,
+              const std::uint8_t* skyGrey, std::size_t skyGreyBytes, std::string& error);   // skyGrey: 6 x 8 x 8 RGBA8 sRGB faces
     bool upload(const TileKey& key, const ground::GroundTile& tile, std::uint64_t frame, std::string& error);
     bool has(const TileKey& key) const { return tiles_.count(key) != 0; }
     // ECEF box of an uploaded style-79 cap tile (false for style-58 tiles and missing keys): its record is globe::boxRecord.
     bool box(const TileKey& key, double centre[3], double half[3]) const;
     // Draws each uploaded tile of `tiles` (key, globe record index); missing keys are skipped. `push` = the frame's
     // 96-byte map push block (rotation used, the rest overwritten per tile). Returns the number of tiles drawn.
+    // lightEcef = globe::dayLight for this frame (per-tile frame conversion inside).
     std::size_t draw(VkCommandBuffer cmd, const std::vector<std::pair<TileKey, std::uint32_t>>& tiles, const float rotation[4],
-                     std::uint64_t frame);
+                     const double lightEcef[3], std::uint64_t frame);
     // Drops least recently drawn tiles beyond `keep` tiles or `budget` bytes (never one drawn in the last 2 frames).
     void evict(std::size_t keep, std::size_t budget, std::uint64_t frame);
     void trim(std::uint64_t frame);             // drops every tile (onTrimMemory / background)
@@ -67,6 +69,8 @@ private:
     VkSampler nearest_ = VK_NULL_HANDLE, linear_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkCommandPool uploadPool_ = VK_NULL_HANDLE;
+    Image sky_;   // sky20Grey cube (6 layers, linear RGBA8), shared by every tile's descriptor set (binding 4)
+    bool uploadSky(const std::uint8_t* faces, std::size_t bytes, std::string& error);
     VkFence uploadFence_ = VK_NULL_HANDLE;
     static constexpr std::uint32_t kMaxTiles = 64;   // OURS: descriptor sets in the pool (evict keeps fewer)
     std::map<TileKey, Tile> tiles_;

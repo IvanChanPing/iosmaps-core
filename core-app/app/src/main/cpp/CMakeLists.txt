@@ -124,6 +124,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/sky_stars.bin" IOSMAPS_STARS_HEX HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," IOSMAPS_STARS_BYTES "${IOSMAPS_STARS_HEX}")
 file(WRITE "${IOSMAPS_SHADER_OUT}/sky_stars.bin.inc" "${IOSMAPS_STARS_BYTES}")
+# Globe ground ambient cube (item 5b): VectorKit 24B156 sky20Grey0..5 PNG faces (+X,-X,+Y,-Y,+Z,-Z, 8 x 8 RGBA8 source bytes,
+# extracted by Codex 2026-12-17 from the resource manifest), converted to linear by VkGround at init.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/sky20grey.rgba")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/sky20grey.rgba" IOSMAPS_SKYGREY_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," IOSMAPS_SKYGREY_BYTES "${IOSMAPS_SKYGREY_HEX}")
+file(WRITE "${IOSMAPS_SHADER_OUT}/sky20grey.rgba.inc" "${IOSMAPS_SKYGREY_BYTES}")
 
 # --- the app library --------------------------------------------------------------------------------------------------
 # Reuse the retained Apple-specific decoders and pinned MIT meshoptimizer 1.3 indexing only; no Java wire, no new decoder.

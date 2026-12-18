@@ -155,7 +155,11 @@ int main(int argc, char** argv) {
             };
             for (int yy = 0; yy < W; ++yy) for (int xx = 0; xx < W; ++xx) {
                 const auto col = colourAt(xx, yy);
-                for (int k = 0; k < 3; ++k) rgb[(std::size_t(yy) * W + xx) * 3 + k] = std::uint8_t(std::lround(std::clamp(col[k], 0.f, 1.f) * 255));
+                // Linear palette -> lit -> sRGB (item 5b). HOST APPROXIMATION: one flat dot 0.9063 (Codex replay) instead of the
+                // per-pixel radial normal; ambient = 0.604 * linear sky20Grey +Z centre (207.5, 206.5, 207.5)/255.
+                const float ambient[3] = {0.60400390625f * 207.5f / 255, 0.60400390625f * 206.5f / 255, 0.60400390625f * 207.5f / 255};
+                for (int k = 0; k < 3; ++k) rgb[(std::size_t(yy) * W + xx) * 3 + k] =
+                    std::uint8_t(std::lround(g::srgbFromLinear(col[k] * (0.70849609375f * 0.9063f + ambient[k])) * 255));
             }
             std::cout << "  uncovered px " << uncovered << " water px " << water << "\n";
             std::ofstream ppm(out / (file + ".ppm"), std::ios::binary);

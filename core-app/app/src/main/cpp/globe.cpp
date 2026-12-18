@@ -367,9 +367,28 @@ TileRecord boxRecord(const double centre[3], const double half[3], const View& v
     for (int col = 0; col < 3; ++col) {
         V axis{0, 0, 0}; axis[std::size_t(col)] = 1;
         for (int row = 0; row < 4; ++row) r.mvp[4*col+row] = float(rowDot(v.viewProj, row, axis)*half[col]);
+        // ground_ecef.vert lighting: (pos - earthCentreLocal) * boundsScale = ECEF position (Earth centre at -c/h in the box).
+        r.earthCentreLocal[col] = float(-centre[col]/half[col]);
+        r.boundsScale[col] = float(half[col]);
     }
+    r.earthCentreLocal[3] = 1;
     for (int row = 0; row < 4; ++row) r.mvp[12+row] = float(rowDot(v.viewProj, row, read3(centre))+v.viewProj[12+row]);
     return r;
+}
+
+void dayLight(double cx, double cy, double out[3]) {
+    const double sx = (std::floor(wrap(cx)*2048)+0.5)/2048, sy = (std::floor(std::clamp(cy, 0.0, 1.0)*2048)+0.5)/2048;
+    const double lat = std::clamp(latitude(1-sy), -maxLat, maxLat), lon = longitude(sx);
+    const V east = {-std::sin(lon), std::cos(lon), 0};
+    const V north = {-std::sin(lat)*std::cos(lon), -std::sin(lat)*std::sin(lon), std::cos(lat)};
+    const V up = {std::cos(lat)*std::cos(lon), std::cos(lat)*std::sin(lon), std::sin(lat)};
+    const V l = east*-0.36599815 + north*-0.21130913 + up*0.90630779;
+    std::copy(l.begin(), l.end(), out);
+}
+
+void lightInTile(const TileKey& tile, const double lightEcef[3], float out[3]) {
+    const Frame f(tile, 0);
+    for (int k = 0; k < 3; ++k) out[k] = float(dot(read3(lightEcef), f.axes[k]));
 }
 
 void upClip(const TileKey& tile, const View& v, double out[4]) {

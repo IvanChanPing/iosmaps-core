@@ -47,6 +47,12 @@ struct Material {
     bool ramp = false;
     std::vector<std::pair<float, std::array<float, 3>>> knots;   // depth metres ascending, rgb 0..1
 };
+// Colour space (Codex tmp/codex-light-conflict-answer.md, VectorKit 24B156): DvMt kind-7 albedo (key 27) and kind-8 ramp knots
+// are converted to LINEAR RGB on the CPU (0x1b68bd828: L(c) = c * 0.07739938 below 0.040449936, else
+// powf(fma(c, 0.947867334, 0.0521327034), 2.4)); climate HSV adjustments, stack compositing, palette and ramp texels are all
+// linear (texture bytes = truncate(255 * linear)); ground.frag lights in linear and encodes sRGB once on output.
+float linearFromSrgb(float c);
+float srgbFromLinear(float x);   // E(x): 12.92 x below 0.0031308, else 1.055 x^(1/2.4) - 0.055, clamped to 0..1
 // Parses one DvMt file and resolves it for `client` at integer style zoom. Throws Error on malformed input.
 Material resolve(const std::uint8_t* data, std::size_t size, const Client& client, int zoom);
 

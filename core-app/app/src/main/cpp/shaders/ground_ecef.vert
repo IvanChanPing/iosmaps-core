@@ -10,7 +10,7 @@ layout(push_constant) uniform Push {
     vec4 rotation;    // 2x2 Android surface pre-rotation applied to clip.xy
     vec4 color;       // ground.frag: x = climate on (0 here), y = ramp log2 low, z = ramp log2 high, w = ramp on
     vec4 line;        // w = opacity
-    vec4 stripe;      // unused
+    vec4 stripe;      // xyz = day light in ECEF (the box axes)
     vec4 view;        // x = record index
 } pc;
 struct TileRecord {
@@ -27,11 +27,25 @@ layout(location = 1) in vec2 texcoord;    // UNORM raster coordinate
 layout(location = 2) in vec2 depthPair;   // x = depth metres (half float), y = 0
 layout(location = 0) out vec2 uv;
 layout(location = 1) out float waterDepth;
+layout(location = 2) out float direct;
+
+
+// Day lighting (item 5b, slice L1: flat normals): DaVinci::ground_base_vertex direct term D = half(219/255 -> linear 0.70849609375)
+// * saturate(dot(L, N)) with N the radial direction (pos - earthCentreLocal) * boundsScale (Codex light answers, 0x1b6fd9568,
+// 0x1b7512dd0) and L = the light in this tile's frame, rounded to half and renormalised (0x1b7512dd0-f40). OURS: terrain
+// per-vertex normals (smooth groups) not yet ported (slice L2), so every vertex lights as flat ground.
+float dayDirect(TileRecord r, vec3 P) {
+    vec3 n = normalize((P - r.earthCentreLocal.xyz) * r.boundsScale.xyz);
+    vec3 l = pc.stripe.xyz;
+    l = normalize(vec3(unpackHalf2x16(packHalf2x16(l.xy)), unpackHalf2x16(packHalf2x16(vec2(l.z, 0.0))).x));
+    return 0.70849609375 * clamp(dot(l, n), 0.0, 1.0);
+}
 
 void main() {
     TileRecord r = records[int(pc.view.x)];
     uv = texcoord;
     waterDepth = depthPair.x;
+    direct = dayDirect(r, position.xyz);   // boxRecord: (pos - (-c/h)) * h = ECEF position -> radial normal
     vec4 clip = r.mvp * vec4(position.xyz, 1.0);
     clip.z = clip.w - dot(horizon, clip);
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);

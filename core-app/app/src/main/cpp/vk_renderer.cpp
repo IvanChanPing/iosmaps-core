@@ -55,6 +55,10 @@ const std::uint32_t kGroundFragmentShader[] =
 const std::uint32_t kGroundEcefVertexShader[] =
 #include "ground_ecef.vert.inc"
 ;
+// VectorKit 24B156 sky20Grey cube faces (CMakeLists.txt embeds data/sky20grey.rgba), ground ambient light (item 5b).
+const unsigned char kSkyGrey[] = {
+#include "sky20grey.rgba.inc"
+};
 // VectorKit 24B156 sky/stars.bin (CMakeLists.txt embeds core-app/.../cpp/data/sky_stars.bin).
 const unsigned char kSkyStars[] = {
 #include "sky_stars.bin.inc"
@@ -254,7 +258,8 @@ bool VkRenderer::init(std::string& error) {
     if(!labels_->init(error))return false;
     ground_ = std::make_unique<VkGround>(device_, physical_, queue_, queueFamily_);
     if (!ground_->init(renderPass_, globeSetLayout_, kGroundVertexShader, sizeof kGroundVertexShader, kGroundFragmentShader,
-                       sizeof kGroundFragmentShader, kGroundEcefVertexShader, sizeof kGroundEcefVertexShader, error)) return false;
+                       sizeof kGroundFragmentShader, kGroundEcefVertexShader, sizeof kGroundEcefVertexShader,
+                       kSkyGrey, sizeof kSkyGrey, error)) return false;
     description_ = std::string(chosen.deviceName) + " type=" + std::to_string(chosen.deviceType) + " api=" +
         std::to_string(VK_API_VERSION_MAJOR(chosen.apiVersion)) + "." + std::to_string(VK_API_VERSION_MINOR(chosen.apiVersion)) +
         " stencil=" + std::to_string(stencilFormat_);
@@ -1400,7 +1405,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // The ground pipeline uses its own layout (set 0 compatible), so the map's bound pipeline/push cache is reset after.
         if (globeOn_ && ground_ && !groundDraw_.empty()) {
             setScissor(full);
-            ground_->draw(f.cmd, groundDraw_, push.rotation, frameNumber_);
+            double light[3];
+            globe::dayLight(camera_.cx, camera_.cy, light);   // item 5b: Daytime Explore sun at the snapped camera centre
+            ground_->draw(f.cmd, groundDraw_, push.rotation, light, frameNumber_);
             bound = VK_NULL_HANDLE; current = nullptr; havePush = false;
         }
         // Purpose: detailed land cover replaces coarse land colours without covering streets at high zoom.

@@ -89,6 +89,12 @@ void upClip(const TileKey&, const View&, double out[4]);
 // Record for an ECEF box tile (style-79 caps, ground_ecef.vert): mvp = viewProj * Translate(centre) * Scale(half), doubles
 // inside; the bending fields stay zero.
 TileRecord boxRecord(const double centre[3], const double half[3], const View&);
+// Globe ground day light (item 5b): Daytime Explore azimuth 240 deg, altitude 65 deg (VectorKit 24B156 0x1b6fd7650 /
+// 0x1b6fd923c): ENU L = (-0.36599815, -0.21130913, 0.90630779) at the camera centre snapped to its z11 Mercator cell centre
+// (0x1b6fd802c / 0x1b6fd81d4), rotated into ECEF with that point's east / north / geodetic-up basis. cx, cy = world centre.
+void dayLight(double cx, double cy, double out[3]);
+// The same vector in a style-58 tile's frame axes (tileRecord's frame: east, north, geodetic up at the tile centre).
+void lightInTile(const TileKey&, const double lightEcef[3], float out[3]);
 // Ordinary traversal, centre first. The renderer owns the 512-unit data-parent rule.
 std::vector<TileKey> selectTiles(const View&, int maxLevel);
 void ecefFromLatLon(double lat, double lon, double h, double out[3]);

@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-18 00:40 — The globe is now lit by the sun like iOS: land and ocean colours get Apple's daytime light (sun from the south-west, soft grey sky light), computed in proper linear colour, so the globe's greens and blues match iOS instead of looking flat.
 - 2026-12-18 00:20 — The North and South Pole now show Apple's own polar ground on the globe (sea ice and polar water from Apple's polar tiles) instead of a flat painted cap.
 - 2026-12-17 23:45 — 3D buildings in the tilted view: when you tilt or turn the map close in, buildings stand up with their real heights in proper perspective (walls and roofs hide each other correctly) instead of disappearing.
 - 2026-12-17 23:30 — Two-finger tilt and turn, like iOS: move two fingers up or down together to tilt the map (up to 35 degrees when zoomed out, 60-75 degrees close in, with a small stretch past the limit that eases back), and twist two fingers to turn the map around the point between them (once zoomed in past country level; zooming far out turns it back to north). Dragging and flinging follow the ground under your finger while tilted or turned.
