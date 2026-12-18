@@ -1,0 +1,63 @@
+#pragma once
+// landmark_gpu — iOS 3D landmark models on the GPU (item 13). VkRenderer owns one VkLandmarks: each built model
+// (landmark.hpp Model: 28-byte non-indexed vertices + optional ASTC 8x8 atlas) gets one host-visible vertex buffer, one
+// image (the atlas, or a shared 1x1 white image when untextured / when the device has no ASTC sampling) and one
+// descriptor set. draw() = one call per placed instance with the instance MVP in push constants. Depth-tested with the
+// map's 3D buildings (same render pass depth attachment). Render thread only; retired models freed 2 frames later.
+#include "landmark.hpp"
+#include <volk.h>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace iosmaps::core {
+class VkLandmarks {
+public:
+    using Key = std::pair<std::uint64_t, std::uint64_t>;   // (DVas asset, material map)
+    VkLandmarks(VkDevice device, VkPhysicalDevice physical, VkQueue queue, std::uint32_t queueFamily, bool astc);
+    ~VkLandmarks();
+    VkLandmarks(const VkLandmarks&) = delete;
+    VkLandmarks& operator=(const VkLandmarks&) = delete;
+    bool init(VkRenderPass renderPass, const std::uint32_t* vs, std::size_t vsBytes, const std::uint32_t* fs, std::size_t fsBytes,
+              std::string& error);
+    bool upload(const Key& key, const landmark::Model& model, std::uint64_t frame, std::string& error);
+    bool has(const Key& key) const { return models_.count(key) != 0; }
+    // push: mvp (16 floats, column-major), light (cos yaw, sin yaw, ambient, sun), rotation (4).
+    void draw(VkCommandBuffer cmd, const Key& key, const float mvp[16], const float light[4], const float rotation[4], std::uint64_t frame);
+    void evict(std::size_t keep, std::size_t budget, std::uint64_t frame);
+    void trim();
+    void destroyRetired(std::uint64_t frame, bool all);
+    std::size_t bytes() const { return bytes_; }
+    std::size_t count() const { return models_.size(); }
+    bool astc() const { return astc_; }
+
+private:
+    struct Image { VkImage image = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
+    struct Entry {
+        VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; std::uint32_t vertices = 0;
+        Image atlas; bool textured = false;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        std::size_t bytes = 0; std::uint64_t lastFrame = 0;
+    };
+    std::uint32_t memoryType(std::uint32_t bits, VkMemoryPropertyFlags flags) const;
+    bool makeImage(VkFormat format, std::uint32_t w, std::uint32_t h, const std::uint8_t* data, std::size_t bytes, Image& out, std::string& error);
+    void release(Entry& e);
+    void releaseImage(Image& im);
+
+    VkDevice device_; VkPhysicalDevice physical_; VkQueue queue_; std::uint32_t queueFamily_; bool astc_;
+    VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
+    VkPipelineLayout layout_ = VK_NULL_HANDLE;
+    VkPipeline pipe_ = VK_NULL_HANDLE;
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    VkCommandPool uploadPool_ = VK_NULL_HANDLE;
+    VkFence uploadFence_ = VK_NULL_HANDLE;
+    Image white_;
+    static constexpr std::uint32_t kMaxModels = 48;   // OURS: descriptor sets in the pool (evict keeps fewer)
+    std::map<Key, Entry> models_;
+    std::vector<Entry> retired_;
+    std::size_t bytes_ = 0;
+};
+}  // namespace iosmaps::core

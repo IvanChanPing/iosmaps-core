@@ -7,6 +7,7 @@
 #include "diag.hpp"
 #include "globe.hpp"
 #include "ground.hpp"
+#include "landmark.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
 #include "net.hpp"
@@ -151,6 +152,7 @@ struct Built {
 };
 std::vector<Built> built;          // results waiting for the render thread
 void groundWorker();               // globe ground worker (item 5), defined after globeDataTiles; started by load()
+void landmarkWorker();             // 3D landmark model worker (item 13), defined after groundWorker; started by load()
 std::string cacheDir;              // <app cache>/tiles; empty = disk cache off. Set in start() before any worker exists.
 // Per-second pipeline counters (guarded by mutex; the render thread logs and resets them).
 struct Counters {
@@ -368,7 +370,7 @@ std::string meshPath(const TileId& id, const apple::Manifest& svc) {
     if (id.layer < 2) key += ":labels-v3-shields";
     if (id.layer == 2) key += ":flat-detail-v1";
     // v4 (2026-12-14): zero-height real buildings are kept (buildingSliver), so cached v3 tiles that dropped them rebuild.
-    if (id.layer == 3) key += ":buildings-v4-solid";
+    if (id.layer == 3) key += ":buildings-v5-landmarks";   // v5 (2026-12-18): LDMK extension (ch147 landmarks)
     if (id.layer == 4) key += ":poi-points-v1";
     if (id.layer == 5) key += ":geolines-v1";
     char name[128];
@@ -435,7 +437,11 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
         const auto chapter=readTileChapter(raw.data(),raw.size(),142);
         const auto topology=chapter.empty()?iosmaps::BuildingTopology{}:iosmaps::building_topology(chapter.data(),chapter.size());
         auto mesh=std::make_shared<TileMesh>(buildFootprintMesh(topology,styles));styled=styleMesh(*mesh->style,zoom);ms=msSince(d0);
-        diag::log("footprints [%s] parts=%zu rings=%u vertices=%zu indices=%zu gpu bytes=%zu ms=%.2f",name.c_str(),mesh->style->features.size()/2,mesh->rings,mesh->vertices.size(),mesh->indices.size(),mesh->gpuBytes(),ms);
+        // Item 13: chapter-147 landmarks of this building tile (absent chapter = none; a decode error keeps the buildings).
+        const auto ch147=readTileChapter(raw.data(),raw.size(),147);
+        try{if(!ch147.empty())mesh->landmarks=landmark::readLandmarks(ch147.data(),ch147.size());}
+        catch(const std::exception& e){diag::log("ERROR landmarks [%s]: %s",name.c_str(),e.what());}
+        diag::log("footprints [%s] parts=%zu rings=%u vertices=%zu indices=%zu landmarks=%zu gpu bytes=%zu ms=%.2f",name.c_str(),mesh->style->features.size()/2,mesh->rings,mesh->vertices.size(),mesh->indices.size(),mesh->landmarks.size(),mesh->gpuBytes(),ms);
         return mesh;
     }
     if (id.layer == 2) {
@@ -745,6 +751,7 @@ void load() {
         static_assert(kLocalThreads >= 2, "geometry and optional labels require independent roles");
         for (int i = 0; i < kLocalThreads; ++i) std::thread(localWorker, i == kLocalThreads - 1).detach();
         std::thread(groundWorker).detach();   // globe ground (item 5), idle until a globe frame wants ground tiles
+        std::thread(landmarkWorker).detach(); // 3D landmarks (item 13), idle until a tilted frame places a landmark
         diag::log("tile workers started count=%d local=%d disk cache=%s", kFetchThreads, kLocalThreads,
                   cacheDir.empty() ? "off" : cacheDir.c_str());
         // From here this thread only renews the manifest + token when workers report repeated refusals (process lifetime).
@@ -976,6 +983,95 @@ void groundWorker() {
             std::lock_guard<std::mutex> l(mutex);
             groundBusy.erase(key);
             groundFailed.insert(key);
+        }
+    }
+}
+
+// ---- 3D landmarks (item 13, owner 2026-12-17 "col buildins in 3d") ----------------------------------------------------
+// Purpose: build each (DVas asset, material map) a tilted frame places (style-73 ch147, vk_renderer landmark pass) into a
+// drawable landmark::Model: style-59 model + its bound style-60 DvMt materials (colour + ASTC texture 0), all cached in
+// cacheDir (dvmt files shared with the ground worker). Same structure as groundWorker; one worker, newest wanted first.
+// Verification: host probe on CN Tower / Statue of Liberty (tmp/landmarks/run/lm_probe); "landmark built/upload" log lines.
+std::vector<std::pair<std::uint64_t, std::uint64_t>> landmarkWanted;
+std::set<std::pair<std::uint64_t, std::uint64_t>> landmarkBusy, landmarkFailed;
+std::vector<std::pair<std::pair<std::uint64_t, std::uint64_t>, std::shared_ptr<const landmark::Model>>> landmarkBuilt;
+
+void landmarkWorker() {
+    pthread_setname_np(pthread_self(), "core-landmark");
+    for (;;) {
+        std::pair<std::uint64_t, std::uint64_t> key;
+        std::shared_ptr<const apple::Manifest> svc;
+        {
+            std::unique_lock<std::mutex> l(mutex);
+            const auto next = [&]() -> const std::pair<std::uint64_t, std::uint64_t>* {
+                for (const auto& k : landmarkWanted) if (!landmarkBusy.count(k) && !landmarkFailed.count(k)) return &k;
+                return nullptr;
+            };
+            changed.wait(l, [&] { return service && !manifestRefreshWanted && next(); });
+            key = *next();
+            landmarkBusy.insert(key);
+            svc = service;
+        }
+        const auto t0 = Clock::now();
+        const auto wanted = [key] {
+            std::lock_guard<std::mutex> l(mutex);
+            return std::find(landmarkWanted.begin(), landmarkWanted.end(), key) != landmarkWanted.end();
+        };
+        std::size_t fetched = 0;
+        try {
+            if (svc->models.endpoint.empty() || svc->materials.endpoint.empty()) throw ground::Error("manifest without style 59/60");
+            // One asset (model or DvMt): disk cache, else signed GET, gunzipped, written back. Empty = cancelled.
+            const auto asset = [&](bool model, std::uint64_t id) -> std::vector<std::uint8_t> {
+                char name[160];
+                std::snprintf(name, sizeof name, model ? "/lmodel-%s-%016llx.bin" : "/dvmt-%s-%016llx.bin",
+                              (model ? svc->models.version : svc->materials.version).c_str(), static_cast<unsigned long long>(id));
+                const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
+                std::vector<std::uint8_t> bytes = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
+                if (!bytes.empty()) { utimensat(AT_FDCWD, path.c_str(), nullptr, 0); return bytes; }
+                const auto request = model ? apple::modelRequest(*svc, id) : apple::materialRequest(*svc, id);
+                char what[64]; std::snprintf(what, sizeof what, "%s %016llx", model ? "dvas" : "dvmt", static_cast<unsigned long long>(id));
+                auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, [&] { return !wanted(); });
+                if (r.cancelled) return {};
+                if (r.status != 200) throw ground::Error(std::string(what) + " HTTP " + std::to_string(r.status) + " " + r.error);
+                bytes = ground::gunzipIfNeeded(std::move(r.body));
+                if (bytes.size() < 4 || std::memcmp(bytes.data(), model ? "DVas" : "DvMt", 4) != 0) throw ground::Error(std::string(what) + " bad body");
+                writeWholeFile(path, bytes);
+                ++fetched;
+                return bytes;
+            };
+            const auto modelBytes = asset(true, key.first);
+            if (modelBytes.empty()) { std::lock_guard<std::mutex> l(mutex); landmarkBusy.erase(key); continue; }
+            const auto model = iosmaps::decode_dvas(modelBytes.data(), modelBytes.size());
+            const auto ids = landmark::modelMaterials(model, key.second);
+            std::vector<std::uint32_t> argb;
+            std::vector<std::vector<std::uint8_t>> textures;
+            bool cancelled = false;
+            for (const auto id : ids) {
+                const auto bytes = asset(false, id);
+                if (bytes.empty()) { cancelled = true; break; }
+                auto tex = landmark::firstTexture(bytes);
+                // OURS (old test app): textured parts without a key-8 colour are white, untextured grey.
+                argb.push_back(landmark::baseColour(bytes, 16, tex.empty() ? 0xff808080u : 0xffffffffu));
+                textures.push_back(std::move(tex));
+            }
+            if (cancelled) { std::lock_guard<std::mutex> l(mutex); landmarkBusy.erase(key); continue; }
+            auto built = std::make_shared<landmark::Model>(landmark::buildModel(model, key.second, ids, argb, std::move(textures)));
+            diag::log("landmark built %016llx/%016llx parts=%zu textured=%zu verts=%zu atlas=%dx%d gpuBytes=%zu fetched=%zu ms=%.0f",
+                      static_cast<unsigned long long>(key.first), static_cast<unsigned long long>(key.second), built->parts, built->textured,
+                      built->vertices.size(), built->atlasW, built->atlasH, built->gpuBytes(), fetched, msSince(t0));
+            {
+                std::lock_guard<std::mutex> l(mutex);
+                landmarkBuilt.emplace_back(key, std::move(built));
+                landmarkBusy.erase(key);
+                dirty = true;
+            }
+            changed.notify_all();
+        } catch (const std::exception& ex) {
+            diag::log("ERROR landmark %016llx/%016llx: %s", static_cast<unsigned long long>(key.first),
+                      static_cast<unsigned long long>(key.second), ex.what());
+            std::lock_guard<std::mutex> l(mutex);
+            landmarkBusy.erase(key);
+            landmarkFailed.insert(key);
         }
     }
 }
@@ -1370,10 +1466,27 @@ void renderLoop() {
             for (const auto& k : groundKeys) if (!renderer->hasGround(k)) missing.push_back(k);
             {
                 std::lock_guard<std::mutex> l(mutex);
-                if (groundRevision != revision) { groundRevision = revision; groundFailed.clear(); }
+                if (groundRevision != revision) { groundRevision = revision; groundFailed.clear(); landmarkFailed.clear(); }
                 if (missing != groundWanted) { groundWanted = std::move(missing); changed.notify_all(); }
             }
             renderer->setGroundKeys(std::move(groundKeys));
+        }
+        // Item 13 landmarks: models arriving from landmarkWorker are uploaded; the keys the last perspective frame could not
+        // draw become the worker's wanted list (most recent first, as placed).
+        {
+            std::vector<std::pair<std::pair<std::uint64_t, std::uint64_t>, std::shared_ptr<const landmark::Model>>> arrived;
+            { std::lock_guard<std::mutex> l(mutex); arrived.swap(landmarkBuilt); }
+            for (const auto& [k, model] : arrived) {
+                std::string why;
+                const bool ok = renderer->uploadLandmark(k, *model, why);
+                diag::log("landmark upload %016llx/%016llx %s verts=%zu textured=%zu bytes=%zu resident=%zu MB=%.1f %s",
+                          static_cast<unsigned long long>(k.first), static_cast<unsigned long long>(k.second), ok ? "ok" : "FAILED",
+                          model->vertices.size(), model->textured, model->gpuBytes(), renderer->landmarkModels(),
+                          renderer->landmarkBytes() / 1048576.0, why.c_str());
+            }
+            auto missing = renderer->landmarkMissing();
+            std::lock_guard<std::mutex> l(mutex);
+            if (missing != landmarkWanted) { landmarkWanted = std::move(missing); changed.notify_all(); }
         }
         if (committedRevision != revision) {
             committedPlaces.clear();

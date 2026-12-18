@@ -269,7 +269,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
     m.stylesheetUrl = check.endpoint;
 
     bool haveBase = false, haveRoads = false, haveDetail = false, haveBuildings = false, havePois = false, havePoisV1 = false;
-    bool haveGeo = false, haveMaterials = false, havePoles = false;
+    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false;
     m.token = token;
     Tileset poisV1;
     for (const Field& field : records) {
@@ -290,6 +290,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
         else if (!haveGeo && rec.style == 66) { m.geolines = tilesetFrom(rec, 66, token); haveGeo = true; }
         else if (!haveMaterials && rec.style == 60) { m.materials = tilesetFrom(rec, 60, token); haveMaterials = true; }
         else if (!havePoles && rec.style == 79) { m.poles = tilesetFrom(rec, 79, token); havePoles = true; }
+        else if (!haveModels && rec.style == 59) { m.models = tilesetFrom(rec, 59, token); haveModels = true; }
     }
     if (!havePois && havePoisV1) m.pois = poisV1;
     if (!haveBase) throw ServiceError("manifest: no style-1 base tileset");
@@ -316,11 +317,13 @@ Request poleRequest(const Tileset& set, int face, int x, int y) {
     return request;
 }
 
-Request materialRequest(const Manifest& m, std::uint64_t id) {
-    if (m.materials.endpoint.empty() || m.materials.version.empty() || m.token.empty())
-        throw ServiceError("manifest: no style-60 material assets");
-    const std::string url = m.materials.endpoint + "/" + std::to_string(id) + "/" + m.materials.version;
-    const std::string query = "style=60&preflight=2";
+// One signed style-59/60 asset request (DvMt materials, DVas models): <endpoint>/<id>/<version>?style=<s>&preflight=2.
+static Request signedAssetRequest(const Tileset& set, const std::string& token, int style, std::uint64_t id) {
+    if (set.endpoint.empty() || set.version.empty() || token.empty())
+        throw ServiceError("manifest: no style-" + std::to_string(style) + " assets");
+    const std::string url = set.endpoint + "/" + std::to_string(id) + "/" + set.version;
+    const std::string query = "style=" + std::to_string(style) + "&preflight=2";
+    const std::string mtoken = token;
     const auto scheme = url.find("://");
     const auto slash = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
     if (slash == std::string::npos) throw ServiceError("manifest: material URL without path");
@@ -335,7 +338,7 @@ Request materialRequest(const Manifest& m, std::uint64_t id) {
     const std::string ts = std::to_string(static_cast<long long>(std::time(nullptr)) + 4200);
     const std::string plain = path + "?" + query + "&sid=" + sid + ts + p3;
     std::uint8_t key[SHA256_DIGEST_LENGTH];
-    const std::string salted = "4cjLaD4jGRwlQ9U" + m.token + p3;
+    const std::string salted = "4cjLaD4jGRwlQ9U" + mtoken + p3;
     SHA256(reinterpret_cast<const std::uint8_t*>(salted.data()), salted.size(), key);
     std::uint8_t iv[16] = {};
     std::vector<std::uint8_t> cipher(plain.size() + 32);
@@ -359,6 +362,9 @@ Request materialRequest(const Manifest& m, std::uint64_t id) {
     r.url = url + "?" + query + "&sid=" + sid + "&accessKey=" + encoded;
     return r;
 }
+
+Request materialRequest(const Manifest& m, std::uint64_t id) { return signedAssetRequest(m.materials, m.token, 60, id); }
+Request modelRequest(const Manifest& m, std::uint64_t id) { return signedAssetRequest(m.models, m.token, 59, id); }
 
 // Same steps as TiledGEOResourceFetcher::resourceTileForTile (JOURNAL "SLICE 3 FACTS"): min/max level = over all entries;
 // a level above the max takes the ancestor at the max; then each level, from there up to the min, is tried against every

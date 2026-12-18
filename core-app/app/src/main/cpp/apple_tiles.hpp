@@ -53,6 +53,9 @@ struct Manifest {
     // Optional style 79 (DaVinci polar caps, item 5c): level-3 cube cells of face 2 (north) / 5 (south), ECEF meshes; the face
     // travels as "&f=" in Maps-Tile-Style (Codex summary lines 25-26, GeoServices 0x19197007c / 0x190768df4). Absent = no caps.
     Tileset poles;
+    // Optional style 59 (DVas library / landmark models, item 13): <endpoint>/<u64>/<version>?style=59&preflight=2, signed
+    // like the style-60 materials (old test app TreeAssets.fetch, phone-verified 2026-12-04).
+    Tileset models;
     std::string token;          // manifest field 30 (asset access-key signing needs the raw value)
     std::size_t tokenBytes = 0;
     // Standard-map stylesheet (resource type 0, "default-<n>.styl", scale 1): <resource base>stylesheet/<name>, unsigned GET,
@@ -71,6 +74,7 @@ Request tileRequest(const Tileset& set, int z, int x, int y);
 // key = SHA-256("4cjLaD4jGRwlQ9U" + token + p3), IV 0, PKCS#7, "<path>?<query>&sid=<sid><ts><p3>")), ts = now + 4200 s,
 // sid = 40 random digits, p3 = 16 random letters/digits. Body may be gzip (caller inflates). Throws when style 60 is absent.
 Request materialRequest(const Manifest& m, std::uint64_t id);
+Request modelRequest(const Manifest& m, std::uint64_t id);   // style-59 DVas model, same signing
 // One style-79 cap cell: tileRequest's form with "&f=<face>" appended to Maps-Tile-Style, z = 3.
 Request poleRequest(const Tileset& set, int face, int x, int y);
 }  // namespace iosmaps::core::apple

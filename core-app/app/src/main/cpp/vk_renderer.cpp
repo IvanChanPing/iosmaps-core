@@ -52,6 +52,12 @@ const std::uint32_t kGroundVertexShader[] =
 const std::uint32_t kGroundFragmentShader[] =
 #include "ground.frag.inc"
 ;
+const std::uint32_t kLandmarkVertexShader[] =
+#include "landmark.vert.inc"
+;
+const std::uint32_t kLandmarkFragmentShader[] =
+#include "landmark.frag.inc"
+;
 const std::uint32_t kGroundEcefVertexShader[] =
 #include "ground_ecef.vert.inc"
 ;
@@ -132,6 +138,7 @@ VkRenderer::~VkRenderer() {
         vkDeviceWaitIdle(device_);
         labels_.reset(); // atlas/buffers die only after this renderer's submitted frames finish
         ground_.reset(); // before globeSetLayout_ (its pipeline layout references it) and the device
+        landmarks_.reset();
         destroySwapchain();
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
         tiles_.clear();
@@ -236,6 +243,13 @@ bool VkRenderer::init(std::string& error) {
     vkGetPhysicalDeviceFeatures(physical_, &supported);
     enabled.largePoints = supported.largePoints;
     largePoints_ = supported.largePoints == VK_TRUE;
+    // Item 13: Apple landmark textures are ASTC 8x8 files; sampled only when the device supports it (else untextured colour).
+    {
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(physical_, VK_FORMAT_ASTC_8x8_UNORM_BLOCK, &fp);
+        astc_ = supported.textureCompressionASTC_LDR == VK_TRUE && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+        enabled.textureCompressionASTC_LDR = astc_ ? VK_TRUE : VK_FALSE;
+    }
     di.pEnabledFeatures = &enabled;
     r = vkCreateDevice(physical_, &di, nullptr, &device_);
     if (r != VK_SUCCESS) { error = vkError("vkCreateDevice", r); return false; }
@@ -256,6 +270,9 @@ bool VkRenderer::init(std::string& error) {
     if (!createSwapchain(error) || !createPipelines(error) || !createGlobeResources(error)) return false;
     labels_=std::make_unique<VkLabels>(physical_,device_,renderPass_);
     if(!labels_->init(error))return false;
+    landmarks_ = std::make_unique<VkLandmarks>(device_, physical_, queue_, queueFamily_, astc_);
+    if (!landmarks_->init(renderPass_, kLandmarkVertexShader, sizeof kLandmarkVertexShader, kLandmarkFragmentShader,
+                          sizeof kLandmarkFragmentShader, error)) return false;
     ground_ = std::make_unique<VkGround>(device_, physical_, queue_, queueFamily_);
     if (!ground_->init(renderPass_, globeSetLayout_, kGroundVertexShader, sizeof kGroundVertexShader, kGroundFragmentShader,
                        sizeof kGroundFragmentShader, kGroundEcefVertexShader, sizeof kGroundEcefVertexShader,
@@ -855,6 +872,7 @@ bool VkRenderer::uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, in
     t.style = mesh->style;
     t.chunks = mesh->chunks;
     t.solidChunks=mesh->solid.chunks;t.solidIndexCount=mesh->solid.indices.size();t.heightScale=mesh->solid.heightScale;
+    t.landmarks=mesh->landmarks;
     std::memcpy(t.quant, mesh->quant, sizeof t.quant);
     // The same prepared owner is used after a disk reload; visibility never changes stored geometry.
     t.styled[styleZoom] = sharePreparedBatches(std::move(batches), id.layer == 3, t.styled);
@@ -978,6 +996,7 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
         tiles_.erase(it);
     }
     if (ground_) ground_->evict(kGroundKeep, kGroundBudget, frameNumber_);
+    if (landmarks_) landmarks_->evict(24, 96u << 20, frameNumber_);   // OURS: 24 models / 96 MB
     return out;
 }
 
@@ -999,6 +1018,7 @@ VkRenderer::Trimmed VkRenderer::trimMemory(bool all) {
     for (auto& kept : layerRetained_) kept.clear();   // fade-out copies must not name dropped tiles
     destroyRetired(true);
     if (ground_) { out.tileBytes += ground_->bytes(); out.tiles += ground_->tileCount(); ground_->trim(frameNumber_); ground_->destroyRetired(frameNumber_, true); }
+    if (landmarks_) { out.tileBytes += landmarks_->bytes(); landmarks_->trim(); landmarks_->destroyRetired(frameNumber_, true); }
     if (labels_) { const auto l = labels_->trim(); out.atlasPages = l.pages; out.atlasBytes = l.bytes; out.glyphs = l.glyphs; }
     labelRetry_ = true;   // the next frame lays labels out again from scratch
     return out;
@@ -1042,6 +1062,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     finishStage(0);
     destroyRetired(false);   // this slot's previous frame (frameNumber_ - 2) is done: its retired buffers can go
     if (ground_) ground_->destroyRetired(frameNumber_, false);
+    if (landmarks_) landmarks_->destroyRetired(frameNumber_, false);
     std::uint32_t index = 0;
     r = vkAcquireNextImageKHR(device_, swapchain_, 1000000000ull, f.acquired, VK_NULL_HANDLE, &index);   // 1 s, never forever
     if (r == VK_TIMEOUT || r == VK_NOT_READY) return Result::Retry;
@@ -1244,6 +1265,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         }
         // Globe ground (item 5): one record per resident ground tile, after the map records (ground_gpu.hpp).
         groundDraw_.clear();
+        landmarkMissing_.clear();   // item 13: rebuilt by this frame's landmark pass
         if (globeOn_ && ground_) for (const auto& k : groundKeys_) {
             if (!ground_->has(k)) continue;
             const std::size_t index = live.size() + groundDraw_.size();
@@ -1515,6 +1537,46 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 for(const auto& c:l.tile->solidChunks){vkCmdDrawIndexed(f.cmd,c.count,1,c.first,static_cast<std::int32_t>(c.vertexOffset),0);++stats.batches;stats.vertices+=c.count;stats.solidTriangles+=c.count/3;}
             }
             current=nullptr;   // the solid buffers replaced the tile's map buffers
+            // Item 13: 3D landmark models (style-73 ch147) placed on the WGS84 ground of their building tile, depth-tested
+            // with the buildings. One MVP per instance (double): anchor ECEF + east/north turned by yaw + up, scaled by the
+            // tile's metres per tile unit (instance scale is tile units per model unit). OURS: ground height 0, LOD 0.
+            if(landmarks_){
+                constexpr double pi=3.14159265358979323846;
+                std::vector<TileId> placed;
+                for(const auto& l:live){
+                    if(l.item->paintStage!=paintStage||l.item->id.layer!=3||l.tile->landmarks.empty())continue;
+                    if(std::find(placed.begin(),placed.end(),l.item->id)!=placed.end())continue;
+                    placed.push_back(l.item->id);
+                    const auto& key=l.item->id.key;const double n=std::exp2(key.z);
+                    for(const auto& t:l.tile->landmarks){
+                        const VkLandmarks::Key mk{t.assetKey,t.materialMapKey};
+                        if(!landmarks_->has(mk)){
+                            if(std::find(landmarkMissing_.begin(),landmarkMissing_.end(),mk)==landmarkMissing_.end())landmarkMissing_.push_back(mk);
+                            continue;
+                        }
+                        const double wx=(key.x+double(t.x))/n,wy=(key.y+1.0-double(t.y))/n;
+                        const double lat=std::atan(std::sinh(pi*(1-2*wy))),lon=2*pi*wx-pi;
+                        const double tm=40075016.686*std::cos(lat)/n;
+                        double anchor[3];globe::ecefFromLatLon(lat,lon,0,anchor);
+                        const double E[3]={-std::sin(lon),std::cos(lon),0};
+                        const double N[3]={-std::sin(lat)*std::cos(lon),-std::sin(lat)*std::sin(lon),std::cos(lat)};
+                        const double U[3]={std::cos(lat)*std::cos(lon),std::cos(lat)*std::sin(lon),std::sin(lat)};
+                        const double c=std::cos(t.yaw),s=std::sin(t.yaw);
+                        double M[4][3];
+                        for(int k=0;k<3;++k){M[0][k]=(E[k]*c+N[k]*s)*t.sx*tm;M[1][k]=(-E[k]*s+N[k]*c)*t.sy*tm;M[2][k]=U[k]*t.sz*tm;M[3][k]=anchor[k];}
+                        float mvp[16];const double* vp=globeView_.viewProj;
+                        for(int col=0;col<4;++col)for(int row=0;row<4;++row){
+                            double v=col==3?vp[12+row]:0.0;
+                            for(int k=0;k<3;++k)v+=vp[4*k+row]*M[col][k];
+                            mvp[4*col+row]=float(v);}
+                        const float light[4]={float(c),float(s),0.83f,0.51f};
+                        setScissor(full);
+                        landmarks_->draw(f.cmd,mk,mvp,light,push.rotation,frameNumber_);
+                        ++stats.batches;
+                    }
+                }
+                bound=VK_NULL_HANDLE;havePush=false;   // VkLandmarks bound its own pipeline/layout/push block
+            }
         }
             stageBegin=stageEnd;
         }

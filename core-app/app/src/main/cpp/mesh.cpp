@@ -929,6 +929,10 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
         for(auto index:s.indices){if(index>65535){error="solid index width";return false;}const auto v=static_cast<std::uint16_t>(index);w.put(&v,2);}
         for(const auto& c:s.chunks){w.u32(c.first);w.u32(c.count);w.u32(c.vertexOffset);}
         for(const auto& run:s.runs){w.u32(run.first);w.u32(run.count);w.put(&run.material,8);}
+        // LDMK (item 13): chapter-147 landmark instances, u32 count x (u64 asset, u64 map, f32 x, y, z, yaw, sx, sy, sz).
+        w.u32(0x4b4d444c);w.u32(static_cast<std::uint32_t>(mesh.landmarks.size()));
+        for(const auto& t:mesh.landmarks){w.put(&t.assetKey,8);w.put(&t.materialMapKey,8);
+            const float f[7]={t.x,t.y,t.z,t.yaw,t.sx,t.sy,t.sz};w.put(f,sizeof f);}
     }
     // Purpose: atomically persist complete label metadata alongside its immutable source tile.
     // Invocation: base/road/point cache writer. Contract: LBL2 retains full shield kind and explicit presence;
@@ -1068,6 +1072,12 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
         for(auto& run:s.runs){r.u32(run.first);r.u32(run.count);r.get(&run.material,8);
             if(run.first!=next||!run.count||run.count%3||next+run.count>ni){error="solid material range";return false;}next+=run.count;}
         if(next!=ni){error="solid materials incomplete";return false;}
+        std::uint32_t lmMagic=0,lmCount=0;
+        if(!r.u32(lmMagic)||lmMagic!=0x4b4d444c||!r.u32(lmCount)||std::uint64_t{lmCount}*44>r.left){error="invalid landmark extension";return false;}
+        out.landmarks.resize(lmCount);
+        for(auto& t:out.landmarks){float f[7];r.get(&t.assetKey,8);r.get(&t.materialMapKey,8);r.get(f,sizeof f);
+            for(float v:f)if(!std::isfinite(v)){error="nonfinite landmark";return false;}
+            t.x=f[0];t.y=f[1];t.z=f[2];t.yaw=f[3];t.sx=f[4];t.sy=f[5];t.sz=f[6];}
     }
     // Purpose: validate the whole retained-label extension before publishing the shared style owner.
     // Invocation: base/road disk load. Contract: lengths are bounded by remaining bytes before allocation;

@@ -13,6 +13,7 @@
 #include "tile_fade.hpp"
 #include "draw_culling.hpp"
 #include "ground_gpu.hpp"
+#include "landmark_gpu.hpp"
 #include <android/native_window.h>
 #include <volk.h>
 #include <chrono>
@@ -55,6 +56,13 @@ public:
         return ground_ && ground_->upload(key, tile, frameNumber_, error);
     }
     bool hasGround(const TileKey& key) const { return ground_ && ground_->has(key); }
+    // Item 13 landmarks: models the last perspective frame placed but could not draw (not on the GPU), and their upload.
+    std::vector<VkLandmarks::Key> landmarkMissing() const { return landmarkMissing_; }
+    bool uploadLandmark(const VkLandmarks::Key& key, const landmark::Model& model, std::string& error) {
+        return landmarks_ && landmarks_->upload(key, model, frameNumber_, error);
+    }
+    std::size_t landmarkBytes() const { return landmarks_ ? landmarks_->bytes() : 0; }
+    std::size_t landmarkModels() const { return landmarks_ ? landmarks_->count() : 0; }
     void setGroundKeys(std::vector<TileKey> keys) { groundKeys_ = std::move(keys); }
     std::size_t groundBytes() const { return ground_ ? ground_->bytes() : 0; }
     std::size_t groundTiles() const { return ground_ ? ground_->tileCount() : 0; }
@@ -230,6 +238,9 @@ private:
     std::size_t globeOverflowLogged_ = 0;
     std::unique_ptr<VkLabels> labels_;
     std::unique_ptr<VkGround> ground_;
+    std::unique_ptr<VkLandmarks> landmarks_;          // item 13: DVas landmark models (landmark_gpu.hpp)
+    std::vector<VkLandmarks::Key> landmarkMissing_;   // keys placed this frame without a resident model
+    bool astc_ = false;                               // device samples VK_FORMAT_ASTC_8x8_UNORM_BLOCK
     std::vector<TileKey> groundKeys_;
     std::vector<std::pair<TileKey, std::uint32_t>> groundDraw_;   // this frame's (key, globe record index)
     static constexpr std::size_t kGroundKeep = 32;               // OURS: resident ground tiles (~1.4 MB each at z1)
@@ -252,6 +263,7 @@ private:
         std::map<int, std::shared_ptr<const PreparedBatches>> styled; // exact zoom; identical draws share bounds/index, at most4 keys
         std::size_t vertexCount = 0, indexCount = 0;
         std::uint64_t lastFrame = 0;                // frame number that last drew it (set at upload: protected 2 frames)
+        std::vector<iosmaps::TreeInstance> landmarks;   // style-73 ch147 placements (item 13), CPU only
     };
     std::map<TileId, GpuTile> tiles_;
     std::set<TileId> pinned_;

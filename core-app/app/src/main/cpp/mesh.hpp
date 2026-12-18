@@ -107,6 +107,9 @@ struct TileMesh {
     std::vector<std::uint32_t> indices;             // widened CPU storage of chunk-local UInt16 values
     std::vector<MeshChunk> chunks;
     SolidMesh solid;
+    // Style-73 chapter-147 landmarks (item 13, landmark.hpp readLandmarks): kind-8 DVas models placed in this tile (tile units,
+    // y up). Persisted with the building tile (LDMK extension, mesh.cpp).
+    std::vector<iosmaps::TreeInstance> landmarks;
     // Build evidence (logged once; stored on disk).
     std::uint32_t featuresIn = 0, unmatched = 0, rings = 0, segments = 0;
     std::vector<std::string> unmatchedAttrs;        // per unmatched feature "k:v,k:v" (not stored on disk)
