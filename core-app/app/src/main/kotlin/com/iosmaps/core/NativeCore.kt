@@ -88,8 +88,8 @@ object NativeCore {
 
     // ---- Map API for the app UI (REA screens port, owner 2026-12-18: search, place cards, pins, directions) ----
     /** Animate the map to [lat]/[lon] (degrees) at [zoom] (Core zoom = Google Maps zoom numerically; < 0 keeps the
-     *  zoom) over [seconds] (<= 0 jumps). Any finger on the map stops it. */
-    external fun flyTo(lat: Double, lon: Double, zoom: Double, seconds: Double)
+     *  zoom), [bearing]/[tilt] degrees (NaN keeps), over [seconds] (<= 0 jumps). Any finger on the map stops it. */
+    external fun flyTo(lat: Double, lon: Double, zoom: Double, bearing: Double, tilt: Double, seconds: Double)
     /** [latLon] pairs -> [xy] pairs in map-surface pixels for the last frame on screen; NaN where not visible.
      *  Returns that frame's id (0 = no frame yet); the id changes whenever the map moves. */
     external fun project(latLon: DoubleArray, xy: FloatArray): Long

@@ -161,8 +161,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_fling(JNIEnv*
 
 // ---- Map API (core.hpp) for the app UI: fly to a place, project pins/route points, unproject a tap, read the camera ----
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_flyTo(JNIEnv*, jobject, jdouble lat, jdouble lon, jdouble zoom,
-                                                                          jdouble seconds) {
-    iosmaps::core::flyTo(lat, lon, zoom, seconds);
+                                                                          jdouble bearing, jdouble pitch, jdouble seconds) {
+    iosmaps::core::flyTo(lat, lon, zoom, bearing, pitch, seconds);
 }
 // project(latLon pairs, out xy pairs): returns the presented frame id the points were projected with (0 = none yet).
 extern "C" JNIEXPORT jlong JNICALL Java_com_iosmaps_core_NativeCore_project(JNIEnv* env, jobject, jdoubleArray latLon, jfloatArray xy) {

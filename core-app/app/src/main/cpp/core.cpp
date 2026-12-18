@@ -2420,12 +2420,12 @@ void latLonFromWorld(double wx, double wy, double& lat, double& lon) {
 PresentedView presentedCopy() { std::lock_guard<std::mutex> l(mutex); return presentedView; }
 }  // namespace
 
-void flyTo(double lat, double lon, double zoom, double durationS) {
+void flyTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double durationS) {
     double wx, wy;
     worldFromLatLon(lat, lon, wx, wy);
     const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    camera.animateTo(wx, wy, zoom, durationS, nowS);
-    diag::log("map flyTo lat=%.6f lon=%.6f zoom=%.2f seconds=%.2f", lat, lon, zoom, durationS);
+    camera.animateTo(wx, wy, zoom, bearingDeg * kMapPi / 180, pitchDeg * kMapPi / 180, durationS, nowS);
+    diag::log("map flyTo lat=%.6f lon=%.6f zoom=%.2f bearing=%.1f pitch=%.1f seconds=%.2f", lat, lon, zoom, bearingDeg, pitchDeg, durationS);
     { std::lock_guard<std::mutex> l(mutex); dirty = true; }
     changed.notify_all();
 }

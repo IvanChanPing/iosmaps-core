@@ -263,6 +263,8 @@ bool Camera::step(double nowS) {
         state_.cx = animFrom_[0] + (animTo_[0] - animFrom_[0]) * e;
         state_.cy = animFrom_[1] + (animTo_[1] - animFrom_[1]) * e;
         state_.zoom = animFrom_[2] + (animTo_[2] - animFrom_[2]) * e;
+        state_.bearing = wrapAngle(animFrom_[3] + (animTo_[3] - animFrom_[3]) * e);
+        state_.pitch = animFrom_[4] + (animTo_[4] - animFrom_[4]) * e;
         clamp();
         if (t >= 1) animating_ = false;
         moved = true;
@@ -288,13 +290,17 @@ bool Camera::step(double nowS) {
 
 bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_ || settling_ || animating_; }
 
-void Camera::animateTo(double cx, double cy, double zoom, double durationS, double nowS) {
+void Camera::animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS) {
     std::lock_guard<std::mutex> l(mutex_);
     flingActive_ = false;
     animFrom_[0] = state_.cx; animFrom_[1] = state_.cy; animFrom_[2] = state_.zoom;
     animTo_[0] = state_.cx + wrapHalf(cx - state_.cx);   // clamp() wraps x back into 0..1 afterwards
     animTo_[1] = std::clamp(cy, 0.0, 1.0);
     animTo_[2] = zoom >= 0 ? std::clamp(zoom, minZoomHere(), kMaxZoom) : state_.zoom;
+    animFrom_[3] = state_.bearing; animFrom_[4] = state_.pitch;
+    animTo_[3] = std::isnan(bearing) || state_.oblique ? state_.bearing : state_.bearing + wrapAngle(bearing - state_.bearing);
+    animTo_[4] = std::isnan(pitch) || state_.oblique ? state_.pitch : std::max(0.0, pitch);
+    settling_ = false;
     animStart_ = nowS; animDuration_ = std::max(0.0, durationS);
     animating_ = true;   // step() applies it (a zero duration lands on the next frame)
 }
