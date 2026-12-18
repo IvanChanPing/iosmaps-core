@@ -65,6 +65,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setMarkingsVi
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setOblique(JNIEnv*, jobject, jboolean enabled) {
     iosmaps::core::setOblique(enabled == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setSatellite(JNIEnv*, jobject, jboolean enabled) {
+    iosmaps::core::setSatellite(enabled == JNI_TRUE);
+}
 
 // touch(action, ids, xs, ys): equal-length arrays (checked; at most 10 pointers used).
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_touch(JNIEnv* env, jobject, jint action, jintArray ids,

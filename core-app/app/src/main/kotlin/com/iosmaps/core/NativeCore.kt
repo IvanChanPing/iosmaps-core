@@ -58,6 +58,8 @@ object NativeCore {
     external fun setMarkingsVisible(visible: Boolean)
     /** Persisted45degree oblique view; retained geometry, labels and native input share the same camera. */
     external fun setOblique(enabled: Boolean)
+    // Satellite map mode (Apple style-7 imagery only); restored from preferences like the 3D switch.
+    external fun setSatellite(enabled: Boolean)
     /** The default network became usable (MainActivity's network callback): a load waiting in its retry back-off tries now. */
     external fun networkChanged()
     /** MainActivity onResume (true) / onPause (false): network retries only start while the activity is resumed. */

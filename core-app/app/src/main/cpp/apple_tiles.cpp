@@ -269,11 +269,12 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
     m.stylesheetUrl = check.endpoint;
 
     bool haveBase = false, haveRoads = false, haveDetail = false, haveBuildings = false, havePois = false, havePoisV1 = false;
-    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false;
+    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false, haveSatellite = false;
     m.token = token;
     Tileset poisV1;
     for (const Field& field : records) {
         const Record rec = readRecord(field);
+        if (!haveSatellite && rec.style == 7 && rec.scale == 1 && rec.tileSize == 2) { m.satellite = tilesetFrom(rec, 7, token); haveSatellite = true; continue; }
         if (rec.scale != 0 || rec.tileSize != 2) continue;
         if (!haveBase && rec.style == 1 && rec.requestStyle == 1) { m.base = tilesetFrom(rec, 1, token); haveBase = true; }
         else if (!haveRoads && rec.style == 20) { m.roads = tilesetFrom(rec, 20, token); haveRoads = true; }
@@ -365,6 +366,47 @@ static Request signedAssetRequest(const Tileset& set, const std::string& token, 
 
 Request materialRequest(const Manifest& m, std::uint64_t id) { return signedAssetRequest(m.materials, m.token, 60, id); }
 Request modelRequest(const Manifest& m, std::uint64_t id) { return signedAssetRequest(m.models, m.token, 59, id); }
+
+Request satelliteRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_t y) {
+    if (m.satellite.endpoint.empty() || m.satellite.version.empty() || m.token.empty()) throw ServiceError("manifest: no style-7 satellite tileset");
+    const std::string url = m.satellite.endpoint + "?style=7&size=2&scale=1&v=" + m.satellite.version + "&z=" + std::to_string(z) +
+                            "&x=" + std::to_string(x) + "&y=" + std::to_string(y);
+    const auto scheme = url.find("://");
+    const auto slash = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
+    if (slash == std::string::npos) throw ServiceError("manifest: satellite URL without path");
+    const std::string signedText = url.substr(slash);   // path?query (AppleFlyoverSource.Cdn.sign: rawPath + "?" + rawQuery)
+    std::random_device rd;
+    std::mt19937_64 rng((std::uint64_t(rd()) << 32) ^ rd());
+    static const char alnum[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    std::string nonce;
+    for (int i = 0; i < 16; ++i) nonce += alnum[rng() % 62];
+    const std::string expiry = std::to_string(static_cast<long long>(std::time(nullptr)) + 4200);
+    const std::string plain = signedText + expiry + nonce;
+    std::uint8_t key[SHA256_DIGEST_LENGTH];
+    const std::string salted = "4cjLaD4jGRwlQ9U" + m.token + nonce;
+    SHA256(reinterpret_cast<const std::uint8_t*>(salted.data()), salted.size(), key);
+    std::uint8_t iv[16] = {};
+    std::vector<std::uint8_t> cipher(plain.size() + 32);
+    int n1 = 0, n2 = 0;
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    const bool ok = ctx && EVP_EncryptInit_ex(ctx, EVP_aes_256_cbc(), nullptr, key, iv) == 1 &&
+        EVP_EncryptUpdate(ctx, cipher.data(), &n1, reinterpret_cast<const std::uint8_t*>(plain.data()), static_cast<int>(plain.size())) == 1 &&
+        EVP_EncryptFinal_ex(ctx, cipher.data() + n1, &n2) == 1;
+    if (ctx) EVP_CIPHER_CTX_free(ctx);
+    if (!ok) throw ServiceError("satellite access key: AES failed");
+    const std::size_t bytes = static_cast<std::size_t>(n1 + n2);
+    std::string b64(4 * ((bytes + 2) / 3) + 1, '\0');
+    b64.resize(EVP_EncodeBlock(reinterpret_cast<std::uint8_t*>(&b64[0]), cipher.data(), bytes));
+    const std::string access = expiry + "_" + nonce + "_" + b64;
+    std::string encoded;
+    for (const unsigned char c : access) {
+        if (std::isalnum(c) || c == '_' || c == '.' || c == '-' || c == '~') encoded += static_cast<char>(c);
+        else { char h[4]; std::snprintf(h, sizeof h, "%%%02X", c); encoded += h; }
+    }
+    Request r;
+    r.url = url + "&accessKey=" + encoded;
+    return r;
+}
 
 // Same steps as TiledGEOResourceFetcher::resourceTileForTile (JOURNAL "SLICE 3 FACTS"): min/max level = over all entries;
 // a level above the max takes the ancestor at the max; then each level, from there up to the min, is tried against every

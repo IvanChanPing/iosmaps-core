@@ -14,6 +14,8 @@
 #include "draw_culling.hpp"
 #include "ground_gpu.hpp"
 #include "landmark_gpu.hpp"
+#include "sat_gpu.hpp"
+#include "satellite.hpp"
 #include <android/native_window.h>
 #include <volk.h>
 #include <chrono>
@@ -62,6 +64,16 @@ public:
         return landmarks_ && landmarks_->upload(key, model, frameNumber_, error);
     }
     std::size_t landmarkBytes() const { return landmarks_ ? landmarks_->bytes() : 0; }
+    // Satellite mode (style-7 imagery): this frame's tiles (geom = the tile square drawn, tex = the image used, crop = its
+    // sub-rectangle when an ancestor stands in), resident check and upload.
+    struct SatPlan { TileKey geom, tex; float crop[4]; };
+    void setSatelliteDraws(std::vector<SatPlan> plan, bool on) { satellitePlan_ = std::move(plan); satelliteOn_ = on; }
+    bool hasSatellite(const TileKey& key) const { return satellite_ && satellite_->has(key); }
+    bool uploadSatellite(const TileKey& key, const satellite::Image& image, std::string& error) {
+        return satellite_ && satellite_->upload(key, image.width, image.height, image.rgba.data(), frameNumber_, error);
+    }
+    std::size_t satelliteTiles() const { return satellite_ ? satellite_->count() : 0; }
+    std::size_t satelliteBytes() const { return satellite_ ? satellite_->bytes() : 0; }
     std::size_t landmarkModels() const { return landmarks_ ? landmarks_->count() : 0; }
     void setGroundKeys(std::vector<TileKey> keys) { groundKeys_ = std::move(keys); }
     std::size_t groundBytes() const { return ground_ ? ground_->bytes() : 0; }
@@ -239,6 +251,9 @@ private:
     std::unique_ptr<VkLabels> labels_;
     std::unique_ptr<VkGround> ground_;
     std::unique_ptr<VkLandmarks> landmarks_;          // item 13: DVas landmark models (landmark_gpu.hpp)
+    std::unique_ptr<VkSatellite> satellite_;          // satellite mode imagery (sat_gpu.hpp)
+    std::vector<SatPlan> satellitePlan_;
+    bool satelliteOn_ = false;
     std::vector<VkLandmarks::Key> landmarkMissing_;   // keys placed this frame without a resident model
     bool astc_ = false;                               // device samples VK_FORMAT_ASTC_8x8_UNORM_BLOCK
     std::vector<TileKey> groundKeys_;

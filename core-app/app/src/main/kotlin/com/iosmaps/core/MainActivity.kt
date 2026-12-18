@@ -207,6 +207,7 @@ private fun CoreScreen(firstMapReady: () -> Unit) {
     var preferences by remember { mutableStateOf<SharedPreferences?>(null) }
     var markingsVisible by remember { mutableStateOf(true) }
     var oblique by remember { mutableStateOf(false) }
+    var satellite by remember { mutableStateOf(false) }
     // Purpose: restore the display-only option before the first map surface, without disk reads on the UI thread.
     // Invocation: screen creation. Contract: platform preferences own persistence; native receives only a boolean.
     // Verification: Actions toggles/recreates this screen and checks the actual switch and native draw counters.
@@ -218,6 +219,9 @@ private fun CoreScreen(firstMapReady: () -> Unit) {
         markingsVisible = stored.second
         NativeCore.setOblique(stored.third)
         oblique = stored.third
+        val storedSatellite = withContext(Dispatchers.IO) { stored.first.getBoolean("satellite", false) }
+        NativeCore.setSatellite(storedSatellite)
+        satellite = storedSatellite
         preferences = stored.first
     }
     Box(Modifier.fillMaxSize()) {
@@ -253,6 +257,28 @@ private fun CoreScreen(firstMapReady: () -> Unit) {
                         oblique = checked
                         preferences?.edit()?.putBoolean("oblique", checked)?.apply()
                         NativeCore.setOblique(checked)
+                    }
+                }
+            },
+        )
+        // satelliteSwitch — Satellite map mode (Apple style-7 imagery, iOS mode 3). Same platform Switch pattern as "3D":
+        // persisted in preferences, native receives only a boolean. Verification: phone use (log lines "satellite ...").
+        if (preferences != null) AndroidView(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 144.dp),
+            factory = { context ->
+                Switch(context).apply {
+                    text = "Satellite"
+                    contentDescription = "Satellite"
+                    textSize = 12f
+                    setTextColor(android.graphics.Color.WHITE)
+                    setBackgroundColor(0x99000000.toInt())
+                    val pad = (6 * resources.displayMetrics.density).toInt()
+                    setPadding(pad, pad, pad, pad)
+                    isChecked = satellite
+                    setOnCheckedChangeListener { _, checked ->
+                        satellite = checked
+                        preferences?.edit()?.putBoolean("satellite", checked)?.apply()
+                        NativeCore.setSatellite(checked)
                     }
                 }
             },

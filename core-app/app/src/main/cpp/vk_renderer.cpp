@@ -52,6 +52,12 @@ const std::uint32_t kGroundVertexShader[] =
 const std::uint32_t kGroundFragmentShader[] =
 #include "ground.frag.inc"
 ;
+const std::uint32_t kSatVertexShader[] =
+#include "sat.vert.inc"
+;
+const std::uint32_t kSatFragmentShader[] =
+#include "sat.frag.inc"
+;
 const std::uint32_t kLandmarkVertexShader[] =
 #include "landmark.vert.inc"
 ;
@@ -139,6 +145,7 @@ VkRenderer::~VkRenderer() {
         labels_.reset(); // atlas/buffers die only after this renderer's submitted frames finish
         ground_.reset(); // before globeSetLayout_ (its pipeline layout references it) and the device
         landmarks_.reset();
+        satellite_.reset();   // before globeSetLayout_ (its pipeline layout references it)
         destroySwapchain();
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
         tiles_.clear();
@@ -273,6 +280,9 @@ bool VkRenderer::init(std::string& error) {
     landmarks_ = std::make_unique<VkLandmarks>(device_, physical_, queue_, queueFamily_, astc_);
     if (!landmarks_->init(renderPass_, kLandmarkVertexShader, sizeof kLandmarkVertexShader, kLandmarkFragmentShader,
                           sizeof kLandmarkFragmentShader, error)) return false;
+    satellite_ = std::make_unique<VkSatellite>(device_, physical_, queue_, queueFamily_);
+    if (!satellite_->init(renderPass_, globeSetLayout_, kSatVertexShader, sizeof kSatVertexShader, kSatFragmentShader,
+                          sizeof kSatFragmentShader, error)) return false;
     ground_ = std::make_unique<VkGround>(device_, physical_, queue_, queueFamily_);
     if (!ground_->init(renderPass_, globeSetLayout_, kGroundVertexShader, sizeof kGroundVertexShader, kGroundFragmentShader,
                        sizeof kGroundFragmentShader, kGroundEcefVertexShader, sizeof kGroundEcefVertexShader,
@@ -997,6 +1007,7 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
     }
     if (ground_) ground_->evict(kGroundKeep, kGroundBudget, frameNumber_);
     if (landmarks_) landmarks_->evict(24, 96u << 20, frameNumber_);   // OURS: 24 models / 96 MB
+    if (satellite_) satellite_->evict(64, frameNumber_);              // OURS: 64 images (~64 MB at 512 x 512 RGBA8)
     return out;
 }
 
@@ -1019,6 +1030,7 @@ VkRenderer::Trimmed VkRenderer::trimMemory(bool all) {
     destroyRetired(true);
     if (ground_) { out.tileBytes += ground_->bytes(); out.tiles += ground_->tileCount(); ground_->trim(frameNumber_); ground_->destroyRetired(frameNumber_, true); }
     if (landmarks_) { out.tileBytes += landmarks_->bytes(); landmarks_->trim(); landmarks_->destroyRetired(frameNumber_, true); }
+    if (satellite_) { out.tileBytes += satellite_->bytes(); satellite_->trim(); satellite_->destroyRetired(frameNumber_, true); }
     if (labels_) { const auto l = labels_->trim(); out.atlasPages = l.pages; out.atlasBytes = l.bytes; out.glyphs = l.glyphs; }
     labelRetry_ = true;   // the next frame lays labels out again from scratch
     return out;
@@ -1063,6 +1075,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     destroyRetired(false);   // this slot's previous frame (frameNumber_ - 2) is done: its retired buffers can go
     if (ground_) ground_->destroyRetired(frameNumber_, false);
     if (landmarks_) landmarks_->destroyRetired(frameNumber_, false);
+    if (satellite_) satellite_->destroyRetired(frameNumber_, false);
     std::uint32_t index = 0;
     r = vkAcquireNextImageKHR(device_, swapchain_, 1000000000ull, f.acquired, VK_NULL_HANDLE, &index);   // 1 s, never forever
     if (r == VK_TIMEOUT || r == VK_NOT_READY) return Result::Retry;
@@ -1277,6 +1290,29 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             groundDraw_.push_back({k, static_cast<std::uint32_t>(index)});
         }
         if (globeOn_) vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, globeLayout_, 0, 1, &globeFrames_[frame_].set, 0, nullptr);
+        // Satellite mode: opaque imagery tiles (sat_gpu.hpp). The core hands no vector items in this mode, so nothing else
+        // of the map draws; on the globe / perspective camera each tile bends with its own record (after map + ground ones).
+        if (satelliteOn_ && satellite_ && !satellitePlan_.empty()) {
+            std::vector<VkSatellite::Draw> sd;
+            sd.reserve(satellitePlan_.size());
+            for (const auto& p : satellitePlan_) {
+                if (!satellite_->has(p.tex)) continue;
+                VkSatellite::Draw d{};
+                d.tex = p.tex; std::copy(p.crop, p.crop + 4, d.crop);
+                if (globeOn_) {
+                    const std::size_t index = live.size() + groundDraw_.size() + sd.size();
+                    if (index >= kGlobeRecords) break;
+                    const globe::TileRecord record = globe::tileRecord(p.geom, globeView_);
+                    std::memcpy(globeBytes + kGlobeHeaderBytes + index * sizeof record, &record, sizeof record);
+                    d.record = static_cast<std::uint32_t>(index); d.globe = true;
+                } else tileTransform(camera_, p.geom, d.transform);
+                sd.push_back(d);
+            }
+            vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, satellite_->layout(), 0, 1, &globeFrames_[frame_].set, 0, nullptr);
+            setScissor(full);
+            stats.batches += satellite_->draw(f.cmd, sd, push.rotation, camera_.groundCos(), frameNumber_);
+            bound = VK_NULL_HANDLE; havePush = false;
+        }
         const Live* current = nullptr;
         float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
         float globeTileEastPx = 1.f;   // globe: pixels per tile-x unit there (dash period along tile x)

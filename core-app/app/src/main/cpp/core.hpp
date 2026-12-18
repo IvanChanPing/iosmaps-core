@@ -36,6 +36,8 @@ void setMarkingsVisible(bool visible);
 // Purpose: persisted orthographic3D mode; invocation: Kotlin control, atomic camera update/wake only.
 // Contract: no tile rebuild/upload on mode change. Verification: Actions UI/camera/cache/solid draw phases.
 void setOblique(bool enabled);
+// Satellite map mode (Apple style-7 imagery only, iOS mode 3): no vector map, labels or ground while on.
+void setSatellite(bool enabled);
 // Slice 3a: map-surface touches (MotionEvent action masked; pointers still down after the event). Moves the camera.
 void touch(int action, int count, const int* ids, const float* xs, const float* ys);
 // One-finger pan lifted with this release speed (px/s, Android VelocityTracker): the camera slides on (Camera::fling).

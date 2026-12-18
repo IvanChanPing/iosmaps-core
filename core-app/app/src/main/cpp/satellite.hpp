@@ -1,0 +1,21 @@
+#pragma once
+// satellite — Satellite map mode support (item 13 prerequisite for Flyover). Ported from the phone-confirmed old test app
+// (iosmaps-native-test SatelliteTiles.java + NativeTileClient.fetchSatellite, 2026-12-05 "It's good"):
+//  - manifest style-7 record with scale 1, size 2 (gspe11 /tile), its version and covered zooms (apple_tiles.hpp);
+//  - GET <base>?style=7&size=2&scale=1&v=<ver>&z=&x=&y= signed with the CDN accessKey (apple::satelliteRequest);
+//  - body = JPEG (512 x 512 seen) or exactly 4 bytes = EMPTY (iOS RasterTileResourceDecoder 0x1b723fb88 four-byte branch;
+//    createLayerData records the parent: an empty tile draws its parent's image);
+//  - level = the highest covered zoom <= the wanted data level (satelliteLevelFor floor rule).
+// Decode: Android NDK AImageDecoder (API 30+, minSdk 31) to RGBA8888 (iOS converts to RGB5551; OURS RGBA8, labelled).
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace iosmaps::core::satellite {
+struct Image { int width = 0, height = 0; std::vector<std::uint8_t> rgba; bool empty = false; };
+// JPEG (any image AImageDecoder reads) -> RGBA8 rows top to bottom; a 4-byte body -> empty = true. Throws on failure.
+Image decode(const std::uint8_t* data, std::size_t size);
+// Highest covered zoom <= z in the bit mask (bit z = covered); the lowest covered zoom if none is <= z; -1 if none.
+int levelFor(std::uint32_t zooms, int z);
+}  // namespace iosmaps::core::satellite

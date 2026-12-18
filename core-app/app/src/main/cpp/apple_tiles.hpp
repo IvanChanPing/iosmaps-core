@@ -56,6 +56,9 @@ struct Manifest {
     // Optional style 59 (DVas library / landmark models, item 13): <endpoint>/<u64>/<version>?style=59&preflight=2, signed
     // like the style-60 materials (old test app TreeAssets.fetch, phone-verified 2026-12-04).
     Tileset models;
+    // Optional style 7 (Satellite imagery, scale 1, size 2: gspe11 /tile, JPEG 512 x 512 or 4-byte EMPTY), signed with the
+    // CDN accessKey in the URL (old test app NativeTileClient.fetchSatellite + AppleFlyoverSource.Cdn.sign, phone-confirmed).
+    Tileset satellite;
     std::string token;          // manifest field 30 (asset access-key signing needs the raw value)
     std::size_t tokenBytes = 0;
     // Standard-map stylesheet (resource type 0, "default-<n>.styl", scale 1): <resource base>stylesheet/<name>, unsigned GET,
@@ -75,6 +78,9 @@ Request tileRequest(const Tileset& set, int z, int x, int y);
 // sid = 40 random digits, p3 = 16 random letters/digits. Body may be gzip (caller inflates). Throws when style 60 is absent.
 Request materialRequest(const Manifest& m, std::uint64_t id);
 Request modelRequest(const Manifest& m, std::uint64_t id);   // style-59 DVas model, same signing
+// <base>?style=7&size=2&scale=1&v=<ver>&z=&x=&y=&accessKey=<expiry>_<nonce>_<b64(AES-256-CBC(SHA256(salt+token+nonce), iv 0,
+// path?query + expiry + nonce))>, no Maps-* headers. Throws when style 7 is absent.
+Request satelliteRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_t y);
 // One style-79 cap cell: tileRequest's form with "&f=<face>" appended to Maps-Tile-Style, z = 3.
 Request poleRequest(const Tileset& set, int face, int x, int y);
 }  // namespace iosmaps::core::apple

@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-18 01:30 — New "Satellite" switch: shows Apple's satellite photos instead of the drawn map (flat, tilted, turned and on the globe). Where a photo is still loading, a lower-detail photo of the same spot fills in until it arrives.
 - 2026-12-18 01:00 — Famous landmarks now stand in 3D when you tilt the map, with Apple's own models and photo textures (CN Tower, Statue of Liberty and the other iOS landmark models), next to the 3D buildings.
 - 2026-12-18 00:40 — The globe is now lit by the sun like iOS: land and ocean colours get Apple's daytime light (sun from the south-west, soft grey sky light), computed in proper linear colour, so the globe's greens and blues match iOS instead of looking flat.
 - 2026-12-18 00:20 — The North and South Pole now show Apple's own polar ground on the globe (sea ice and polar water from Apple's polar tiles) instead of a flat painted cap.

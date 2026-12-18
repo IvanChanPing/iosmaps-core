@@ -8,6 +8,7 @@
 #include "globe.hpp"
 #include "ground.hpp"
 #include "landmark.hpp"
+#include "satellite.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
 #include "net.hpp"
@@ -153,6 +154,7 @@ struct Built {
 std::vector<Built> built;          // results waiting for the render thread
 void groundWorker();               // globe ground worker (item 5), defined after globeDataTiles; started by load()
 void landmarkWorker();             // 3D landmark model worker (item 13), defined after groundWorker; started by load()
+void satelliteWorker();            // satellite imagery worker, defined after landmarkWorker; started by load()
 std::string cacheDir;              // <app cache>/tiles; empty = disk cache off. Set in start() before any worker exists.
 // Per-second pipeline counters (guarded by mutex; the render thread logs and resets them).
 struct Counters {
@@ -752,6 +754,8 @@ void load() {
         for (int i = 0; i < kLocalThreads; ++i) std::thread(localWorker, i == kLocalThreads - 1).detach();
         std::thread(groundWorker).detach();   // globe ground (item 5), idle until a globe frame wants ground tiles
         std::thread(landmarkWorker).detach(); // 3D landmarks (item 13), idle until a tilted frame places a landmark
+        std::thread(satelliteWorker).detach(); // satellite mode imagery: two fetch/decode workers (OURS; old app used 4)
+        std::thread(satelliteWorker).detach();
         diag::log("tile workers started count=%d local=%d disk cache=%s", kFetchThreads, kLocalThreads,
                   cacheDir.empty() ? "off" : cacheDir.c_str());
         // From here this thread only renews the manifest + token when workers report repeated refusals (process lifetime).
@@ -866,6 +870,11 @@ std::vector<TileKey> globeDataTiles(const globe::View& view) {
 // groundWorker builds the first one that is neither busy nor failed and hands it back through groundBuilt; the render
 // thread uploads it. Contract: all four containers guarded by `mutex`; a failed key is retried only after a new manifest.
 // Verification: auto-uploaded "ground built/upload" log lines; colours checked on the host (hostcheck/ground_check.cpp).
+// Satellite mode (setSatellite): style-7 imagery workers (satelliteWorker), guarded by `mutex` like the ground containers.
+std::atomic<bool> satelliteMode{false};
+std::vector<TileKey> satWanted;
+std::set<TileKey> satBusy, satFailed, satEmpty;
+std::vector<std::pair<TileKey, std::shared_ptr<const satellite::Image>>> satBuilt;
 std::vector<TileKey> groundWanted;
 std::set<TileKey> groundBusy, groundFailed;
 std::vector<std::pair<TileKey, std::shared_ptr<const ground::GroundTile>>> groundBuilt;
@@ -1076,6 +1085,73 @@ void landmarkWorker() {
     }
 }
 
+// ---- satellite mode imagery (Apple style 7) -----------------------------------------------------------------------------
+// Purpose: fetch + decode each style-7 tile the render thread wants (satWanted, centre first). Cache: cacheDir/sat-<ver>-z-x-y.bin
+// (raw body). A 4-byte body (or HTTP 204/404, OURS) is EMPTY: recorded in satEmpty so the tile draws its parent's image.
+// Verification: host probe of the signed request (tmp/satprobe: HTTP 200, JPEG 512 x 512); "satellite built/empty" log lines.
+void satelliteWorker() {
+    pthread_setname_np(pthread_self(), "core-satellite");
+    for (;;) {
+        TileKey key;
+        std::shared_ptr<const apple::Manifest> svc;
+        {
+            std::unique_lock<std::mutex> l(mutex);
+            const auto next = [&]() -> const TileKey* {
+                for (const auto& k : satWanted) if (!satBusy.count(k) && !satFailed.count(k) && !satEmpty.count(k)) return &k;
+                return nullptr;
+            };
+            changed.wait(l, [&] { return service && !manifestRefreshWanted && next(); });
+            key = *next();
+            satBusy.insert(key);
+            svc = service;
+        }
+        const auto t0 = Clock::now();
+        const auto wanted = [key] {
+            std::lock_guard<std::mutex> l(mutex);
+            return std::find(satWanted.begin(), satWanted.end(), key) != satWanted.end();
+        };
+        try {
+            char name[160];
+            std::snprintf(name, sizeof name, "/sat-%s-%d-%u-%u.bin", svc->satellite.version.c_str(), key.z, key.x, key.y);
+            const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
+            std::vector<std::uint8_t> raw = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
+            const bool fromDisk = !raw.empty();
+            if (raw.empty()) {
+                const auto request = apple::satelliteRequest(*svc, key.z, key.x, key.y);
+                char what[64]; std::snprintf(what, sizeof what, "satellite %d/%u/%u", key.z, key.x, key.y);
+                auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, [&] { return !wanted(); });
+                if (r.cancelled) { std::lock_guard<std::mutex> l(mutex); satBusy.erase(key); continue; }
+                if (r.status == 204 || r.status == 404) raw.assign(4, 0);   // OURS: no imagery here = EMPTY
+                else if (r.status != 200) throw std::runtime_error("HTTP " + std::to_string(r.status) + " " + r.error);
+                else raw = std::move(r.body);
+                writeWholeFile(path, raw);
+            } else utimensat(AT_FDCWD, path.c_str(), nullptr, 0);
+            auto image = std::make_shared<satellite::Image>(satellite::decode(raw.data(), raw.size()));
+            if (image->empty) {
+                diag::log("satellite empty %d/%u/%u disk=%d", key.z, key.x, key.y, fromDisk ? 1 : 0);
+                std::lock_guard<std::mutex> l(mutex);
+                satEmpty.insert(key); satBusy.erase(key); dirty = true;
+                changed.notify_all();
+                continue;
+            }
+            diag::log("satellite built %d/%u/%u %dx%d bytes=%zu disk=%d ms=%.0f", key.z, key.x, key.y, image->width, image->height,
+                      raw.size(), fromDisk ? 1 : 0, msSince(t0));
+            {
+                std::lock_guard<std::mutex> l(mutex);
+                satBuilt.emplace_back(key, std::move(image));
+                satBusy.erase(key);
+                dirty = true;
+            }
+            changed.notify_all();
+        } catch (const std::exception& ex) {
+            diag::log("ERROR satellite %d/%u/%u: %s", key.z, key.x, key.y, ex.what());
+            std::lock_guard<std::mutex> l(mutex);
+            satBusy.erase(key);
+            satFailed.insert(key);
+        }
+    }
+}
+
 // ---- process diagnostics (once a second / every 5 s on the render thread) -------------------------------------------
 double processCpuSeconds() {   // user + system CPU of all threads, /proc/self/stat fields 14 + 15
     std::ifstream in("/proc/self/stat");
@@ -1191,6 +1267,7 @@ void renderLoop() {
     Coverage lastCov;
     FadeTotals fadeTotals; // session lifetime exceeds Surface/device replacement
     std::vector<VkRenderer::DrawItem> frameItems;
+    static const std::vector<VkRenderer::DrawItem> kNoItems;   // satellite mode: no vector items (no copy of frameItems)
     bool refreshFadeScene=true;
     std::vector<CoverageSource> committedPlaces; // actual sources from the last successful presentation
     std::uint64_t committedRevision = 0;
@@ -1418,7 +1495,7 @@ void renderLoop() {
         // successful presentation acknowledges Android redraw. Verification: idle/fade/gesture/recreate tour gates.
         if(!sceneChanged&&pendingUploads.empty()&&renderer->fading()){
             std::string error;double cpu=0;VkRenderer::FrameStats stats;
-            const auto result=renderer->drawTiles(frameItems,targetZoom,0xFFF9F5EDu,error,cpu,stats,false);
+            const auto result=renderer->drawTiles(satelliteMode?kNoItems:frameItems,targetZoom,satelliteMode?0xFF7F7F7Fu:0xFFF9F5EDu,error,cpu,stats,false);
             redraw=renderer->fading()||stats.labels.retry;
             if(result==VkRenderer::Result::Failed){fail("fade draw: "+error);renderer.reset();releaseResults(pendingUploads);}
             else if(result==VkRenderer::Result::Recreate){refreshFadeScene=true;if(!renderer->recreateSwapchain(error)){fail("fade swapchain: "+error);renderer.reset();}redraw=true;}
@@ -1437,11 +1514,11 @@ void renderLoop() {
             // Style-79 polar caps (item 5c): cells x, y in {3, 4} of faces 2 (north) and 5 (south), drawn first (iOS order base ->
             // 79 -> 58, Codex summary line 35). OURS: all 8 cells while the globe is drawn (iOS picks the visible ones; 8 small
             // tiles, the horizon clip hides the far cap).
-            if (globeOn && globeSplined && svc && !svc->poles.endpoint.empty() && !svc->materials.endpoint.empty())
+            if (globeOn && globeSplined && !satelliteMode && svc && !svc->poles.endpoint.empty() && !svc->materials.endpoint.empty())
                 for (const int face : {2, 5})
                     for (const std::uint32_t cx : {3u, 4u})
                         for (const std::uint32_t cy : {3u, 4u}) groundKeys.push_back({ground::kPoleKeyBase + face, cx, cy});
-            if (globeOn && globeSplined && svc && !svc->detail.coverage.empty() && !svc->materials.endpoint.empty())
+            if (globeOn && globeSplined && !satelliteMode && svc && !svc->detail.coverage.empty() && !svc->materials.endpoint.empty())
                 for (const auto& k : data) {
                     // Style 58 starts at level 1 (coverage mask 0x3fffe): a z0 data tile is covered by its four z1 children.
                     const std::vector<TileKey> want = k.z > 0 ? std::vector<TileKey>{k} :
@@ -1466,10 +1543,51 @@ void renderLoop() {
             for (const auto& k : groundKeys) if (!renderer->hasGround(k)) missing.push_back(k);
             {
                 std::lock_guard<std::mutex> l(mutex);
-                if (groundRevision != revision) { groundRevision = revision; groundFailed.clear(); landmarkFailed.clear(); }
+                if (groundRevision != revision) { groundRevision = revision; groundFailed.clear(); landmarkFailed.clear(); satFailed.clear(); }
                 if (missing != groundWanted) { groundWanted = std::move(missing); changed.notify_all(); }
             }
             renderer->setGroundKeys(std::move(groundKeys));
+        }
+        // Satellite mode: each data tile's style-7 tile (highest covered level <= its level, satellite::levelFor), drawn with
+        // its own image, else its nearest resident ancestor's image cropped (<= 3 levels, OURS like the old app's stand-ins);
+        // empty tiles (4-byte answers) always use an ancestor. Missing non-empty tiles are the workers' wanted list.
+        {
+            std::vector<std::pair<TileKey, std::shared_ptr<const satellite::Image>>> arrived;
+            std::set<TileKey> emptyNow;
+            { std::lock_guard<std::mutex> l(mutex); arrived.swap(satBuilt); emptyNow = satEmpty; }
+            for (const auto& [k, image] : arrived) {
+                std::string why;
+                if (!renderer->uploadSatellite(k, *image, why))
+                    diag::log("satellite upload %d/%u/%u FAILED %s", k.z, k.x, k.y, why.c_str());
+            }
+            std::vector<VkRenderer::SatPlan> plan;
+            std::vector<TileKey> missing;
+            const bool sat = satelliteMode.load();
+            if (sat && svc && !svc->satellite.endpoint.empty()) {
+                std::set<TileKey> seen;
+                for (const auto& k : data) {
+                    const int level = satellite::levelFor(svc->satellite.zooms, k.z);
+                    if (level < 0 || level > k.z) continue;
+                    const TileKey s{level, k.x >> (k.z - level), k.y >> (k.z - level)};
+                    if (!seen.insert(s).second) continue;
+                    const bool emptyHere = emptyNow.count(s) != 0;
+                    if (!emptyHere && !renderer->hasSatellite(s)) missing.push_back(s);
+                    TileKey t = s;
+                    for (int d = 0; d <= 3; ++d) {
+                        if ((d > 0 || !emptyHere) && !emptyNow.count(t) && renderer->hasSatellite(t)) {
+                            const double n = std::ldexp(1.0, d);
+                            VkRenderer::SatPlan p{s, t, {float((s.x - (t.x << d)) / n), float((s.y - (t.y << d)) / n), float(1 / n), float(1 / n)}};
+                            plan.push_back(p);
+                            break;
+                        }
+                        if (t.z <= 1) break;
+                        t = t.parent();
+                    }
+                }
+            }
+            renderer->setSatelliteDraws(std::move(plan), sat);
+            std::lock_guard<std::mutex> l(mutex);
+            if (missing != satWanted) { satWanted = std::move(missing); changed.notify_all(); }
         }
         // Item 13 landmarks: models arriving from landmarkWorker are uploaded; the keys the last perspective frame could not
         // draw become the worker's wanted list (most recent first, as placed).
@@ -1561,7 +1679,7 @@ void renderLoop() {
 
         // Plan the frame: camera -> data tiles -> each layer's resource tiles -> store requests -> draw items.
         std::vector<TileKey> wanted[kMeshLayers];
-        if (svc) {
+        if (svc && !satelliteMode) {   // satellite mode draws no vector map: request none
             for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer) {
                 if (layer == 5 && !globeOn) continue;   // globe latitude lines: requested only while the globe is drawn
                 const apple::Tileset& set = tilesetFor(*svc, layer);
@@ -1711,7 +1829,9 @@ void renderLoop() {
         VkRenderer::FrameStats stats;
         const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setCamera(cam);
         frameItems=fallback;
-        const auto result = renderer->drawTiles(frameItems, targetZoom, 0xFFF9F5EDu, error, cpuMs, stats);
+        // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
+        const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetZoom,
+                                                satelliteMode ? 0xFF7F7F7Fu : 0xFFF9F5EDu, error, cpuMs, stats);
         // Upload backlog draws another frame; all other arrivals and touches wake the condition variable.
         redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading(); // bounded atlas transfer/retirement backlog; rasters wake by event
         if (result == VkRenderer::Result::Failed) { fail("draw: " + error); renderer.reset(); releaseResults(pendingUploads); continue; }
@@ -2084,6 +2204,11 @@ void setMarkingsVisible(bool visible) {
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map markings visible=%d",visible?1:0);
     changed.notify_all();
+}
+void setSatellite(bool enabled) {
+    if (satelliteMode.exchange(enabled) == enabled) return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    diag::log("map satellite enabled=%d",enabled?1:0);changed.notify_all();
 }
 void setOblique(bool enabled) {
     if(!camera.setOblique(enabled))return;

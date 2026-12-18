@@ -1,0 +1,52 @@
+#version 450
+// sat.vert — Satellite mode imagery (item 13 prerequisite, owner 2026-12-17 "flyo"): Apple style-7 raster tiles as textured
+// quads, iOS RasterRenderLayer (UnitQuad, opaque Textured pipeline; old test app SatelliteTiles, phone-confirmed 2026-12-05).
+// A 17 x 17 grid per tile so the same quad can bend onto the globe / perspective camera with the map's tile records
+// (map_globe.vert maths); flat frames use the tile transform (map.vert maths, oblique y scale). uv = crop.xy + (x, 1 - y) *
+// crop.zw: a tile still loading draws its nearest ancestor's image cropped to its square (OURS fallback, <= 3 levels).
+layout(push_constant) uniform Push {
+    vec4 transform;   // flat: clip = pos * xy + zw (tile -> clip, y flipped)
+    vec4 rotation;    // 2x2 Android surface pre-rotation
+    vec4 crop;        // texture sub-rectangle u0, v0 (from the image top), du, dv
+    vec4 view;        // x = record index, y = 1 globe / 0 flat, z = oblique cos (flat)
+} pc;
+struct TileRecord {
+    mat4 mvp;
+    vec4 latCoeffs;
+    vec4 scaleCoeffs;
+    vec4 controls[16];
+    vec4 earthCentreLocal;
+    vec4 boundsScale;
+};
+layout(std430, set = 0, binding = 0) readonly buffer Records { vec4 horizon; TileRecord records[]; };
+layout(location = 0) in vec2 position;   // tile-local 0..1, y up (north)
+layout(location = 0) out vec2 uv;
+
+vec4 bernstein(float t) {
+    float s = 1.0 - t;
+    return vec4(s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t);
+}
+
+void main() {
+    uv = pc.crop.xy + vec2(position.x, 1.0 - position.y) * pc.crop.zw;
+    vec4 clip;
+    if (pc.view.y > 0.5) {
+        TileRecord r = records[int(pc.view.x)];
+        float y = position.y;
+        float v = dot(r.latCoeffs, vec4(1.0, y, y * y, y * y * y));
+        vec4 bu = bernstein(position.x), bv = bernstein(v);
+        vec3 P = vec3(0.0);
+        for (int i = 0; i < 4; ++i) {
+            vec3 row = bv.x * r.controls[4 * i].xyz + bv.y * r.controls[4 * i + 1].xyz +
+                       bv.z * r.controls[4 * i + 2].xyz + bv.w * r.controls[4 * i + 3].xyz;
+            P += bu[i] * row;
+        }
+        clip = r.mvp * vec4(P, 1.0);
+        clip.z = clip.w - dot(horizon, clip);
+    } else {
+        vec2 p = position * pc.transform.xy + pc.transform.zw;
+        p.y *= pc.view.z;
+        clip = vec4(p, 0.0, 1.0);
+    }
+    gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
+}
