@@ -57,6 +57,44 @@ def lag(cap):
     return 1 if (code or b"OK (1 test)" not in text) else 0
 
 
+def nav(cap):
+    """CHECK=nav: NavCheckTest (live trip through the nav screen). Grants location + notifications, and a thread keeps the
+    emulator GPS on the test app's demo origin (Mission St at 5th St, SF) with `adb emu geo fix` every second (fixes older
+    than 10 s are dropped by the app). Screenshots f-NAV_<step>.png."""
+    import threading
+    for perm in ("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "POST_NOTIFICATIONS"):
+        run(f"adb shell pm grant com.iosmaps.core android.permission.{perm}")
+    stop = threading.Event()
+    def feed():
+        while not stop.is_set():
+            run("adb emu geo fix -122.4070 37.7826", timeout=10)
+            stop.wait(1.0)
+    feeder = threading.Thread(target=feed, daemon=True)
+    feeder.start()
+    run("adb logcat -G 32M")
+    failed = True
+    with (cap / "logcat-live.txt").open("wb") as stream:
+        live = subprocess.Popen(["adb", "logcat", "-v", "threadtime"], stdout=stream, stderr=subprocess.STDOUT)
+        try:
+            code, out = run("adb shell am instrument -w -e class com.iosmaps.core.NavCheckTest "
+                            "com.iosmaps.core.test/androidx.test.runner.AndroidJUnitRunner", timeout=900)
+            (cap / "instrument.txt").write_bytes(out)
+            failed = code != 0 or b"FAILURES!!!" in out or b"OK (1 test)" not in out
+            for step in ("MAP", "GUIDING", "FOLLOW", "OVERVIEW", "BACK_TO_FOLLOW", "STEP_LIST", "STEP_LIST_CLOSED", "TRAY_OPEN",
+                         "VOICE_CONTROLS", "ENDED", "FAIL"):
+                run(f"adb pull /sdcard/Download/f-NAV_{step}.png capture/f-NAV_{step}.png")
+            code_xml, xml = run("adb exec-out run-as com.iosmaps.core cat files/f-FAIL.xml")
+            if code_xml == 0 and xml.startswith(b"<?xml"):
+                (cap / "f-FAIL.xml").write_bytes(xml)
+        finally:
+            stop.set()
+            live.terminate()
+            live.wait(timeout=15)
+    _, dump = run("adb logcat -d -v threadtime", timeout=60)
+    (cap / "logcat.txt").write_bytes(dump)
+    return 1 if failed else 0
+
+
 def main():
     cap = Path("capture")
     cap.mkdir(exist_ok=True)
@@ -67,6 +105,8 @@ def main():
             return code
     if os.environ.get("CHECK", "feature") == "lag":
         return lag(cap)
+    if os.environ.get("CHECK", "feature") == "nav":
+        return nav(cap)
     run("adb logcat -G 32M")
     failed = True
     with (cap / "logcat-live.txt").open("wb") as stream:
