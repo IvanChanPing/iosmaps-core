@@ -372,6 +372,14 @@ object Directions {
      * Other modes omit token field; no token or successful response body is logged. null = request failed.
      * Verification: saved real API contract and SDK8.1 signatures; new handoff runtime pending. */
     private fun compute(from: Pair<Double, Double>?, stops: List<Stop>, api: String): List<RouteOption>? {
+        // iOS Maps' own routes (owner 2026-12-19 "this v uses iOS nav"): Apple's directions server through the C++ client
+        // (NativeCore.directions = apple_directions.cpp) whenever Apple's request can say it: Drive / Walk / Cycle, origin + one
+        // destination, both with coordinates, leaving now. Everything else (stops, Transit, a later departure) keeps the Routes API.
+        val appleMode = when (api) { "DRIVE" -> "drive"; "WALK" -> "walk"; "BICYCLE" -> "cycle"; else -> null }
+        fun coord(s: Stop): Pair<Double, Double>? = if (s.placeId == null) from else if (s.lat != null && s.lon != null) s.lat to s.lon else null
+        val o = stops.firstOrNull()?.let(::coord); val dst = stops.lastOrNull()?.let(::coord)
+        if (appleMode != null && stops.size == 2 && o != null && dst != null && departAtMs <= System.currentTimeMillis() + 60_000)
+            return appleRoutes(o, dst, appleMode, from)
         val key = PlaceSearch.apiKeyForRoutes()
         if (key.isEmpty()) { DiagLog.post("dir no API key"); return null }
         if (stops.size < 2) return emptyList()
@@ -426,6 +434,27 @@ object Directions {
             DiagLog.post("dir failed ${e.javaClass.simpleName} ${e.message}"); null
         }
     }
+
+    /** Apple routes as RouteOption rows (worker thread: NativeCore.directions blocks on two HTTPS requests). null = failed. */
+    private fun appleRoutes(o: Pair<Double, Double>, dst: Pair<Double, Double>, mode: String, from: Pair<Double, Double>?): List<RouteOption>? = try {
+        val j = JSONObject(com.iosmaps.core.NativeCore.directions(o.first, o.second, dst.first, dst.second, mode,
+            mode == "drive" && avoidTolls, mode == "drive" && avoidHighways, -1.0))
+        if (j.has("error")) { DiagLog.post("dir apple failed ${j.optString("error").take(200)}"); null }
+        else {
+            val arr = j.optJSONArray("routes") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { i ->
+                val r = arr.optJSONObject(i) ?: return@mapNotNull null
+                val pl = r.optJSONArray("polyline") ?: JSONArray()
+                RouteOption(
+                    seconds = r.optLong("expectedTime"),
+                    meters = r.optDouble("distanceMeters", 0.0).toInt(),
+                    description = r.optString("name").takeIf { it.isNotBlank() && it != "null" },
+                    points = (0 until pl.length()).map { k -> pl.getJSONArray(k).let { it.getDouble(0) to it.getDouble(1) } },
+                    routeToken = null, userPosition = from,
+                )
+            }.also { DiagLog.post("dir apple routes mode=$mode n=${it.size} status=${j.optString("status")}") }
+        }
+    } catch (e: Exception) { DiagLog.post("dir apple failed ${e.javaClass.simpleName} ${e.message}"); null }
 
     /** Google encoded-polyline decoder (precision 5). */
     fun decode(enc: String): List<Pair<Double, Double>> {
@@ -533,7 +562,7 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
                         if (multi) destinationStops.map { it.name } else emptyList(),
                         if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.first ?: Double.NaN else if (isMarkedId(it.placeId)) it.lat ?: Double.NaN else Double.NaN } else emptyList(),
                         if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.second ?: Double.NaN else if (isMarkedId(it.placeId)) it.lon ?: Double.NaN else Double.NaN } else emptyList(),
-                        Directions.avoidTolls, Directions.avoidHighways))
+                        Directions.avoidTolls, Directions.avoidHighways, routeIndex = i))
                 })
                 }
             }

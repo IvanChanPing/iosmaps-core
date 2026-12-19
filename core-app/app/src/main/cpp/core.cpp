@@ -2493,6 +2493,42 @@ void flyTo(double lat, double lon, double zoom, double bearingDeg, double pitchD
     changed.notify_all();
 }
 
+// followTo (nav follow camera, 2026-12-19; NavMapLayer.kt): flyTo, but lat/lon lands on screen row `row` (0 top .. 1 bottom)
+// of the camera it animates to, instead of the centre (iOS puck row, test app NavMapOverlay.followCarY). Solved on that target
+// camera: the centre slides along the heading (ahead of the point when row > 0.5) until the point projects on the row
+// (bisection, 48 steps, same projection as project()). Before the first frame (no size) it centres the point like flyTo.
+void followTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double row, double durationS) {
+    double wx, wy;
+    worldFromLatLon(lat, lon, wx, wy);
+    double cx = wx, cy = wy;
+    const PresentedView v = presentedCopy();
+    if (v.id && v.cam.widthPx > 0 && std::isfinite(row) && std::fabs(row - 0.5) > 1e-4) {
+        CameraState t = v.cam;
+        if (zoom >= 0) t.zoom = zoom;
+        if (!std::isnan(bearingDeg)) t.bearing = bearingDeg * kMapPi / 180;
+        if (!std::isnan(pitchDeg)) t.pitch = pitchDeg * kMapPi / 180;
+        const bool globeOn = !t.oblique && (v.globe || t.perspective());
+        const double fx = std::sin(t.bearing), fy = -std::cos(t.bearing);   // heading in world units (y grows south)
+        const double target = std::clamp(row, 0.02, 0.98) * t.heightPx;
+        auto rowAt = [&](double d) {
+            t.cx = wx + d * fx; t.cy = wy + d * fy;
+            globe::View view;
+            if (globeOn) view = globe::makeView(t.cx, t.cy, t.zoom, t.widthPx, t.heightPx, t.density, t.bearing, t.pitch);
+            float x = NAN, y = NAN;
+            projectWith(t, globeOn, view, lat, lon, x, y);
+            return std::isfinite(y) ? double(y) : (d > 0 ? 1e9 : -1e9);   // behind the camera = past the bottom edge
+        };
+        const double span = 2.0 * t.heightPx / t.pixelsPerWorld();
+        double lo = row > 0.5 ? 0 : -span, hi = row > 0.5 ? span : 0;
+        for (int i = 0; i < 48; ++i) { const double mid = (lo + hi) / 2; (rowAt(mid) < target ? lo : hi) = mid; }
+        cx = wx + (lo + hi) / 2 * fx; cy = wy + (lo + hi) / 2 * fy;
+    }
+    const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    camera.animateTo(cx, cy, zoom, bearingDeg * kMapPi / 180, pitchDeg * kMapPi / 180, durationS, nowS);
+    { std::lock_guard<std::mutex> l(mutex); dirty = true; }
+    changed.notify_all();
+}
+
 namespace {
 void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y) {
     if (globeOn) {

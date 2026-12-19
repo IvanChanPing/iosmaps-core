@@ -13,18 +13,19 @@ internal data class NavigationRequest(
     val mode: TravelMode?, val routeToken: String?,
     val stopLats: List<Double>, val stopLons: List<Double>,
     val avoidTolls: Boolean = false, val avoidHighways: Boolean = false, // Directions Avoid pill (token path already encodes them)
+    val routeIndex: Int = 0, // which Directions row's GO was tapped (0 = first route); NavTrip drives that alternative
 ) {
     companion object {
         /** Same validation the old Intent hand-off did: coordinates count only when finite and in range;
          * blank tokens are dropped; stop lists stay empty unless GO had more than one destination stop. */
         fun forGo(placeId: String?, name: String, coordinates: Pair<Double, Double>?, mode: TravelMode, routeToken: String?,
                   stopIds: List<String>, stopNames: List<String>, stopLats: List<Double>, stopLons: List<Double>,
-                  avoidTolls: Boolean = false, avoidHighways: Boolean = false): NavigationRequest {
+                  avoidTolls: Boolean = false, avoidHighways: Boolean = false, routeIndex: Int = 0): NavigationRequest {
             val lat = coordinates?.first ?: Double.NaN
             val lon = coordinates?.second ?: Double.NaN
             return NavigationRequest(placeId, name, lat, lon,
                 coordinates != null && lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0,
-                stopIds, stopNames, mode, routeToken?.takeIf { it.isNotBlank() }, stopLats, stopLons, avoidTolls, avoidHighways)
+                stopIds, stopNames, mode, routeToken?.takeIf { it.isNotBlank() }, stopLats, stopLons, avoidTolls, avoidHighways, routeIndex)
         }
     }
 }

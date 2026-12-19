@@ -64,6 +64,9 @@ object NavTrip {
     val state: StateFlow<State?> = stateFlow.asStateFlow()
     /** {routeVersion, routes:[current, alternates...] (compact Apple route JSON), voiceLines:[...]} of the trip. */
     val routes: StateFlow<JSONObject?> = routesFlow.asStateFlow()
+    private val modelFlow = MutableStateFlow<NavModel?>(null)
+    /** The same routes parsed once per route version (NavModel), for the nav screen and the map layer. */
+    val model: StateFlow<NavModel?> = modelFlow.asStateFlow()
 
     private lateinit var app: Context
     private var observer = false
@@ -71,6 +74,7 @@ object NavTrip {
     // main thread only
     private var trip = 0L; private var lastSeq = 0L; private var lastEpoch = 0L; private var lastRouteVersion = 0
     private var serviceAsked = false
+    private var preferRoute = 0   // Directions row whose GO was tapped: on the first route, drive that alternative if Apple sent it
 
     fun init(ctx: Context) {
         if (::app.isInitialized) return
@@ -78,8 +82,9 @@ object NavTrip {
     }
 
     /** Starts a trip to [lat]/[lng] (replacing any running one). [stepsOnly] = iOS "Steps" trip: nothing is spoken. */
-    fun start(ctx: Context, lat: Double, lng: Double, name: String, stepsOnly: Boolean = false) {
+    fun start(ctx: Context, lat: Double, lng: Double, name: String, stepsOnly: Boolean = false, preferRoute: Int = 0) {
         init(ctx); observe()
+        this.preferRoute = preferRoute
         pushSettings()
         app.getSharedPreferences(SAVE, Context.MODE_PRIVATE).edit()
             .putLong("lat", lat.toRawBits()).putLong("lng", lng.toRawBits()).putString("name", name).apply()
@@ -160,11 +165,18 @@ object NavTrip {
     // Main thread: publish, speak new prompts, keep the service / notification in step.
     private fun onState(s: State) {
         if (s.trip == 0L) return   // the C++ state before any trip ({"active":false}); must not stop a service just started
-        if (s.trip != trip) { trip = s.trip; lastSeq = 0; lastEpoch = 0; lastRouteVersion = 0; routesFlow.value = null }
+        if (s.trip != trip) { trip = s.trip; lastSeq = 0; lastEpoch = 0; lastRouteVersion = 0; routesFlow.value = null; modelFlow.value = null }
         if (s.routeVersion != lastRouteVersion) {
             lastRouteVersion = s.routeVersion
             val r = JSONObject(NativeCore.navRoutes())
             routesFlow.value = r
+            modelFlow.value = NavModel.parse(s.routeVersion, r)
+            if (s.routeVersion == 1 && preferRoute > 0) {
+                val n = r.optJSONArray("routes")?.length() ?: 0
+                DiagLog.post("iosnav trip prefer route $preferRoute of $n")
+                if (preferRoute < n) NativeCore.navSelectAlternate(preferRoute - 1)
+                preferRoute = 0
+            }
             if (!s.stepsOnly && s.active) {
                 val lines = r.optJSONArray("voiceLines")
                 val list = if (lines == null) emptyList() else List(lines.length()) { lines.optString(it) }

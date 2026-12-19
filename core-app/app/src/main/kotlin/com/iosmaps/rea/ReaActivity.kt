@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -141,10 +142,7 @@ abstract class ReaActivity : ComponentActivity() {
         HomeWorkPlaces.load(this)
         PlaceCollections.load(this)
         bindDirectionsLocation()
-        Directions.onStartNavigation = { request ->
-            DiagLog.post("nav go not ported (iOS Maps Core) mode=${request.mode?.name}")
-            Toast.makeText(this, "Turn-by-turn is not in iOS Maps Core yet", Toast.LENGTH_SHORT).show()
-        }
+        Directions.onStartNavigation = { request -> startTrip(request) }
     }
 
     /** The map is ready: same wiring the REA app did in getMapAsync. */
@@ -202,7 +200,11 @@ abstract class ReaActivity : ComponentActivity() {
             val dbgBorn = remember { System.nanoTime() }
             val dbgOnce = remember { booleanArrayOf(false) }
             Box(Modifier.fillMaxSize().dbgMeasure("MainScreen").dbgDraw("MainScreen").onPlaced { if (!dbgOnce[0]) { dbgOnce[0] = true; FrameTrace.mark("MainScreen compose->first placed ${(System.nanoTime() - dbgBorn) / 1_000_000}ms") } }) {
-                DbgCompose("MainScreen") { MainScreen(
+                // Live trip (Directions GO): the nav screen replaces the browse chrome until End Route.
+                val trip = com.iosmaps.core.nav.NavTrip.state.collectAsState().value
+                val navigating = trip != null && trip.trip != 0L && trip.active && !trip.ended
+                if (navigating) com.iosmaps.core.nav.NavScreen(onEnd = { Directions.navigationReturned() })
+                else DbgCompose("MainScreen") { MainScreen(
                     mapMode = mapMode,
                     locationState = locationState,
                     onMapModeSelected = { mapMode = it; if (it == MapMode.Driving) trafficOn = true; applyMapMode() },
@@ -688,6 +690,29 @@ abstract class ReaActivity : ComponentActivity() {
                 if (w != null) weather = w else weatherAt = null
             }
         }.start()
+    }
+
+    // Android 13+: asks once to show the navigation notification; the trip runs either way (notification hidden if refused).
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        DiagLog.post("nav notification permission granted=$ok")
+    }
+
+    /** GO (Directions): the live trip runs in C++ (com.iosmaps.core.nav.NavTrip -> nav_session.cpp) and NavScreen shows over the
+     * map (ReaContent). Drive only for now (the trip asks Apple for driving routes); needs location, asked here if missing.
+     * The tapped row's index is kept so the same alternative is driven when Apple returns it again from the first GPS fix. */
+    private fun startTrip(request: NavigationRequest) {
+        DiagLog.post("nav go mode=${request.mode?.name} route=${request.routeIndex} coords=${request.hasCoordinates}")
+        if (request.mode != TravelMode.Drive) {
+            Toast.makeText(this, "Turn-by-turn navigation isn't available for ${request.mode?.label ?: "this mode"} yet", Toast.LENGTH_LONG).show(); return
+        }
+        if (!request.hasCoordinates) { Toast.makeText(this, "This stop has no location for turn-by-turn", Toast.LENGTH_LONG).show(); return }
+        if (!hasLocationPermission()) {
+            Toast.makeText(this, "Allow location, then tap GO again", Toast.LENGTH_LONG).show()
+            locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)); return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        com.iosmaps.core.nav.NavTrip.start(this, request.lat, request.lon, request.name, preferRoute = request.routeIndex)
     }
 
     private fun hasLocationPermission() =

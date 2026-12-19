@@ -96,7 +96,10 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
                 CoreScreen(
                     firstMapReady = { firstMapDraw.ready(); if (!reaMapWired) { reaMapWired = true; reaMapReady(coreMap) } },
                     onMapView = { mapView = it },
-                    onMapTouch = { e -> coreEvents.onTouch(e.actionMasked, e.x, e.y, e.pointerCount) },
+                    onMapTouch = { e ->
+                        if (e.actionMasked == MotionEvent.ACTION_DOWN) com.iosmaps.core.nav.NavMapLayer.userTouched()   // nav: show Recenter
+                        coreEvents.onTouch(e.actionMasked, e.x, e.y, e.pointerCount)
+                    },
                 )
                 ReaContent()
             }

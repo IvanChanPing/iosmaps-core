@@ -337,6 +337,7 @@ class CoreMap internal constructor(private val context: Context) {
     }
     internal fun firstFrame() { loaded?.onMapLoaded(); loaded = null }
     internal fun tap(x: Float, y: Float) {
+        if (com.iosmaps.core.nav.NavMapLayer.onMapTap(x, y)) return   // live trip: tap an alternate line to drive it
         val hit = markerAt(x, y)
         if (hit != null && markerClick?.onMarkerClick(hit) == true) return
         polylineAt(x, y)?.let { pl -> polylineClick?.onPolylineClick(pl); return }

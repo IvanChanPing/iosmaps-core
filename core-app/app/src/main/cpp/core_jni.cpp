@@ -174,6 +174,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_flyTo(JNIEnv*
     iosmaps::core::flyTo(lat, lon, zoom, bearing, pitch, seconds);
 }
 // project(latLon pairs, out xy pairs): returns the presented frame id the points were projected with (0 = none yet).
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_followTo(JNIEnv*, jobject, jdouble lat, jdouble lon, jdouble zoom,
+        jdouble bearing, jdouble tilt, jdouble row, jdouble seconds) { iosmaps::core::followTo(lat, lon, zoom, bearing, tilt, row, seconds); }
 extern "C" JNIEXPORT jlong JNICALL Java_com_iosmaps_core_NativeCore_project(JNIEnv* env, jobject, jdoubleArray latLon, jfloatArray xy) {
     const jsize n = env->GetArrayLength(latLon) / 2;
     if (env->GetArrayLength(xy) < 2 * n) return 0;
