@@ -7,7 +7,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, port/rea-ui]   # port/rea-ui: owner 2026-12-19 "make it do a releas" (nav port builds)
   workflow_dispatch:
 
 permissions:

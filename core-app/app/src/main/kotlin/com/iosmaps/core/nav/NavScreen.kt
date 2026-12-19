@@ -471,7 +471,7 @@ fun NavScreen(onEnd: () -> Unit) {
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
             .graphicsLayer { translationY = (1 - enter.value) * size.height }) {
             Box(Modifier.fillMaxWidth()) {
-                AnimatedVisibility(!following && !overviewMode && !showArrival, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = tune("NAV_RECENTER_TRAY_GAP_PT", 16.3).dp),
+                androidx.compose.animation.AnimatedVisibility(!following && !overviewMode && !showArrival, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = tune("NAV_RECENTER_TRAY_GAP_PT", 16.3).dp),
                     enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
                     RoundButton("recenter", "Recenter", buttonFill, ink, Modifier) {
                         if (s.stepsOnly) NavMapLayer.frameStep(stepsIdx) else NavMapLayer.recenter()
