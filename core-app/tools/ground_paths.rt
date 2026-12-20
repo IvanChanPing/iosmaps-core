@@ -1,0 +1,188 @@
+#![dialect(Rust)]
+
+// Follow the direct ground-mode call records from ground_mode.rt. Feed its TSV,
+// @@symbols + original symbol table, @@starts + function starts, @@asm + ARM64.
+// Emit predicate paths for the callee and first result consumer for each caller.
+// Preserve unsupported operations, external targets and loops as frontiers.
+// Only static control flow is asserted. Replay on the same retained export.
+use std::collections::{HashMap, HashSet};
+use std::io;
+
+fn address(s: &str) -> u64 {
+    u64::from_str_radix(s.trim_start_matches("0x"), 16).expect("hex address")
+}
+
+fn operand(s: &str) -> String {
+    s.trim_end_matches(',').to_owned()
+}
+
+fn main() -> u8 {
+    let mut starts = HashSet::<u64>::new();
+    let mut callers = HashMap::<u64, u64>::new();
+    let mut symbols = HashMap::<u64, String>::new();
+    let mut ins = HashMap::<u64, String>::new();
+    let mut labels = HashMap::<u64, String>::new();
+    let mut owner = 0u64;
+    let mut root = 0u64;
+    let mut mode = 0;
+    let mut call = 0u64;
+    let mut query = false;
+    let mut reads = 0usize;
+    for row in io::stdin().lines() {
+        let line = row.expect("input");
+        let s = line.trim();
+        if s == "@@symbols" { mode = 1; continue; }
+        if s == "@@starts" { mode = 2; continue; }
+        if s == "@@asm" { mode = 3; continue; }
+        if mode == 0 {
+            if s.starts_with("DIRECT\t") && s.contains("::isGroundElevated") {
+                let f: Vec<&str> = s.split('\t').collect();
+                let (key, _) = f[1].split_once(' ').expect("selector");
+                root = address(key.strip_prefix("native/").expect("root"));
+                callers.insert(address(f[3]), f[2].parse::<u64>().expect("caller"));
+            }
+        } else if mode == 1 {
+            if let Some((a, name)) = s.split_once(" F __TEXT,__text ") {
+                let pc = address(a.split_ascii_whitespace().next().expect("symbol"));
+                symbols.insert(pc, name.to_owned());
+            }
+        } else if mode == 2 {
+            if s.len() == 16 { starts.insert(address(s)); }
+        } else if let Some((pc, tail)) = s.split_once(':') {
+            if let Ok(at) = u64::from_str_radix(pc, 16) {
+                if starts.contains(&at) { owner = at; call = 0; query = false; }
+                if let Some(start) = callers.get(&at) {
+                    if owner != *start { return 2; }
+                    call = at;
+                    query = true;
+                    continue;
+                }
+                if owner != root && !query { continue; }
+                let f: Vec<&str> = tail.split_ascii_whitespace().collect();
+                if f.len() < 5 { continue; }
+                // Inventory the caller suffix in address order, without assuming reachability.
+                if query && (f[4] == "bl" || f[4] == "b") {
+                    let mut word = 0i64;
+                    for j in 0..4 {
+                        word |= i64::from_str_radix(f[j], 16).expect("instruction byte") << (8*j);
+                    }
+                    let mut delta = word & 0x3ffffff;
+                    if delta >= 0x2000000 { delta -= 0x4000000; }
+                    let dest = (at as i64 + 4*delta) as u64;
+                    if let Some(name) = symbols.get(&dest) {
+                        println!("QUERY\t{}\t{}\t{}", pc, f[4], name);
+                    } else { println!("QUERY\t{}\t{}\t{}", pc, f[4], dest); }
+                } else if query && (f[4].starts_with("br") || f[4].starts_with("blr") || f[4].starts_with("ret")) {
+                    println!("QUERY\t{}\t{}", pc, f[4]);
+                }
+                if call != 0 {
+                    let mut found = false;
+                    for k in 5..f.len() {
+                        if f[k] == ";" { break; }
+                        if f[k] == "w0," || f[k] == "x0," || f[k] == "w0" || f[k] == "x0" {
+                            let mut args = String::new();
+                            for j in 5..f.len() {
+                                if f[j] == ";" { break; }
+                                args = format!("{} {}", args, f[j]);
+                            }
+                            let usage = if k == 5 && !f[4].starts_with("cb") && !f[4].starts_with("tb") &&
+                                f[4] != "cmp" && !f[4].starts_with("st") { "possible overwrite" } else { "read" };
+                            if let Some(name) = symbols.get(&owner) {
+                                println!("CALLER\t{}\t{}\t{}{}\t{}", pc, usage, f[4], args, name);
+                            } else { println!("CALLER\t{}\t{}\t{}{}\t{}", pc, usage, f[4], args, owner); }
+                            reads += 1;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if found || f[4].starts_with("b") || f[4].starts_with("ret") { call = 0; }
+                }
+                if owner == root {
+                    ins.insert(at, tail.trim().to_owned());
+                    labels.insert(at, pc.to_owned());
+                }
+            }
+        }
+    }
+    if root == 0 || !ins.contains_key(&root) { return 2; }
+    let mut work = Vec::<(u64, String, String, String)>::new();
+    work.push((root, String::new(), String::new(), String::new()));
+    let mut prefixes = Vec::<String>::new();
+    prefixes.push(String::new());
+    let mut i = 0usize;
+    let mut exits = 0usize;
+    let mut loops = 0usize;
+    let mut open = 0usize;
+    let mut seen = HashSet::<u64>::new();
+    while i < work.len() {
+        let mut pc = work[i].0;
+        let mut path = work[i].1.as_str().to_owned();
+        let mut comparison = work[i].2.as_str().to_owned();
+        let mut result = work[i].3.as_str().to_owned();
+        let mut active = prefixes[i].as_str().to_owned();
+        i += 1;
+        loop {
+            // A jump to an earlier common return need not close a cycle.
+            let mark = format!("/{};", pc);
+            if active.contains(mark.as_str()) {
+                println!("CYCLE\t{}\t{}", labels.get(&pc).expect("loop"), path);
+                loops += 1;
+                break;
+            }
+            active = format!("{}{}", active, mark);
+            let code = match ins.get(&pc) {
+                Some(x) => x,
+                None => { println!("EXTERNAL\t{}\t{}", pc, path); open += 1; break; }
+            };
+            let at = labels.get(&pc).expect("pc");
+            seen.insert(pc);
+            let f: Vec<&str> = code.split_ascii_whitespace().collect();
+            let op = f[4];
+            let mut args = String::new();
+            for j in 5..f.len() {
+                if f[j] == ";" { break; }
+                args = format!("{} {}", args, f[j]);
+            }
+            if op == "ret" || op == "retab" {
+                println!("RETURN\t{}\t{}\t{}", at, result, path);
+                exits += 1;
+                break;
+            }
+            if op == "b" || op.starts_with("b.") || op.starts_with("cb") || op.starts_with("tb") {
+                let mut target = 0u64;
+                for token in &f {
+                    if token.starts_with("0x") { target = address(token); break; }
+                }
+                let test = if op.starts_with("b.") { format!("{} {}", comparison, op) }
+                           else { format!("{}{}", op, args) };
+                let taken = format!("{} | {} {} true", path, at, test);
+                if target == 0 || !ins.contains_key(&target) {
+                    println!("EXTERNAL\t{}\t{}", at, taken);
+                    open += 1;
+                } else {
+                    prefixes.push(active.as_str().to_owned());
+                    work.push((target, taken, comparison.as_str().to_owned(), result.as_str().to_owned()));
+                }
+                if op == "b" { break; }
+                path = format!("{} | {} {} false", path, at, test);
+            } else if op == "cmp" || op == "tst" {
+                comparison = format!("{}{}", op, args);
+            } else if op.starts_with("ld") || op == "add" || op == "mov" || op == "and" ||
+                      op == "cset" || op == "csel" || op == "csinc" || op == "bic" ||
+                      op == "eor" || op == "orr" || op == "sub" || op == "cinc" {
+                let dest = operand(f[5]);
+                if dest.as_str() == "w0" || dest.as_str() == "x0" { result = format!("{}{}", op, args); }
+                path = format!("{} | {} {}{}", path, at, op, args);
+            } else if op != "nop" {
+                println!("UNMODELED\t{}\t{}{}", at, op, args);
+                open += 1;
+                comparison = String::new();
+                result = String::new();
+            }
+            pc += 4;
+        }
+    }
+    println!("SUMMARY\t{}/{} instructions\t{} returns\t{} loops\t{} open\t{}/{} caller uses",
+             seen.len(), ins.len(), exits, loops, open, reads, callers.len());
+    if exits == 0 { 2 } else if seen.len() != ins.len() || open > 0 || loops > 0 || reads != callers.len() { 1 } else { 0 }
+}
