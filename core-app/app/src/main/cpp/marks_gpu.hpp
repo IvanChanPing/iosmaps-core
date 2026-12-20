@@ -14,6 +14,7 @@
 // Threading: render thread only. Buffers are per frame slot (2), reused once that slot's fence has signalled.
 // Logging: "vk marks ..." lines in the core log (auto-uploaded). Status: CI-emulator build only; phone UNVERIFIED.
 #include <volk.h>
+#include "globe.hpp"
 #include <cstdint>
 #include <map>
 #include <string>
@@ -23,8 +24,17 @@ namespace iosmaps::core {
 
 // One frame of marks, in map-surface pixels (y down), already sorted by z (lines, then pins).
 struct MarkFrame {
-    struct Line { std::vector<float> xy; float halfWidth = 0; std::uint32_t argb = 0; };   // NaN x = break in the line
-    struct Pin { float x = 0, y = 0; int image = 0; float anchorU = 0.5f, anchorV = 1.f, alpha = 1.f, rotationDeg = 0; };
+    struct Line { std::vector<float> xy; float halfWidth = 0; std::uint32_t argb = 0, hidden = 0; };
+    struct Pin {
+        float x = 0, y = 0;
+        int image = 0;
+        float anchorU = 0.5f, anchorV = 1.f, alpha = 1.f, rotationDeg = 0;
+        int hiddenImage = 0;
+        float hiddenAlpha = 1, squash = 1;
+    };
+    float plane[3]{}; // Depth at logical NDC (x,y) = dot(plane, vec3(x,y,1)).
+    bool depth = false;
+    void setGroundDepth(const globe::View& view, float liftPx);
     float width = 0, height = 0;
     std::vector<Line> lines;
     std::vector<Pin> pins;
@@ -49,7 +59,11 @@ public:
 private:
     struct Image { int w = 0, h = 0, x = -1, y = -1; std::vector<std::uint8_t> rgba; bool placed = false; };
     struct Vertex { float x, y, u, v; std::uint32_t rgba; float edge, half; };
-    struct Slot { VkBuffer vb = VK_NULL_HANDLE; VkDeviceMemory vm = VK_NULL_HANDLE; VkDeviceSize vbBytes = 0; void* vmap = nullptr;
+    struct Draw { VkPipeline pipe; std::uint32_t first, count, tint; };
+    struct Slot {
+                  std::vector<Draw> draws;
+                  float plane[3]{};
+                  VkBuffer vb = VK_NULL_HANDLE; VkDeviceMemory vm = VK_NULL_HANDLE; VkDeviceSize vbBytes = 0; void* vmap = nullptr;
                   VkBuffer stage = VK_NULL_HANDLE; VkDeviceMemory sm = VK_NULL_HANDLE; VkDeviceSize stageBytes = 0; void* smap = nullptr;
                   std::uint32_t vertices = 0; float screenW = 0, screenH = 0; };
     std::uint32_t memoryType(std::uint32_t bits, VkMemoryPropertyFlags flags) const;
@@ -66,6 +80,7 @@ private:
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipe_ = VK_NULL_HANDLE;
+    VkPipeline visible_ = VK_NULL_HANDLE, covered_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkDescriptorSet set_ = VK_NULL_HANDLE;

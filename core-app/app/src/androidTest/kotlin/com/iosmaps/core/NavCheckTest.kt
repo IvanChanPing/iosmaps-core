@@ -54,6 +54,10 @@ class NavCheckTest {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         checkNotNull(device.wait(Until.findObject(By.desc("Map").pkg(context.packageName)), 30_000)) { "map surface not found" }
         step("MAP", 15_000)
+        // Exercise the real building depth buffer while the nav camera owns the pitch.
+        val buildings = checkNotNull(device.wait(Until.findObject(By.desc("3D buildings").pkg(context.packageName)), 10_000))
+        if (!buildings.isChecked) buildings.click()
+        check(device.wait(Until.hasObject(By.desc("3D buildings").checked(true)), 10_000))
         instrumentation.runOnMainSync { NavTrip.start(context, 37.8087, -122.4098, "Pier 39") }
         // the trip must get a route: phase GUIDING (or ARRIVED) within 90 s
         val until = SystemClock.uptimeMillis() + 90_000
@@ -99,6 +103,7 @@ class NavCheckTest {
         val xy = FloatArray(2)
         val frame = NativeCore.project(position, xy)
         val camera = NativeCore.mapCamera()
+        check(camera[5] > 0.0) { "Follow camera stayed flat with buildings enabled" }
         check(frame > 0 && xy[0] in 0f..camera[6].toFloat() && xy[1] in 0f..camera[7].toFloat()) {
             "Follow position outside map on frame $frame at ${xy.contentToString()}"
         }

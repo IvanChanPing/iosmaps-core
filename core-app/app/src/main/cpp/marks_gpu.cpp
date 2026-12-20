@@ -8,8 +8,8 @@
 
 namespace iosmaps::core {
 namespace {
-struct MarksPush { float rotation[4], screen[4]; };
-static_assert(sizeof(MarksPush) == 32, "marks push block");
+struct MarksPush { float rotation[4], screen[4], plane[3]; std::uint32_t hidden; };
+static_assert(sizeof(MarksPush) == 48 && offsetof(MarksPush, hidden) == 44, "marks push block");
 std::string vkFail(const char* what, VkResult r) { return std::string(what) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")"; }
 // ARGB (Android colour int) -> premultiplied RGBA bytes in memory order (VK_FORMAT_R8G8B8A8_UNORM attribute).
 std::uint32_t premultiplied(std::uint32_t argb) {
@@ -17,6 +17,27 @@ std::uint32_t premultiplied(std::uint32_t argb) {
     return ((r * a + 127) / 255) | (((g * a + 127) / 255) << 8) | (((b * a + 127) / 255) << 16) | (a << 24);
 }
 }  // namespace
+
+// The test app intersects each eye ray with a lifted ground plane. In Vulkan NDC
+// the resulting z is affine in screen x,y. Compute it once from the WGS84 tangent
+// plane at the camera target, then let rasterization interpolate across each mark.
+void MarkFrame::setGroundDepth(const globe::View& v, float liftPx) {
+    if (!(v.distanceM > 0 && v.heightPx > 0)) return;
+    constexpr double polarRatioSquared = 1.0 - 0.0066943799901413165;
+    const double up[] = {v.target[0], v.target[1], v.target[2] / polarRatioSquared};
+    const double length = std::hypot(up[0], up[1], up[2]);
+    double n[3]{};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) n[i] += v.view[4 * j + i] * up[j] / length;
+    const double metresPerPixel = -2 * v.distanceM / (v.heightPx * v.proj[5]);
+    const double heightAbove = v.distanceM * n[2] - liftPx * metresPerPixel;
+    if (!(heightAbove > 0)) return;
+    const double factor = v.proj[14] / heightAbove;
+    plane[0] = float(-factor * n[0] / v.proj[0]);
+    plane[1] = float(-factor * n[1] / v.proj[5]);
+    plane[2] = float(-v.proj[10] + factor * n[2]);
+    depth = true;
+}
 
 VkMarks::VkMarks(VkDevice device, VkPhysicalDevice physical) : device_(device), physical_(physical) {}
 
@@ -30,6 +51,8 @@ VkMarks::~VkMarks() {
     if (pool_) vkDestroyDescriptorPool(device_, pool_, nullptr);
     if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
     if (pipe_) vkDestroyPipeline(device_, pipe_, nullptr);
+    if (visible_) vkDestroyPipeline(device_, visible_, nullptr);
+    if (covered_) vkDestroyPipeline(device_, covered_, nullptr);
     if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
     if (setLayout_) vkDestroyDescriptorSetLayout(device_, setLayout_, nullptr);
 }
@@ -113,6 +136,24 @@ bool VkMarks::init(VkRenderPass renderPass, const std::uint32_t* vs, std::size_t
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pDepthStencilState = &dss; pi.pColorBlendState = &cb;
     pi.pDynamicState = &ds; pi.layout = layout_; pi.renderPass = renderPass; pi.subpass = 0;
     if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &pipe_)) != VK_SUCCESS) { error = vkFail("marks pipeline", r); return false; }
+    // Read the building depth without modifying it. A covered stroke may blend only
+    // once per sample even where the cap, join and segment triangles overlap.
+    dss.depthTestEnable = VK_TRUE;
+    dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &visible_)) != VK_SUCCESS) {
+        error = vkFail("visible navigation pipeline", r);
+        return false;
+    }
+    dss.depthCompareOp = VK_COMPARE_OP_GREATER;
+    dss.stencilTestEnable = VK_TRUE;
+    dss.front.compareOp = VK_COMPARE_OP_EQUAL;
+    dss.front.compareMask = dss.front.writeMask = 0x40;
+    dss.front.passOp = VK_STENCIL_OP_INVERT;
+    dss.back = dss.front;
+    if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &covered_)) != VK_SUCCESS) {
+        error = vkFail("covered navigation pipeline", r);
+        return false;
+    }
     VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sc.magFilter = sc.minFilter = VK_FILTER_LINEAR; sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; sc.maxLod = 0.f;
@@ -228,7 +269,7 @@ void VkMarks::addPin(std::vector<Vertex>& out, const MarkFrame::Pin& pin) const 
     const float rad = pin.rotationDeg * 0.017453293f, cs = std::cos(rad), sn = std::sin(rad);   // clockwise on screen (y down)
     const float u0 = float(img.x) / kSheet, v0 = float(img.y) / kSheet, u1 = float(img.x + img.w) / kSheet, v1 = float(img.y + img.h) / kSheet;
     const auto vert = [&](float lx, float ly, float u, float v) {
-        out.push_back({pin.x + lx * cs - ly * sn, pin.y + lx * sn + ly * cs, u, v, tint, 0.f, 0.f});
+        out.push_back({pin.x + lx * cs - ly * sn, pin.y + (lx * sn + ly * cs) * pin.squash, u, v, tint, 0.f, 0.f});
     };
     vert(x0, y0, u0, v0); vert(x1, y0, u1, v0); vert(x1, y1, u1, v1);
     vert(x0, y0, u0, v0); vert(x1, y1, u1, v1); vert(x0, y1, u0, v1);
@@ -292,10 +333,41 @@ bool VkMarks::prepare(VkCommandBuffer cmd, std::uint32_t slotIndex, const MarkFr
     }
     // 2. This frame's triangles: lines (already in z order), then pins above them.
     s.vertices = 0;
+    s.draws.clear();
+    std::copy(frame.plane, frame.plane + 3, s.plane);
     if (!(frame.width > 0 && frame.height > 0) || (frame.lines.empty() && frame.pins.empty())) return true;
     std::vector<Vertex> verts;
-    for (const auto& l : frame.lines) addLine(verts, l, frame);
-    for (const auto& p : frame.pins) addPin(verts, p);
+    // Preserve z order. Reuse the same stroke vertices for both depth tests and
+    // keep the ordinary billboard path batched as before. See NavCheckTest FOLLOW.
+    const auto queue = [&](VkPipeline pipe, std::uint32_t first, std::uint32_t tint = 0) {
+        const auto count = std::uint32_t(verts.size()) - first;
+        if (!count) return;
+        if (pipe == pipe_ && !s.draws.empty() && s.draws.back().pipe == pipe_)
+            s.draws.back().count += count;
+        else s.draws.push_back({pipe, first, count, tint});
+    };
+    for (const auto& l : frame.lines) {
+        const auto first = std::uint32_t(verts.size());
+        addLine(verts, l, frame);
+        const bool test = frame.depth && (l.hidden >> 24);
+        queue(test ? visible_ : pipe_, first);
+        if (test) queue(covered_, first, premultiplied(l.hidden));
+    }
+    for (const auto& pin : frame.pins) {
+        const auto first = std::uint32_t(verts.size());
+        addPin(verts, pin);
+        const auto alt = images_.find(pin.hiddenImage);
+        const bool test = frame.depth && pin.hiddenImage && alt != images_.end() && alt->second.placed;
+        queue(test ? visible_ : pipe_, first);
+        if (test) {
+            auto hidden = pin;
+            hidden.image = pin.hiddenImage;
+            hidden.alpha *= pin.hiddenAlpha;
+            const auto start = std::uint32_t(verts.size());
+            addPin(verts, hidden);
+            queue(covered_, start);
+        }
+    }
     if (verts.empty()) return true;
     const VkDeviceSize bytes = verts.size() * sizeof(Vertex);
     if (bytes > s.vbBytes) {
@@ -319,16 +391,27 @@ std::size_t VkMarks::draw(VkCommandBuffer cmd, std::uint32_t slotIndex, const fl
     const VkRect2D full{{0, 0}, extent};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &full);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set_, 0, nullptr);
     const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &s.vb, &zero);
     MarksPush p{};
     std::copy(rotation, rotation + 4, p.rotation);
     p.screen[0] = 2.f / s.screenW; p.screen[1] = 2.f / s.screenH;   // prepare only fills vertices for width/height > 0
-    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof p, &p);
-    vkCmdDraw(cmd, s.vertices, 1, 0, 0);
-    return 1;
+    std::copy(s.plane, s.plane + 3, p.plane);
+    for (const auto& draw : s.draws) {
+        if (draw.pipe == covered_) {
+            // Marks are last in this render pass. Reset only stencil, never building depth.
+            VkClearAttachment clear{};
+            clear.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+            const VkClearRect rect{full, 0, 1};
+            vkCmdClearAttachments(cmd, 1, &clear, 1, &rect);
+        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.pipe);
+        p.hidden = draw.tint;
+        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof p, &p);
+        vkCmdDraw(cmd, draw.count, 1, draw.first, 0);
+    }
+    return s.draws.size();
 }
 
 }  // namespace iosmaps::core

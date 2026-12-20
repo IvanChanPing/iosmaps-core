@@ -36,7 +36,7 @@ import kotlin.math.sin
  *  trafficLights    — small dark box with red/yellow/green dots at iOS's signal points within 1.5 km of the car.
  *  roadCallout      — white rounded label with the next road's name (blue) at the next turn.
  *  carPuck          — iOS puck art (assets ios_puck_circle.png tinted #007AFF + ios_puck_arrow.png white) at the car,
- *                     arrow turned to the course. STAND-IN: screen-space, it does not lie on the tilted ground as on iOS.
+ *                     rotated to course before pitch compression. Behind buildings, use the test app's muted artwork.
  * Follow camera (iOS presets by distance to the next maneuver, decoded from VectorKit scene stylesheets): far > 310 m
  * pitch 58 z17.92 car row 0.93, near pitch 20 z17.92 row 0.9, turn <= 100 m pitch 0 z18.24 row 0.885 (rows = fraction of
  * the viewable rect between the sign and the road pill); arrived pitch 0 z18.24 centred. Each fix glides there in
@@ -60,7 +60,6 @@ object NavMapLayer {
     private var state: NavTrip.State? = null
     private var carIdx = -1
     private var publishedZoom = Float.NaN
-    private var lastBearing = Double.NaN
     private var entered = false
     private val usedMarks = HashSet<Long>()
     private val images = HashMap<String, Int>()
@@ -74,7 +73,14 @@ object NavMapLayer {
     }
 
     fun setChromeInsets(top: Float, bottom: Float) { chromeTop = top; chromeBottom = bottom }
-    fun setNight(n: Boolean) { if (n != night) { night = n; images.clear(); publish(force = true) } }
+    fun setNight(n: Boolean) {
+        if (n == night) return
+        night = n
+        val old = images.values.toList()
+        images.clear()
+        publish(force = true)
+        for (id in old) NativeCore.markImageRelease(id)
+    }
 
     /** The map was touched by a finger (MainActivity forwards ACTION_DOWN): following pauses, "Recenter" appears. */
     fun userTouched() { if (state?.active == true && following) setFollowing(false, "user touched map") }
@@ -102,7 +108,6 @@ object NavMapLayer {
         if (state == null || cam.size < 9) return
         val zoom = cam[3].toFloat()
         if (!(abs(zoom - publishedZoom) <= 0.05f)) publish(force = true)
-        if (cam[4] != lastBearing) { lastBearing = cam[4]; puck() }
     }
 
     fun clear() {
@@ -239,9 +244,19 @@ object NavMapLayer {
 
     private fun mark(n: Long) = (MARK + n).also { usedMarks.add(it) }
 
+    // NavGlLayer uses separate visible/hidden palettes for both route strokes.
+    // Keep grey travelled segments and non-navigation marks outside this depth treatment.
+    private fun routeStroke(id: Long, points: DoubleArray, width: Float, key: String, light: Long, dark: Long,
+                            order: Float, hiddenLight: Long, hiddenDark: Long) {
+        val hiddenKey = key.replace("ROUTE_", "ROUTE_OCCLUDED_")
+        NativeCore.markLine(mark(id), points, width, color(key, light, dark), order, color(hiddenKey, hiddenLight, hiddenDark))
+    }
+
     private fun publish(force: Boolean) {
         val s = state ?: return
         val rt = model?.route ?: return
+        val minZoom = if (r.dbl("NAV_ROUTE_OCCLUSION", 1.0) > 0) r.dbl("NAV_ROUTE_OCCLUDED_MIN_Z", 15.0) else Double.POSITIVE_INFINITY
+        NativeCore.markDepth(minZoom.toFloat(), r.dbl("NAV_ROUTE_DEPTH_LIFT_PX", 2.0).toFloat())
         val st = s.status
         // the car's polyline index from its distance along the route
         var idx = 0
@@ -270,8 +285,9 @@ object NavMapLayer {
                 val runs = altRuns.getOrPut(k) { divergentRuns(a, rt, tol) }
                 var i = 0
                 while (i + 1 < runs.size) {
-                    NativeCore.markLine(mark(100L + n), pack(a, runs[i], runs[i + 1]), casingW, color("NAV_ALT_ROUTE_CASING_COLOR", 0xFF3896F6, 0xFF508BCE), 1f)
-                    NativeCore.markLine(mark(200L + n), pack(a, runs[i], runs[i + 1]), w, color("NAV_ALT_ROUTE_COLOR", 0xFF6EC1FC, 0xFF5584BD), 2f)
+                    val points = pack(a, runs[i], runs[i + 1])
+                    routeStroke(100L + n, points, casingW, "NAV_ALT_ROUTE_CASING_COLOR", 0xFF3896F6, 0xFF508BCE, 1f, 0x141B7ADB, 0x0A4896EF)
+                    routeStroke(200L + n, points, w, "NAV_ALT_ROUTE_COLOR", 0xFF6EC1FC, 0xFF5584BD, 2f, 0x333FA6EE, 0x334975AD)
                     n++; i += 2
                 }
             }
@@ -279,15 +295,17 @@ object NavMapLayer {
             altDrawn = n
         } else { for (k in 0 until altDrawn) { NativeCore.markRemove(MARK + 100L + k); NativeCore.markRemove(MARK + 200L + k) }; altDrawn = 0 }
         NativeCore.markLine(mark(1), pack(rt, 0, idx + 1), w, r.dbl("NAV_ROUTE_DONE_COLOR", 0xFF9AA0A6.toDouble()).toLong().toInt(), 3f)
-        NativeCore.markLine(mark(2), pack(rt, idx, rt.size), casingW, color("NAV_ROUTE_CASING_COLOR", 0xFF004DE9, 0xFF369EFF), 4f)
-        NativeCore.markLine(mark(3), pack(rt, idx, rt.size), w, color("NAV_ROUTE_COLOR", 0xFF1197FF, 0xFF0572F8), 5f)
+        fun mainRoute(id: Long, points: DoubleArray) {
+            routeStroke(id, points, casingW, "NAV_ROUTE_CASING_COLOR", 0xFF004DE9, 0xFF369EFF, 4f, 0x140031AC, 0x140B7BE3)
+            routeStroke(id + 1, points, w, "NAV_ROUTE_COLOR", 0xFF1197FF, 0xFF0572F8, 5f, 0x33006DDC, 0x33106AC9)
+        }
+        mainRoute(2, pack(rt, idx, rt.size))
         // walking leg: route end -> destination when they are apart
         val dLat = s.json.optDouble("destLat"); val dLng = s.json.optDouble("destLng")
         val eLat = rt.lat[rt.size - 1]; val eLng = rt.lng[rt.size - 1]
         if (hav(eLat, eLng, dLat, dLng) >= r.dbl("NAV_WALK_MIN_M", 10.0)) {
             val leg = doubleArrayOf(eLat, eLng, dLat, dLng)
-            NativeCore.markLine(mark(4), leg, casingW, color("NAV_ROUTE_CASING_COLOR", 0xFF004DE9, 0xFF369EFF), 4f)
-            NativeCore.markLine(mark(5), leg, w, color("NAV_ROUTE_COLOR", 0xFF1197FF, 0xFF0572F8), 5f)
+            mainRoute(4, leg)
             NativeCore.markPin(mark(6), image("walk", 28f, 28f) { c, x, y -> walker(c, x, y) }, eLat, eLng, 0.5f, 0.5f, 1f, 0f, 6f)
         } else for (k in 4L..6L) NativeCore.markRemove(MARK + k)
         if (arrived) NativeCore.markRemove(MARK + 7)
@@ -329,12 +347,15 @@ object NavMapLayer {
         val st = s.status ?: run { NativeCore.markRemove(MARK + 10); NativeCore.markRemove(MARK + 11); return }
         val box = puckBox()
         val lat = st.optDouble("lat"); val lng = st.optDouble("lng")
-        val bearing = if (lastBearing.isNaN()) NativeCore.mapCamera().let { if (it.size > 4) it[4] else 0.0 } else lastBearing
         val circle = r.dbl("NAV_PUCK_CIRCLE_COLOR", 0xFF007AFF.toDouble()).toLong().toInt()
-        val disc = image("car-disc:$circle", box, box, px = true) { c, x, y -> carDisc(c, x, y, box, circle) }
-        val arrow = image("car-arrow", box, box, px = true) { c, x, y -> carArrow(c, x, y, box) }
-        NativeCore.markPin(mark(10), disc, lat, lng, 0.5f, 0.5f, 1f, 0f, 20f)
-        NativeCore.markPin(mark(11), arrow, lat, lng, 0.5f, 0.5f, 1f, (st.optDouble("course") - bearing).toFloat(), 21f)
+        val muted = r.dbl("NAV_PUCK_OCCLUDED_CIRCLE_COLOR", 0xFF719DDF.toDouble()).toLong().toInt()
+        val alpha = r.dbl("NAV_PUCK_OCCLUDED_ALPHA", 0.6).coerceIn(0.0, 1.0).toFloat()
+        val ground = r.dbl("NAV_PUCK_ON_GROUND", 1.0) > 0
+        fun disc(tint: Int) = image("car-disc:$box:$tint", box, box, px = true) { c, x, y -> carDisc(c, x, y, box, tint) }
+        val arrow = image("car-arrow:$box", box, box, px = true) { c, x, y -> carArrow(c, x, y, box) }
+        // NaN means the disc has no heading. Core subtracts the bearing of the actual drawn frame.
+        NativeCore.markPin(mark(10), disc(circle), lat, lng, 0.5f, 0.5f, 1f, Float.NaN, 20f, ground, disc(muted), alpha)
+        NativeCore.markPin(mark(11), arrow, lat, lng, 0.5f, 0.5f, 1f, st.optDouble("course").toFloat(), 21f, ground, arrow, alpha)
     }
 
     /** Side of the square the 192 px puck art fills: the white disc edge (r84) spans NAV_PUCK_DP. */

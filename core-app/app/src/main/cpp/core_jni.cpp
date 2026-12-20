@@ -213,16 +213,20 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_iosmaps_core_NativeCore_markImage
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markImageRelease(JNIEnv*, jobject, jint id) {
     iosmaps::core::markImageRelease(id);
 }
-extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markPin(JNIEnv*, jobject, jlong id, jint image, jdouble lat, jdouble lon,
-                                                                            jfloat u, jfloat v, jfloat alpha, jfloat rotation, jfloat z) {
-    iosmaps::core::markPin(id, image, lat, lon, u, v, alpha, rotation, z);
+// Pass the navigation style with each mark so browse pins never inherit its depth treatment.
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markDepth(JNIEnv*, jobject, jfloat minZoom, jfloat liftPx) {
+    iosmaps::core::markDepth(minZoom, liftPx);
 }
-extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markLine(JNIEnv* env, jobject, jlong id, jdoubleArray latLon, jfloat width,
-                                                                             jint argb, jfloat z) {
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_nativeMarkPin(JNIEnv*, jobject, jlong id, jint image, jdouble lat, jdouble lon,
+        jfloat u, jfloat v, jfloat alpha, jfloat rotation, jfloat z, jboolean ground, jint hiddenImage, jfloat hiddenAlpha) {
+    iosmaps::core::markPin(id, image, lat, lon, u, v, alpha, rotation, z, ground, hiddenImage, hiddenAlpha);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_nativeMarkLine(JNIEnv* env, jobject, jlong id, jdoubleArray latLon, jfloat width,
+        jint argb, jfloat z, jint hidden) {
     const jsize n = latLon ? env->GetArrayLength(latLon) : 0;
     std::vector<double> points(static_cast<std::size_t>(n - n % 2));
     if (!points.empty()) env->GetDoubleArrayRegion(latLon, 0, static_cast<jsize>(points.size()), points.data());
-    iosmaps::core::markLine(id, std::move(points), width, static_cast<std::uint32_t>(argb), z);
+    iosmaps::core::markLine(id, std::move(points), width, static_cast<std::uint32_t>(argb), z, hidden);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markRemove(JNIEnv*, jobject, jlong id) { iosmaps::core::markRemove(id); }
 // directions(...): iOS Maps routes from Apple (apple_directions.hpp), blocking, worker thread only. Returns the compact route

@@ -75,8 +75,10 @@ std::vector<double> mapCamera();
 void markImage(int id, int width, int height, std::vector<std::uint8_t> rgba);
 void markImageRelease(int id);
 // markPin: image `image` with its (anchorU, anchorV) point on lat/lon, alpha 0..1, rotated clockwise; higher z on top.
-void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, float anchorV, float alpha, float rotationDeg, float z);
+void markDepth(float minZoom, float liftPx);
+void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, float anchorV, float alpha, float rotationDeg, float z,
+             bool ground, int hiddenImage, float hiddenAlpha);
 // markLine: lat/lon pairs, stroke width in pixels, colour ARGB, round caps/joins; higher z on top (pins above all lines).
-void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z);
+void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z, std::uint32_t hidden);
 void markRemove(std::int64_t id);
 }

@@ -175,8 +175,16 @@ PresentedView presentedView;
 // App pins / route lines (core.hpp markPin/markLine/markImage; drawn by VkMarks, marks_gpu.hpp), guarded by `mutex`.
 // Kotlin pushes only changes; the render thread copies them when markVersion moved and projects them with each frame's
 // camera, so they sit on the same pixels as the map in the same frame.
-struct MarkPinState { int image = 0; double lat = 0, lon = 0; float u = 0.5f, v = 1.f, alpha = 1.f, rot = 0, z = 0; };
-struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; };
+struct MarkPinState {
+    int image = 0;
+    double lat = 0, lon = 0;
+    float u = 0.5f, v = 1.f, alpha = 1.f, rot = 0, z = 0;
+    bool ground = false;
+    int hiddenImage = 0;
+    float hiddenAlpha = 1;
+};
+struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; std::uint32_t hidden = 0; };
+float markMinZoom = 15, markLiftPx = 2;
 struct MarkImageState { int w = 0, h = 0; std::shared_ptr<const std::vector<std::uint8_t>> rgba; };
 std::map<std::int64_t, MarkPinState> markPins;
 std::map<std::int64_t, MarkLineState> markLines;
@@ -2063,8 +2071,11 @@ void renderLoop() {
             std::vector<std::pair<int, MarkImageState>> images;
             std::vector<int> released;
             const bool newRenderer = marksRenderer != renderer.get();
+            float minZoom, liftPx;
             {
                 std::lock_guard<std::mutex> l(mutex);
+                minZoom = markMinZoom;
+                liftPx = markLiftPx;
                 if (newRenderer || markVersion != marksSeen) {
                     marksSeen = markVersion;
                     pinSnap.clear(); for (const auto& kv : markPins) pinSnap.push_back(kv.second);
@@ -2084,9 +2095,14 @@ void renderLoop() {
             for (int id : released) renderer->markImageRelease(id);
             MarkFrame mf;
             mf.width = static_cast<float>(cam.widthPx); mf.height = static_cast<float>(cam.heightPx);
+            // Same camera and depth as solid_globe.vert. Vector ground and labels do not
+            // write depth, so only buildings and landmarks can hide the navigation marks.
+            if (globeOn && !satelliteMode && buildings3d.load() && cam.tilted() && cam.zoom > minZoom)
+                mf.setGroundDepth(globeView, liftPx);
             mf.lines.reserve(lineSnap.size());
             for (const auto& ln : lineSnap) {
                 MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = ln.argb;
+                o.hidden = ln.hidden;
                 const std::size_t n = ln.latLon.size() / 2;
                 o.xy.resize(2 * n);
                 for (std::size_t i = 0; i < n; ++i)
@@ -2096,6 +2112,12 @@ void renderLoop() {
             mf.pins.reserve(pinSnap.size());
             for (const auto& p : pinSnap) {
                 MarkFrame::Pin o; o.image = p.image; o.anchorU = p.u; o.anchorV = p.v; o.alpha = p.alpha; o.rotationDeg = p.rot;
+                if (p.hiddenImage) {
+                    o.hiddenImage = p.hiddenImage;
+                    o.hiddenAlpha = p.hiddenAlpha;
+                    o.squash = p.ground ? float(std::cos(cam.pitch)) : 1.f;
+                    o.rotationDeg = std::isfinite(p.rot) ? p.rot - float(cam.bearing * 180 / 3.141592653589793) : 0.f;
+                }
                 projectWith(cam, globeOn, globeView, p.lat, p.lon, o.x, o.y);
                 if (!std::isnan(o.x) && !std::isnan(o.y)) mf.pins.push_back(o);
             }
@@ -2612,16 +2634,27 @@ void markImageRelease(int id) {
     { std::lock_guard<std::mutex> l(mutex); if (markImages.erase(id)) { markImageChanges.push_back(id); marksChangedLocked(); } }
     changed.notify_all();
 }
-void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, float anchorV, float alpha, float rotationDeg, float z) {
-    { std::lock_guard<std::mutex> l(mutex); markLines.erase(id); markPins[id] = MarkPinState{image, lat, lon, anchorU, anchorV, alpha, rotationDeg, z}; marksChangedLocked(); }
+void markDepth(float minZoom, float liftPx) {
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        if (minZoom == markMinZoom && liftPx == markLiftPx) return;
+        markMinZoom = minZoom;
+        markLiftPx = liftPx;
+        dirty = true;
+    }
     changed.notify_all();
 }
-void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z) {
+void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, float anchorV, float alpha, float rotationDeg, float z,
+             bool ground, int hiddenImage, float hiddenAlpha) {
+    { std::lock_guard<std::mutex> l(mutex); markLines.erase(id); markPins[id] = MarkPinState{image, lat, lon, anchorU, anchorV, alpha, rotationDeg, z, ground, hiddenImage, hiddenAlpha}; marksChangedLocked(); }
+    changed.notify_all();
+}
+void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z, std::uint32_t hidden) {
     {
         std::lock_guard<std::mutex> l(mutex);
         markPins.erase(id);
         auto& ln = markLines[id];
-        ln.latLon = std::move(latLon); ln.width = widthPx; ln.argb = argb; ln.z = z;
+        ln.latLon = std::move(latLon); ln.width = widthPx; ln.argb = argb; ln.z = z; ln.hidden = hidden;
         marksChangedLocked();
     }
     changed.notify_all();

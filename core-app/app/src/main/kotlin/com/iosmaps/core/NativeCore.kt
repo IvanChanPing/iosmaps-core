@@ -107,8 +107,16 @@ object NativeCore {
      *  [z] on top. [markLine]: lat/lon pairs, width px, ARGB colour, round caps and joins. Pins draw above all lines. */
     external fun markImage(id: Int, bitmap: android.graphics.Bitmap): Boolean
     external fun markImageRelease(id: Int)
-    external fun markPin(id: Long, image: Int, lat: Double, lon: Double, u: Float, v: Float, alpha: Float, rotation: Float, z: Float)
-    external fun markLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float)
+    // Nav-only depth styles. Ordinary browse marks keep their billboard and overlay defaults.
+    external fun markDepth(minZoom: Float, liftPx: Float)
+    fun markPin(id: Long, image: Int, lat: Double, lon: Double, u: Float, v: Float, alpha: Float, rotation: Float, z: Float,
+                         ground: Boolean = false, hiddenImage: Int = 0, hiddenAlpha: Float = 1f) =
+        nativeMarkPin(id, image, lat, lon, u, v, alpha, rotation, z, ground, hiddenImage, hiddenAlpha)
+    private external fun nativeMarkPin(id: Long, image: Int, lat: Double, lon: Double, u: Float, v: Float, alpha: Float,
+                                       rotation: Float, z: Float, ground: Boolean, hiddenImage: Int, hiddenAlpha: Float)
+    fun markLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int = 0) =
+        nativeMarkLine(id, latLon, width, argb, z, hidden)
+    private external fun nativeMarkLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int)
     external fun markRemove(id: Long)
     /** iOS Maps' routes from Apple's directions server (C++ apple_directions.cpp: iOS's own request, decoded into the compact
      *  route JSON {status, routes:[{name, label, distanceMeters, expectedTime, polyline, steps, arrival, signals ...}]}).
