@@ -184,7 +184,7 @@ struct MarkPinState {
     float hiddenAlpha = 1;
 };
 struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; std::uint32_t hidden = 0; };
-float markMinZoom = 15, markLiftPx = 2;
+float markMinZoom = 15, markLiftPx = 0;
 struct MarkImageState { int w = 0, h = 0; std::shared_ptr<const std::vector<std::uint8_t>> rgba; };
 std::map<std::int64_t, MarkPinState> markPins;
 std::map<std::int64_t, MarkLineState> markLines;
@@ -2106,8 +2106,10 @@ void renderLoop() {
             mf.width = static_cast<float>(cam.widthPx); mf.height = static_cast<float>(cam.heightPx);
             // Same camera and depth as solid_globe.vert. Vector ground and labels do not
             // write depth, so only buildings and landmarks can hide the navigation marks.
-            if (globeOn && !satelliteMode && buildings3d.load() && cam.tilted() && cam.zoom > minZoom)
-                mf.setGroundDepth(globeView, liftPx);
+            if (globeOn && !satelliteMode && buildings3d.load() && cam.tilted() && cam.zoom > minZoom) {
+                mf.ground = globe::groundDepth(globeView, liftPx);
+                mf.depth = mf.ground.eye[3] > 0;
+            }
             mf.lines.reserve(lineSnap.size());
             for (const auto& ln : lineSnap) {
                 MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = ln.argb;

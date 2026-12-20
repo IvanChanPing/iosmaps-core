@@ -32,9 +32,8 @@ struct MarkFrame {
         int hiddenImage = 0;
         float hiddenAlpha = 1, squash = 1;
     };
-    float plane[3]{}; // Depth at logical NDC (x,y) = dot(plane, vec3(x,y,1)).
+    globe::GroundDepth ground{}; // Shared by visible and covered draws for this camera only.
     bool depth = false;
-    void setGroundDepth(const globe::View& view, float liftPx);
     float width = 0, height = 0;
     std::vector<Line> lines;
     std::vector<Pin> pins;
@@ -62,7 +61,7 @@ private:
     struct Draw { VkPipeline pipe; std::uint32_t first, count, tint; };
     struct Slot {
                   std::vector<Draw> draws;
-                  float plane[3]{};
+                  globe::GroundDepth ground{};
                   VkBuffer vb = VK_NULL_HANDLE; VkDeviceMemory vm = VK_NULL_HANDLE; VkDeviceSize vbBytes = 0; void* vmap = nullptr;
                   VkBuffer stage = VK_NULL_HANDLE; VkDeviceMemory sm = VK_NULL_HANDLE; VkDeviceSize stageBytes = 0; void* smap = nullptr;
                   std::uint32_t vertices = 0; float screenW = 0, screenH = 0; };

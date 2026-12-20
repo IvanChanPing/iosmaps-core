@@ -259,7 +259,8 @@ object NavMapLayer {
         val s = state ?: return
         val rt = model?.route ?: return
         val minZoom = if (r.dbl("NAV_ROUTE_OCCLUSION", 1.0) > 0) r.dbl("NAV_ROUTE_OCCLUDED_MIN_Z", 15.0) else Double.POSITIVE_INFINITY
-        NativeCore.markDepth(minZoom.toFloat(), r.dbl("NAV_ROUTE_DEPTH_LIFT_PX", 2.0).toFloat())
+        // Follow the road surface at every zoom. Keep an explicit lift override for depth comparisons.
+        NativeCore.markDepth(minZoom.toFloat(), r.dbl("NAV_ROUTE_DEPTH_LIFT_PX", 0.0).toFloat())
         val st = s.status
         // the car's polyline index from its distance along the route
         var idx = 0

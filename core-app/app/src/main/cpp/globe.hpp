@@ -24,6 +24,13 @@ struct View {
     float density = 1;
 };
 
+// marks.vert uses these camera rays in scaled WGS84 space. Check the nearest hit against groundRay in globe_check.
+struct GroundDepth {
+    float eye[4]{}; // xyz in ellipsoid radii, w = squared length minus one, computed before float conversion
+    float dx[4]{}, dy[4]{}, forward[4]{}; // xyz ray basis, dx.w and dy.w map reciprocal distance to Vulkan depth
+};
+GroundDepth groundDepth(const View&, float liftPx);
+
 // Purpose: the globe sky (S2) = iOS md::GlobeSkyRenderLayer::layout (VectorKit 24B156 0x1b651acc0), distilled in
 // tmp/globe-c/SKY_LAYOUT_DISTILLED.md: the atmosphere disk (GlobeAtmosphere) and the stars (GlobeStars).
 // Contract: h = max(100, |eye| - b); above A = 150 km ("outside") the disk is drawn with k = clamp((h - A)/A, 0, 1),

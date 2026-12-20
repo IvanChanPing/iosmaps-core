@@ -438,6 +438,28 @@ double maxPitch(double iosZoomValue) {
     return deg * pi / 180;
 }
 
+// Same ray as groundRay, parameterized in equatorial radii. Keep the small eye clearance
+// in double until after subtraction. Zero lift matches the surface used by projectLineDegrees.
+GroundDepth groundDepth(const View& v, float liftPx) {
+    GroundDepth g{};
+    if (!(v.distanceM > 0 && v.heightPx > 0 && v.proj[0] > 0 && v.proj[5] < 0)) return g;
+    const double lift = std::isfinite(liftPx) ? -2 * v.distanceM * liftPx / (v.heightPx * v.proj[5]) : 0;
+    const double radius = a + lift, polar = a*std::sqrt(1-e2) + lift;
+    if (!(radius > 0 && polar > 0)) return g;
+    const V eye{v.eye[0]/radius, v.eye[1]/radius, v.eye[2]/polar};
+    g.eye[3] = float(dot(eye, eye) - 1);
+    for (int k = 0; k < 3; ++k) {
+        const double scale = k == 2 ? radius/polar : 1;
+        g.eye[k] = float(eye[k]);
+        g.dx[k] = float(scale*v.view[4*k]/v.proj[0]);
+        g.dy[k] = float(scale*v.view[4*k+1]/v.proj[5]);
+        g.forward[k] = float(-scale*v.view[4*k+2]);
+    }
+    g.dx[3] = float(-v.proj[10]);
+    g.dy[3] = float(v.proj[14]/radius);
+    return g;
+}
+
 bool groundRay(const View& v, float px, float py, double ecefOut[3]) {
     if (!(v.distanceM > 0 && v.widthPx > 0 && v.heightPx > 0)) return false;
     const double ty = tanHalfV(), tx = ty*v.widthPx/v.heightPx;

@@ -8,8 +8,8 @@
 
 namespace iosmaps::core {
 namespace {
-struct MarksPush { float rotation[4], screen[4], plane[3]; std::uint32_t hidden; };
-static_assert(sizeof(MarksPush) == 48 && offsetof(MarksPush, hidden) == 44, "marks push block");
+struct MarksPush { float rotation[4], screen[4]; globe::GroundDepth ground; std::uint32_t hidden; };
+static_assert(sizeof(MarksPush) == 100 && offsetof(MarksPush, hidden) == 96, "marks push block");
 std::string vkFail(const char* what, VkResult r) { return std::string(what) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")"; }
 // ARGB (Android colour int) -> premultiplied RGBA bytes in memory order (VK_FORMAT_R8G8B8A8_UNORM attribute).
 std::uint32_t premultiplied(std::uint32_t argb) {
@@ -17,27 +17,6 @@ std::uint32_t premultiplied(std::uint32_t argb) {
     return ((r * a + 127) / 255) | (((g * a + 127) / 255) << 8) | (((b * a + 127) / 255) << 16) | (a << 24);
 }
 }  // namespace
-
-// The test app intersects each eye ray with a lifted ground plane. In Vulkan NDC
-// the resulting z is affine in screen x,y. Compute it once from the WGS84 tangent
-// plane at the camera target, then let rasterization interpolate across each mark.
-void MarkFrame::setGroundDepth(const globe::View& v, float liftPx) {
-    if (!(v.distanceM > 0 && v.heightPx > 0)) return;
-    constexpr double polarRatioSquared = 1.0 - 0.0066943799901413165;
-    const double up[] = {v.target[0], v.target[1], v.target[2] / polarRatioSquared};
-    const double length = std::hypot(up[0], up[1], up[2]);
-    double n[3]{};
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) n[i] += v.view[4 * j + i] * up[j] / length;
-    const double metresPerPixel = -2 * v.distanceM / (v.heightPx * v.proj[5]);
-    const double heightAbove = v.distanceM * n[2] - liftPx * metresPerPixel;
-    if (!(heightAbove > 0)) return;
-    const double factor = v.proj[14] / heightAbove;
-    plane[0] = float(-factor * n[0] / v.proj[0]);
-    plane[1] = float(-factor * n[1] / v.proj[5]);
-    plane[2] = float(-v.proj[10] + factor * n[2]);
-    depth = true;
-}
 
 VkMarks::VkMarks(VkDevice device, VkPhysicalDevice physical) : device_(device), physical_(physical) {}
 
@@ -334,7 +313,7 @@ bool VkMarks::prepare(VkCommandBuffer cmd, std::uint32_t slotIndex, const MarkFr
     // 2. This frame's triangles: lines (already in z order), then pins above them.
     s.vertices = 0;
     s.draws.clear();
-    std::copy(frame.plane, frame.plane + 3, s.plane);
+    s.ground = frame.ground;
     if (!(frame.width > 0 && frame.height > 0) || (frame.lines.empty() && frame.pins.empty())) return true;
     std::vector<Vertex> verts;
     // Preserve z order. Reuse the same stroke vertices for both depth tests and
@@ -397,8 +376,10 @@ std::size_t VkMarks::draw(VkCommandBuffer cmd, std::uint32_t slotIndex, const fl
     MarksPush p{};
     std::copy(rotation, rotation + 4, p.rotation);
     p.screen[0] = 2.f / s.screenW; p.screen[1] = 2.f / s.screenH;   // prepare only fills vertices for width/height > 0
-    std::copy(s.plane, s.plane + 3, p.plane);
+    p.ground = s.ground;
     for (const auto& draw : s.draws) {
+        // Only navigation draws need a ground hit. Check ordinary pins in the same tilted FOLLOW frame.
+        p.screen[2] = draw.pipe == pipe_ ? 0.f : 1.f;
         if (draw.pipe == covered_) {
             // Marks are last in this render pass. Reset only stencil, never building depth.
             VkClearAttachment clear{};

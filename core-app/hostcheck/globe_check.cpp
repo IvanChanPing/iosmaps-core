@@ -12,6 +12,7 @@
 #include <cmath>
 #include <iomanip>
 #include <initializer_list>
+#include <limits>
 #include <iostream>
 #include <memory>
 #include <set>
@@ -798,6 +799,23 @@ void check() {
             const auto view = globe::makeView(0.5+(route[1]+route[3])/720, mercY((route[0]+route[2])*pi/360),
                                               18.64, width, height, density, heading*pi/180, 57.9*pi/180);
             const auto line = globe::projectLineDegrees(view, route, 2, 0);
+            // Compare the float mark shader with the independent double ground pick and building projection.
+            const auto g = globe::groundDepth(view, 0);
+            for (float x : {0.1f, 0.5f, 0.9f}) for (float y : {0.25f, 0.5f, 0.9f}) {
+                double hit[3];
+                require(globe::groundRay(view, width*x, height*y, hit), "Brooklyn ground ray missed");
+                double z = view.viewProj[14], w = view.viewProj[15];
+                float b = 0, norm = 0;
+                for (int k = 0; k < 3; ++k) {
+                    z += view.viewProj[4*k+2]*hit[k];
+                    w += view.viewProj[4*k+3]*hit[k];
+                    const float ray = g.forward[k] + (2*x-1)*g.dx[k] + (2*y-1)*g.dy[k];
+                    b -= g.eye[k]*ray;
+                    norm += ray*ray;
+                }
+                const float depth = g.dx[3] + g.dy[3]*((b + std::sqrt(b*b - norm*g.eye[3]))/g.eye[3]);
+                require(std::abs(depth - z/w) <= 8*std::numeric_limits<float>::epsilon(), "navigation ground depth mismatch");
+            }
             require(line.size() == 4 && std::isfinite(line[0]) && std::isfinite(line[3]), "tilted crossing lost");
             if (heading == 41.6) {
                 require(std::abs(line[0]-width) < 0.01 && std::abs(line[2]) < 0.01, "route must span both edges");
