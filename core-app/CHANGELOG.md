@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-20 21:30 — 3D buildings now sit on the ground the way iOS places them: each building part is measured from its own base, so walls no longer start above the street on sloped blocks, and tower tiers still stand on their podiums.
 - 2026-12-20 20:47 — Add vertex input and dual elevation audit in Rattle.
 - 2026-12-20 20:39 — Add native ground scale and mesh allocation audit in Rattle.
 - 2026-12-20 20:55 — Two-finger tilt now starts reliably: the gesture is judged on where both fingers move together, so a finger that lags no longer turns the tilt into a zoom/twist.

@@ -52,7 +52,7 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
     const double xy=1.0/double(std::uint64_t{1}<<(t.xyScaleBits-1));
     const double metres=double(t.zMax-t.zMin)/double(std::uint64_t{1}<<(t.zScaleBits-1));
     struct Point {float x,y;std::int32_t z;};
-    struct Part {std::int32_t roof,ground=INT32_MAX;std::vector<std::vector<Point>> rings;bool anyZ=false;double outerArea=0;};
+    struct Part {std::int32_t roof,top=INT32_MIN,base=0;std::vector<std::vector<Point>> rings;bool anyZ=false;double outerArea=0;};
     struct Building {std::vector<Part> parts;std::int32_t ground=INT32_MAX;std::uint64_t material=0;std::uint8_t rgb[4]{};};
     std::vector<Building> buildings;std::size_t at=0,number=0;
     auto need=[&](std::size_t n){if(n>t.stream.size()-at)throw DecodeError("solid topology truncated");};
@@ -64,7 +64,8 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
             if(c[0]!=0||c[1]!=0||c[2]!=1){std::copy(c,c+3,b.rgb);b.rgb[3]=255;}}
         ++number;
         for(std::uint32_t p=0;p<parts;++p) {
-            need(4);const auto holes=t.stream[at];Part part;part.roof=static_cast<std::int32_t>(t.stream[at+2]);at+=4;
+            need(4);const auto holes=t.stream[at];Part part;part.roof=static_cast<std::int32_t>(t.stream[at+2]);
+            const auto sectionBase=static_cast<std::int32_t>(t.stream[at+3]);at+=4;
             for(std::uint32_t r=0;r<=holes;++r) {
                 need(1);const auto count=t.stream[at++];need(std::size_t{count}*3);std::vector<Point> ring;ring.reserve(count);
                 for(std::uint32_t v=0;v<count;++v) {
@@ -72,7 +73,7 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
                     Point q{float((t.xyOffset+double(x))*xy),float((t.xyOffset+double(y))*xy),z};
                     if(!std::isfinite(q.x)||!std::isfinite(q.y)||std::abs(q.x)>TESS_MAX_VALID_INPUT_VALUE||std::abs(q.y)>TESS_MAX_VALID_INPUT_VALUE)
                         throw DecodeError("solid coordinate invalid");
-                    b.ground=std::min(b.ground,z);part.ground=std::min(part.ground,z);part.anyZ=part.anyZ||z!=0;ring.push_back(q);
+                    b.ground=std::min(b.ground,z);part.top=std::max(part.top,z);part.anyZ=part.anyZ||z!=0;ring.push_back(q);
                 }
                 if(ring.size()>1&&ring.front().x==ring.back().x&&ring.front().y==ring.back().y)ring.pop_back();
                 double area=0;for(std::size_t v=0;v<ring.size();++v){const auto& a=ring[v];const auto& c=ring[(v+1)%ring.size()];area+=double(a.x)*c.y-double(c.x)*a.y;}
@@ -80,10 +81,16 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
                 if((r==0&&area<0)||(r!=0&&area>0))std::reverse(ring.begin(),ring.end());
                 part.rings.push_back(std::move(ring));
             }
+            // iOS section base T (VectorKit 24B156 _getBuildingTerrainElevation 0x1b6b63b2c): the section's own terrain
+            // elevation (header word 3) when the chapter carries it (t.sectionBase), else the MAX z of its footprint. When
+            // the given T is not below that MAX the function returns false and _buildBuildingBatch (caller-b ~1551) gives
+            // the footprint vertices their own Z as elevation, i.e. wall bottoms exactly on the flat ground; roof vertices
+            // always use T. Real Manhattan tiles: T == MAX for most sections, T = podium base for upper tiers.
+            part.base=t.sectionBase?sectionBase:part.top;
             b.parts.push_back(std::move(part));
         }
-        if(b.ground!=INT32_MAX)for(const auto& part:b.parts)if(!buildingSliver(part.anyZ,part.outerArea)&&part.roof>part.ground)
-            maximum=std::max(maximum,(double(part.roof)-b.ground)*metres);
+        if(b.ground!=INT32_MAX)for(const auto& part:b.parts)if(!buildingSliver(part.anyZ,part.outerArea)&&part.roof>part.base)
+            maximum=std::max(maximum,(double(part.roof)-part.base)*metres);
         buildings.push_back(std::move(b));
     }
     if(!std::isfinite(maximum)||maximum>1e7)throw DecodeError("solid height invalid");
@@ -98,8 +105,11 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
     for(const auto& b:buildings) {
         const auto first=static_cast<std::uint32_t>(out.indices.size());
         for(const auto& part:b.parts) {
-            if(buildingSliver(part.anyZ,part.outerArea)||part.roof<=part.ground||part.rings.empty()||part.rings.front().size()<3)continue;
-            const double roof=(double(part.roof)-b.ground)*metres;
+            if(buildingSliver(part.anyZ,part.outerArea)||part.roof<=part.base||part.rings.empty()||part.rings.front().size()<3)continue;
+            // iOS flat ground: _buildBuildingBatch stores each vertex's Z and its elevation; DaVinci ground_base_vertex
+            // preserveHeight branch draws z = Z - elevation*(1-G), G = 0 with flat ground. Roof = roof - T; wall bottoms
+            // = Z - T (or 0, see part.base), the part below the flat ground hidden (clamp at 0 below).
+            const double roof=(double(part.roof)-part.base)*metres;
             thread_local TessPool pool;pool.reset(); // previous roof's tesselator is already deleted
             auto alloc=pool.alloc();
             std::unique_ptr<TESStesselator,decltype(&tessDeleteTess)> tess(tessNewTess(&alloc),tessDeleteTess);
@@ -116,7 +126,7 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
             }
             for(const auto& ring:part.rings)if(ring.size()>=3)for(std::size_t i=0;i<ring.size();++i) {
                 const auto& a=ring[i];const auto& c=ring[(i+1)%ring.size()];const float dx=c.x-a.x,dy=c.y-a.y,len=std::hypot(dx,dy);if(!(len>0))continue;
-                const double za=std::clamp((double(a.z)-b.ground)*metres,0.0,roof),zc=std::clamp((double(c.z)-b.ground)*metres,0.0,roof);
+                const double za=std::clamp((double(a.z)-part.base)*metres,0.0,roof),zc=std::clamp((double(c.z)-part.base)*metres,0.0,roof);
                 const auto p=emit(b,a.x,a.y,za,dy/len,-dx/len);emit(b,c.x,c.y,zc,dy/len,-dx/len);
                 emit(b,a.x,a.y,roof,dy/len,-dx/len);emit(b,c.x,c.y,roof,dy/len,-dx/len);
                 for(auto index:{p,p+1,p+2,p+2,p+1,p+3})out.indices.push_back(index);

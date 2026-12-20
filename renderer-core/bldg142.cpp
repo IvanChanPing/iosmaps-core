@@ -465,6 +465,7 @@ BuildingTopology building_topology(const std::uint8_t* raw, std::size_t size) {
     for (std::size_t i = 0; i < points.size(); ++i)
         records[i] = {points[i], i < a1.size() ? a1[i] : 0, i < a2.size() ? a2[i] : 0, i < a3.size() ? a3[i] : 0};
     t.stream = decode_topology(topo, topoSize, records, sps.origin, byte0);
+    t.sectionBase = ((byte0 & 0x40) == 0) && ((byte0 >> 1) & 1);   // same bit as decode_topology's f480
     for (const auto& record : records) {
         const auto index = record.a1 & 0xffffu;
         if (index >= t.materialIds.size()) throw DecodeError("bldg material index");

@@ -846,7 +846,9 @@ namespace {
 constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // Version 3 (2026-12-17): base-tile areas are grid-cut NONZERO triangles instead of ring fans. Version-2 files of the
 // other kinds are unchanged and still read; a version-2 base file is refused (the caller rebuilds it).
-constexpr std::uint32_t kVersion = 3;
+// Version 4 (2026-12-20): building (kind 3) solid meshes use the iOS section base (solid_mesh.cpp part.base); older
+// building files are refused and rebuilt, other kinds of version 2/3 still read.
+constexpr std::uint32_t kVersion = 4;
 struct Header {
     char magic[4];
     std::uint32_t version, kind;
@@ -984,7 +986,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 2 && h.kind != 0))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 3 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
     const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + std::uint64_t{h.indices} * h.indexSize +
