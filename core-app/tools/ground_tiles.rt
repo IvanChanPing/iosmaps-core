@@ -1,0 +1,123 @@
+#![dialect(Rust)]
+
+// Consume real verify_building_datum output. First supply "expect X Y" for
+// each style-58 z16 tile. Then "tile X Y parentX parentY", the complete probe
+// output and "exit STATUS" per tile. Finish with "end". Preserve every record,
+// including upper sections. Only sampled ground enters the terrain ranges.
+// Exit 2 = invalid stream, 1 = incomplete coverage or probe exceptions.
+// Replay against the captured Queensboro pairs, checking the original per-tile
+// covered/candidate counts and the six-decimal measurement precision.
+use std::collections::HashSet;
+use std::io;
+
+fn number(s: &str) -> u64 {
+    s.parse::<u64>().expect("integer")
+}
+
+fn field<'a>(s: &'a str, prefix: &str) -> &'a str {
+    s.strip_prefix(prefix).expect("field")
+}
+
+// Exact integer micrometres avoid rounding the probe's decimal output again.
+fn microns(s: &str) -> i64 {
+    let (a, b) = s.split_once('.').expect("metres");
+    if b.len() != 6 { panic!("unexpected precision"); }
+    let sign = if a.starts_with("-") { -1i64 } else { 1i64 };
+    a.parse::<i64>().expect("metres") * 1000000 + sign * number(b) as i64
+}
+
+fn main() -> u8 {
+    let mut expected = HashSet::<String>::new();
+    let mut seen = HashSet::<String>::new();
+    let mut parts = HashSet::<String>::new();
+    let mut key = String::new();
+    let mut active = false;
+    let mut done = false;
+    let mut summary = false;
+    let mut sections = false;
+    let mut covered = 0u64;
+    let mut candidates = 0u64;
+    let mut low = 0i64;
+    let mut high = 0i64;
+    let mut total = 0u64;
+    let mut lost = 0u64;
+    let mut partial = 0u64;
+    let mut tested = 0u64;
+    let mut variable = 0u64;
+    let mut widest = 0i64;
+    let mut exceptions = 0u64;
+    let mut empty = 0u64;
+    for row in io::stdin().lines() {
+        let line = row.expect("tile stream");
+        let f: Vec<&str> = line.split_ascii_whitespace().collect();
+        if done || f.len() == 0 { return 2; }
+        if f[0] == "expect" {
+            if seen.len() != 0 || f.len() != 3 { return 2; }
+            if !expected.insert(format!("{}/{}", number(f[1]), number(f[2]))) { return 2; }
+        } else if f[0] == "tile" {
+            if active || f.len() != 5 { return 2; }
+            let x = number(f[1]);
+            let y = number(f[2]);
+            if x >= 65536 || y >= 65536 || x/2 != number(f[3]) || y/2 != number(f[4]) { return 2; }
+            key = format!("{}/{}", x, y);
+            if !expected.contains(key.as_str()) || !seen.insert(key.as_str().to_owned()) { return 2; }
+            active = true;
+            summary = false;
+            sections = false;
+            covered = 0;
+        } else if f[0] == "end" {
+            if active || expected.len() == 0 { return 2; }
+            done = true;
+        } else if !active { return 2; }
+        else if f[0].starts_with("building=") {
+            if summary || f.len() != 7 { return 2; }
+            let id = format!("{}/{}/{}", key, f[0], f[1]);
+            if !parts.insert(id.as_str().to_owned()) { return 2; }
+            let (hits, points) = field(f[2], "hits=").split_once('/').expect("hits");
+            if number(hits) == 0 || number(hits) > number(points) { return 2; }
+            let (a, b) = field(f[5], "ground=").split_once(':').expect("ground");
+            let lo = microns(a);
+            let hi = microns(b);
+            if lo > hi { return 2; }
+            if covered == 0 || lo < low { low = lo; }
+            if covered == 0 || hi > high { high = hi; }
+            covered += 1;
+            if hits != points { partial += 1; }
+            if number(hits) >= 2 {
+                tested += 1;
+                if hi > lo { variable += 1; }
+                if hi-lo > widest { widest = hi-lo; }
+            }
+            println!("SAMPLE\t{}\t{}\t{}\t{}\t{}", id, f[2], f[5], f[6], hi-lo);
+        } else if f[0].starts_with("buildings=") {
+            if summary || f.len() != 3 { return 2; }
+            candidates = number(field(f[1], "candidate_parts="));
+            if covered != number(field(f[2], "covered_parts=")) || covered > candidates { return 2; }
+            total += candidates;
+            lost += candidates-covered;
+            summary = true;
+        } else if f[0] == "section1194" {
+            if !summary { return 2; }
+            if f[1].starts_with("total=") { sections = true; }
+            println!("SECTION\t{}\t{}", key, line);
+        } else if f[0] == "exit" {
+            if !summary || !sections { return 2; }
+            if f[1] != "0" { exceptions += 1; }
+            if covered == 0 {
+                empty += 1;
+                println!("NO_SAMPLE\t{}\t{}\t{}", key, candidates, f[1]);
+            } else {
+                println!("TILE\t{}\t{}\t{}\t{}\t{}\t{}", key, candidates, covered, low, high, f[1]);
+            }
+            active = false;
+        } else if !f[0].starts_with("step=") { return 2; }
+    }
+    if !done { return 2; }
+    for tile in &expected {
+        if !seen.contains(tile.as_str()) { println!("MISSING\t{}", tile); }
+    }
+    println!("COVERAGE\t{} expected\t{} seen\t{} unsampled tiles\t{} probe exceptions", expected.len(), seen.len(), empty, exceptions);
+    println!("PARTS\t{} candidate rows\t{} covered\t{} partial\t{} no hits", total, parts.len(), partial, lost);
+    println!("RELIEF\t{} multi-hit rows\t{} variable\t{} max span in micrometres", tested, variable, widest);
+    if expected.len() != seen.len() || empty + exceptions + lost + partial > 0 { 1 } else { 0 }
+}

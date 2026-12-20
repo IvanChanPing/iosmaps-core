@@ -1,0 +1,129 @@
+#![dialect(Rust)]
+
+// Consume the same inventory, @@starts and @@asm stream as ground_calls.rt.
+// Inspect arm64 field reads in named elevation getters and direct B/BL users
+// across the entire image. Only report an exact getter when its complete body
+// is a chain of simple fixed-offset loads ending in a return through register 0.
+// Other bodies and indirect dispatch remain open. No target execution.
+use std::collections::{HashMap, HashSet};
+use std::io;
+
+fn main() -> u8 {
+    let mut names = HashMap::<u64, String>::new();
+    let mut starts = HashSet::<u64>::new();
+    let mut getters = HashSet::<u64>::new();
+    let mut mode = 0;
+    let mut owner = 0u64;
+    let mut name = String::new();
+    let mut path = String::new();
+    let mut reg = String::new();
+    let mut valid = false;
+    let mut returned = false;
+    let mut active = false;
+    let mut count = 0usize;
+    let mut exact = 0usize;
+    let mut edges = 0usize;
+    let mut loads = 0usize;
+    let mut tests = 0usize;
+    for row in io::stdin().lines() {
+        let line = row.expect("native input");
+        let s = line.trim();
+        if s == "@@starts" { mode = 1; continue; }
+        if s == "@@asm" { mode = 2; continue; }
+        if mode == 0 {
+            if s.starts_with("OMITTED\tnative/") || s.starts_with("MENTIONED\tnative/") {
+                let f: Vec<&str> = s.split('\t').collect();
+                let addr = u64::from_str_radix(f[1].strip_prefix("native/0x").expect("key"), 16).expect("pc");
+                let (_, symbol) = f[2].split_once(' ').expect("symbol");
+                let short = symbol.split('(').next().expect("owner");
+                if short.starts_with("md::ElevationLogic::is") || short.ends_with(" terrainMode]") ||
+                   short.ends_with("::followsTerrain") || short.ends_with("::groundElevationScale") {
+                    getters.insert(addr);
+                    names.insert(addr, format!("{} {}", f[1], short));
+                }
+            }
+            continue;
+        }
+        if mode == 1 {
+            if s.len() == 16 {
+                starts.insert(u64::from_str_radix(s, 16).expect("start"));
+            }
+            continue;
+        }
+        if let Some((pc, tail)) = s.split_once(':') {
+            if let Ok(at) = u64::from_str_radix(pc, 16) {
+                if starts.contains(&at) {
+                    if active {
+                        count += 1;
+                        if valid && returned && path.as_str() != "" {
+                            println!("GETTER\t{}\t{}", name, path);
+                            exact += 1;
+                        } else { println!("COMPLEX\t{}\t{} loads\t{} tests\t{}", name, loads, tests, path); }
+                    }
+                    owner = at;
+                    active = getters.contains(&at);
+                    if let Some(label) = names.get(&at) {
+                        name = label.as_str().to_owned();
+                        path = "arg0".to_owned();
+                        reg = "0".to_owned();
+                        valid = true;
+                        returned = false;
+                        loads = 0;
+                        tests = 0;
+                    }
+                }
+                if !active && !tail.contains("bl") && !tail.contains("b") { continue; }
+                let f: Vec<&str> = tail.split_ascii_whitespace().collect();
+                if f.len() < 5 { if active { valid = false; } continue; }
+                let op = f[4];
+                if op == "bl" || op == "b" {
+                    let mut word = 0i64;
+                    for i in 0..4 {
+                        word |= i64::from_str_radix(f[i], 16).expect("byte") << (8*i);
+                    }
+                    let mut delta = word & 0x3ffffff;
+                    if delta >= 0x2000000 { delta -= 0x4000000; }
+                    let dest = (at as i64 + 4*delta) as u64;
+                    if let Some(label) = names.get(&dest) {
+                        println!("DIRECT\t{}\t{}\t{}\t{}", label, owner, pc, op);
+                        edges += 1;
+                    }
+                }
+                if !active || op == "nop" { continue; }
+                // Preserve memory and comparison evidence for complex selectors separately
+                // from the exact recognition result. No interpretation of unresolved offsets.
+                if op.starts_with("ld") { loads += 1; }
+                if op.starts_with("cmp") || op.starts_with("tb") || op.starts_with("cb") ||
+                   op.starts_with("fcmp") || op.starts_with("tst") { tests += 1; }
+                if op.starts_with("ld") || op.starts_with("cmp") || op.starts_with("fcmp") ||
+                   op.starts_with("cset") || op.starts_with("and") || op.starts_with("tb") ||
+                   op.starts_with("cb") || op.starts_with("tst") {
+                    let mut operands = String::new();
+                    for i in 5..f.len() {
+                        if f[i] == ";" { break; }
+                        operands = format!("{} {}", operands, f[i]);
+                    }
+                    println!("OBSERVE\t{}\t{}\t{}\t{}", name, pc, op, operands);
+                }
+                if returned { valid = false; }
+                if op == "ret" {
+                    returned = true;
+                    if reg.as_str() != "0" || path.as_str() == "arg0" { valid = false; }
+                } else if (op == "ldrb" || op == "ldr") && f.len() >= 7 {
+                    let base = format!("[x{}", reg);
+                    let dest = f[5].trim_end_matches(',');
+                    let mut offset = "0";
+                    if f[6] == format!("{},", base).as_str() && f.len() >= 8 && f[7].ends_with("]") {
+                        offset = f[7].trim_end_matches(']');
+                    } else if f[6] != format!("{}]", base).as_str() { valid = false; }
+                    if dest.starts_with("x") || dest.starts_with("w") {
+                        reg = dest.trim_start_matches('x').trim_start_matches('w').to_owned();
+                    } else { valid = false; }
+                    if valid { path = format!("{} -> {} {} {} at {}", path, op, dest, offset, pc); }
+                } else { valid = false; }
+            }
+        }
+    }
+    println!("SUMMARY\t{} selectors\t{} audited\t{} simple\t{} direct branches", getters.len(), count, exact, edges);
+    if count == 0 || count != getters.len() { 2 } else { 0 }
+}
