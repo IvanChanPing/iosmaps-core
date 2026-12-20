@@ -1,0 +1,388 @@
+#![dialect(Rust)]
+
+// Input: ground_calls.rt focus TSVs, @@starts and @@asm from the same image.
+// Scan every direct call to the two pipeline managers. Keep last linear stack
+// definitions and their register producers as leads, with control boundaries
+// explicit. Do not equate offsets to argument numbers without callee evidence.
+use std::collections::{HashSet, HashMap};
+use std::io;
+
+fn hex(s: &str) -> u64 {
+    u64::from_str_radix(s, 16).expect("address")
+}
+
+fn key(token: &str) -> String {
+    let v = token.trim_end_matches(',').trim_start_matches('[').trim_end_matches(']');
+    if let Some(n) = v.strip_prefix("w") { return format!("x{}", n); }
+    v.to_owned()
+}
+
+fn scalar(s: &str) -> bool {
+    if s.starts_with("s") || s.starts_with("d") {
+        return s.trim_start_matches('s').trim_start_matches('d').parse::<usize>().is_ok();
+    }
+    false
+}
+
+fn stack_offset(s: &str) -> Option<usize> {
+    if s == "[sp]" { return Some(0); }
+    if let Some(suffix) = s.strip_prefix("[sp, #0x") {
+        if s.ends_with("]") {
+            if let Ok(n) = usize::from_str_radix(suffix.trim_end_matches(']'), 16) { return Some(n); }
+        }
+    }
+    None
+}
+
+// Collect the first conditional predecessor on each route into a writer.
+// The tests identify entering edges only, not a sufficient runtime condition.
+fn guards(body: &Vec<String>, sites: &Vec<String>, jumps: &Vec<(u64, usize)>,
+          stops: &HashSet<usize>, writer: usize, work: &mut Vec<(usize, String, String)>) {
+    let mut pending = Vec::<usize>::new();
+    let mut visited = HashSet::<usize>::new();
+    pending.push(writer);
+    let mut next = 0usize;
+    while next < pending.len() {
+        let mut i = pending[next];
+        next += 1;
+        loop {
+            if !visited.insert(i) { break; }
+            let pc = hex(sites[i].as_str());
+            for jump in jumps {
+                if jump.0 != pc { continue; }
+                let f: Vec<&str> = body[jump.1].split_ascii_whitespace().collect();
+                if f[4] == "b" { pending.push(jump.1); continue; }
+                println!("GUARD\t{}\t{}\ttaken\t{}\t{}", sites[writer], sites[jump.1], f[4], f[5]);
+                if !f[4].starts_with("b.") {
+                    work.push((jump.1, key(f[5]), sites[jump.1].as_str().to_owned()));
+                } else {
+                    work.push((jump.1, "flags".to_owned(), sites[jump.1].as_str().to_owned()));
+                }
+            }
+            if i == 0 || stops.contains(&(i-1)) { break; }
+            i -= 1;
+            let f: Vec<&str> = body[i].split_ascii_whitespace().collect();
+            if f.len() >= 6 && (f[4].starts_with("cb") || f[4].starts_with("tb") || f[4].starts_with("b.")) {
+                println!("GUARD\t{}\t{}\tfallthrough\t{}\t{}", sites[writer], sites[i], f[4], f[5]);
+                let source = if f[4].starts_with("b.") { "flags".to_owned() } else { key(f[5]) };
+                work.push((i, source, sites[i].as_str().to_owned()));
+                break;
+            }
+        }
+    }
+}
+
+// Walk predecessor edges from a caller argument to SP-relative
+// stores and register definitions. Follow base registers for layout fields.
+// Report alternatives, not path feasibility. Indirect memory aliases and
+// register branch destinations are outside this direct predecessor graph.
+fn trace(body: &Vec<String>, sites: &Vec<String>, index_of_call: usize, slot: &str) {
+    let call = sites[index_of_call].as_str();
+    let mut jumps = Vec::<(u64, usize)>::new();
+    let mut stops = HashSet::<usize>::new();
+    for i in 0..body.len() {
+        let f: Vec<&str> = body[i].split_ascii_whitespace().collect();
+        if f.len() < 5 { continue; }
+        let op = f[4];
+        if op == "b" || op.starts_with("ret") || op.starts_with("br") { stops.insert(i); }
+        if op == "b" || op.starts_with("b.") || op.starts_with("cb") || op.starts_with("tb") {
+            for arg in &f {
+                if let Some(value) = arg.strip_prefix("0x") {
+                    jumps.push((hex(value), i));
+                    break;
+                }
+            }
+        }
+    }
+    let mut work = Vec::<(usize, String, String)>::new();
+    let mut visited = HashSet::<String>::new();
+    work.push((index_of_call, slot.to_owned(), call.to_owned()));
+    let mut index = 0usize;
+    while index < work.len() {
+        let mut i = work[index].0;
+        let want = work[index].1.as_str().to_owned();
+        let consumer = work[index].2.as_str().to_owned();
+        index += 1;
+        loop {
+            let mark = format!("{}/{}/{}", i, want, consumer);
+            if !visited.insert(mark) { break; }
+            let at = hex(sites[i].as_str());
+            for jump in &jumps {
+                if jump.0 == at {
+                    work.push((jump.1, want.as_str().to_owned(), consumer.as_str().to_owned()));
+                }
+            }
+            if i == 0 || stops.contains(&(i-1)) { break; }
+            i -= 1;
+            let f: Vec<&str> = body[i].split_ascii_whitespace().collect();
+            if f.len() < 5 { continue; }
+            let op = f[4];
+            if op == "bl" || op.starts_with("blr") {
+                if want.as_str() == "flags" || scalar(want.as_str()) {
+                    println!("CLOBBER\t{}\t{}\t{}\t{}\t{}", call, slot, consumer, sites[i], want);
+                    break;
+                }
+                if let Some(reg) = want.strip_prefix("x") {
+                    if reg.parse::<usize>().unwrap_or(32) < 19 {
+                        println!("CLOBBER\t{}\t{}\t{}\t{}\t{}", call, slot, consumer, sites[i], want);
+                        break;
+                    }
+                }
+                continue;
+            }
+            if want.as_str() == "flags" {
+                if op == "cmp" || op == "cmn" || op == "tst" || op == "ccmp" || op == "fcmp" ||
+                   op == "subs" || op == "adds" || op == "ands" {
+                    let mut args = String::new();
+                    let first = if op.ends_with("s") { 6 } else { 5 };
+                    for j in first..f.len() {
+                        args = format!("{} {}", args, f[j]);
+                        let reg = key(f[j]);
+                        if (reg.starts_with("x") && reg.as_str() != "xzr") || scalar(reg.as_str()) {
+                            work.push((i, reg, sites[i].as_str().to_owned()));
+                        }
+                    }
+                    if op == "ccmp" { work.push((i, want.as_str().to_owned(), sites[i].as_str().to_owned())); }
+                    println!("TEST\t{}\t{}\t{}\t{}\t{}\t{}", call, slot, consumer, sites[i], op, args);
+                    break;
+                }
+                continue;
+            }
+            if f.len() < 6 || op.starts_with("b.") || op.starts_with("cb") || op.starts_with("tb") ||
+               op == "cmp" || op == "ccmp" || op == "tst" { continue; }
+            let start = if op == "stp" || op == "ldp" { 7 } else { 6 };
+            let mut rhs = String::new();
+            for j in start..f.len() { rhs = format!("{} {}", rhs, f[j]); }
+            if op.starts_with("st") {
+                let offset = match stack_offset(want.as_str()) { Some(n) => n, None => continue };
+                let base = match stack_offset(rhs.trim()) { Some(n) => n, None => continue };
+                let size = if op.ends_with("b") { 1usize } else if op.ends_with("h") { 2 }
+                           else if f[5].starts_with("x") || f[5].starts_with("d") { 8 }
+                           else if f[5].starts_with("q") { 16 } else { 4 };
+                if offset < base || offset >= base + size * (start - 5) { continue; }
+                let reg = key(f[5 + (offset - base) / size]);
+                if want.as_str() != slot && consumer.as_str() != call {
+                    guards(body, sites, &jumps, &stops, i, &mut work);
+                }
+                println!("WRITER\t{}\t{}\t{}\t{}\t{}\t{}\t{}\tbyte={}", call, slot, consumer, sites[i], op, rhs, reg, (offset - base) % size);
+                if reg.as_str() != "xzr" { work.push((i, reg, sites[i].as_str().to_owned())); }
+                break;
+            }
+            if key(f[5]).as_str() != want.as_str() && !(op == "ldp" && key(f[6]).as_str() == want.as_str()) { continue; }
+            println!("PRODUCER\t{}\t{}\t{}\t{}\t{}\t{}\t{}", call, slot, consumer, sites[i], op, want, rhs);
+            if op.starts_with("cs") {
+                work.push((i, "flags".to_owned(), sites[i].as_str().to_owned()));
+            }
+            if op == "movk" {
+                work.push((i, want.as_str().to_owned(), sites[i].as_str().to_owned()));
+                if i > 0 && rhs.ends_with("lsl #16") {
+                    let prev: Vec<&str> = body[i-1].split_ascii_whitespace().collect();
+                    if prev.len() == 7 && prev[4] == "mov" && prev[5] == f[5] &&
+                       prev[6].starts_with("#0x") && f[6].starts_with("#0x") {
+                        let high = hex(f[6].trim_start_matches('#').trim_start_matches("0x").trim_end_matches(','));
+                        let low = hex(prev[6].trim_start_matches('#').trim_start_matches("0x"));
+                        println!("BITS\t{}\t{}\t{}", call, sites[i], (high << 16) | (low & 65535));
+                    }
+                }
+            }
+            if op.starts_with("ld") {
+                if rhs.starts_with(" [sp") && op != "ldp" {
+                    work.push((i, rhs.trim().to_owned(), sites[i].as_str().to_owned()));
+                } else if slot == "[sp, #0x8]" && rhs.starts_with(" [x") && !rhs.starts_with(" [x29") {
+                    work.push((i, key(f[start]), sites[i].as_str().to_owned()));
+                }
+            } else {
+                for j in start..f.len() {
+                    let reg = key(f[j]);
+                    if (reg.starts_with("x") && reg.as_str() != "xzr") || scalar(reg.as_str()) {
+                        work.push((i, reg, sites[i].as_str().to_owned()));
+                    }
+                }
+            }
+            break;
+        }
+    }
+}
+
+// Delay the slice until out-of-line blocks in the same function are present.
+fn finish(body: &Vec<String>, sites: &Vec<String>, pending: &Vec<(usize, bool)>) {
+    for request in pending {
+        if request.1 {
+            trace(body, sites, request.0, "[sp, #0x8]");
+        } else {
+            // First five byte arguments corroborated at x29+16..20 in both managers.
+            for slot in ["[sp]", "[sp, #0x1]", "[sp, #0x4]"] {
+                trace(body, sites, request.0, slot);
+            }
+        }
+    }
+}
+
+fn main() -> u8 {
+    let mut pending = Vec::<(usize, bool)>::new();
+    let mut managers = HashMap::<u64, String>::new();
+    let mut starts = HashSet::<u64>::new();
+    let mut known = HashSet::<u64>::new();
+    let mut layout = HashSet::<u64>::new();
+    let mut owners = HashSet::<u64>::new();
+    let mut routed = HashSet::<u64>::new();
+    let mut found = HashSet::<u64>::new();
+    let mut seen = HashSet::<u64>::new();
+    let mut mode = 0;
+    let mut owner = 0u64;
+    let mut body = Vec::<String>::new();
+    let mut sites = Vec::<String>::new();
+    let mut calls = 0usize;
+    for row in io::stdin().lines() {
+        let line = row.expect("input");
+        let s = line.trim();
+        if s == "@@starts" { mode = 1; continue; }
+        if s == "@@asm" { mode = 2; continue; }
+        if mode == 0 {
+            if s.starts_with("IN\t") { let fields: Vec<&str> = s.split('\t').collect(); layout.insert(hex(fields[1])); }
+            if s.starts_with("OWNER\t") {
+                let parts: Vec<&str> = s.split('\t').collect();
+                owners.insert(hex(parts[2].split(' ').next().expect("owner")));
+            }
+            if s.starts_with("OUT\t") && s.contains("::pipelineStateForFunctionConstants(") &&
+               (s.contains("::GroundPipelineState,") || s.contains("::GroundNonCompressedPipelineState,")) {
+                let f: Vec<&str> = s.split('\t').collect();
+                let (addr, name) = f[3].split_once(' ').expect("symbol");
+                let (_, args) = name.split_once("::pipelineStateForFunctionConstants(").expect("signature");
+                let mut n = 0usize;
+                for arg in args.trim_end_matches(')').split(',') {
+                    n += 1;
+                    if arg.contains("PreserveHeight") || arg.contains("UseCameraZBias") || arg.contains("DualElevation") {
+                        println!("PARAM\t{}\t{}\t{}", addr, n, arg.trim());
+                    }
+                }
+                managers.insert(hex(addr), addr.to_owned());
+                known.insert(hex(f[1]));
+            }
+            continue;
+        }
+        if mode == 1 {
+            if s.len() == 16 { starts.insert(hex(s)); }
+            continue;
+        }
+        if let Some((pc, tail)) = s.split_once(':') {
+            if let Ok(at) = u64::from_str_radix(pc, 16) {
+                if starts.contains(&at) {
+                    if pending.len() != 0 {
+                        finish(&body, &sites, &pending);
+                        pending = Vec::<(usize, bool)>::new();
+                    }
+                    owner = at;
+                    seen.insert(at);
+                    body = Vec::<String>::new();
+                    sites = Vec::<String>::new();
+                }
+                let code = tail.split(';').next().expect("instruction").trim();
+                if layout.contains(&at) {
+                    routed.insert(at);
+                    println!("LAYOUT\t{}\t{}", pc, owner);
+                    pending.push((body.len(), true));
+                }
+                if owners.contains(&owner) {
+                    let f: Vec<&str> = code.split_ascii_whitespace().collect();
+                    if code.contains("[sp, #-") && code.ends_with("]!") {
+                        println!("PROLOGUE\t{}\t{}\t{}", owner, pc, f[f.len()-1]);
+                    }
+                    if code.contains("#0x93]") {
+                        println!("FIELD\t{}\t{}\t{}\t{}\t{}", owner, pc, f[4], f[5], f[6]);
+                    }
+                    if f.len() >= 8 && (f[4] == "sub" || f[4] == "add") && f[6] == "sp," &&
+                       (f[5] == "x29," || f[5] == "sp,") {
+                        println!("LAYOUT_FRAME\t{}\t{}\t{}\t{}\t{}", owner, pc, f[4], f[5], f[7]);
+                    }
+                }
+                if let Some(manager) = managers.get(&owner) {
+                    let f: Vec<&str> = code.split_ascii_whitespace().collect();
+                    if f.len() >= 6 && (f[4].starts_with("ld") && (code.contains("[x29") || code.contains("[sp")) ||
+                        f[5] == "x29," || f[5] == "sp,") {
+                        if f[4].starts_with("ld") {
+                            if let Some((_, base)) = code.split_once('[') {
+                                println!("READ\t{}\t{}\t{}\t{}", manager, pc, f[4], base.trim_end_matches(']'));
+                            }
+                        } else {
+                            let mut args = String::new();
+                            for i in 6..f.len() { args = format!("{} {}", args, f[i]); }
+                            println!("BASE\t{}\t{}\t{}\t{}\t{}", manager, pc, f[4], f[5], args);
+                        }
+                    }
+                }
+                if code.contains("bl\t") || code.contains("b\t") {
+                    let f: Vec<&str> = code.split_ascii_whitespace().collect();
+                    if f.len() >= 5 && (f[4] == "bl" || f[4] == "b") {
+                        let mut word = 0i64;
+                        for j in 0..4 {
+                            word |= i64::from_str_radix(f[j], 16).expect("byte") << (8*j);
+                        }
+                        let mut delta = word & 0x3ffffff;
+                        if delta >= 0x2000000 { delta -= 0x4000000; }
+                        let dest = (at as i64 + 4*delta) as u64;
+                        if let Some(manager) = managers.get(&dest) {
+                            calls += 1;
+                            if known.contains(&at) {
+                                found.insert(at);
+                                pending.push((body.len(), false));
+                            }
+                            println!("SITE\t{}\t{}\t{}", pc, manager, owner);
+                            let mut i = body.len();
+                            let mut boundaries = 0usize;
+                            let mut defs = HashSet::<String>::new();
+                            let mut tracked = HashSet::<String>::new();
+                            while i > 0 {
+                                i -= 1;
+                                let g: Vec<&str> = body[i].split_ascii_whitespace().collect();
+                                if g.len() < 6 { continue; }
+                                let op = g[4];
+                                if op == "bl" || op.starts_with("blr") || op.starts_with("ret") { break; }
+                                if op == "b" || op.starts_with("b.") || op.starts_with("tb") || op.starts_with("cb") {
+                                    boundaries += 1;
+                                    continue;
+                                }
+                                let pair = op == "stp" || op == "ldp";
+                                let start = if pair { 7 } else { 6 };
+                                let mut args = String::new();
+                                for j in start..g.len() { args = format!("{} {}", args, g[j]); }
+                                if op.starts_with("st") {
+                                    if args.starts_with(" [sp") && defs.insert(args.as_str().to_owned()) {
+                                        let mut regs = String::new();
+                                        for j in 5..start {
+                                            regs = format!("{} {}", regs, g[j]);
+                                            tracked.insert(key(g[j]));
+                                        }
+                                        println!("WRITE\t{}\t{}\t{}\t{}\t{}\t{}", pc, sites[i], op, args, regs, boundaries);
+                                    }
+                                    continue;
+                                }
+                                if op == "cmp" || op == "tst" || op == "ccmp" { continue; }
+                                for j in 5..start {
+                                    let reg = key(g[j]);
+                                    if tracked.contains(reg.as_str()) {
+                                        tracked.remove(reg.as_str());
+                                        println!("SOURCE\t{}\t{}\t{}\t{}\t{}\t{}", pc, sites[i], reg, op, args, boundaries);
+                                        for k in start..g.len() {
+                                            let input = key(g[k]);
+                                            if input.starts_with("x") { tracked.insert(input); }
+                                        }
+                                    }
+                                }
+                            }
+                            println!("LIMIT\t{}\t{}\t{}\t{}", pc, defs.len(), tracked.len(), boundaries);
+                        }
+                    }
+                }
+                body.push(code.to_owned());
+                sites.push(pc.to_owned());
+            }
+        }
+    }
+    finish(&body, &sites, &pending);
+    println!("SUMMARY\t{}/{} starts\t{}/{} known calls\t{} managers\t{} total calls",
+             seen.len(), starts.len(), found.len(), known.len(), managers.len(), calls);
+    println!("ROUTED\t{}/{}", routed.len(), layout.len());
+    if managers.len() == 0 || seen.len() != starts.len() || known.len() != found.len() || routed.len() != layout.len() { return 2; }
+    0
+}

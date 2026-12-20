@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-20 20:19 — Add Rattle reverse slicing for native ground pipeline bindings.
 - 2026-12-20 20:10 — Add optional reverse position tracing to the Rattle ground shader audit.
 - 2026-12-20 20:05 — Identify callers of ground shader setup across all VectorKit function starts
 - 2026-12-20 20:05 — Trace VectorKit height query branches and distinguish cycles from shared returns in Rattle
