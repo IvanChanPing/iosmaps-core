@@ -12,7 +12,9 @@ layout(push_constant) uniform Push {
 layout(location = 0) in vec2 position;
 layout(location = 1) in vec2 normal;
 layout(location = 0) out float stripePhase;
+layout(location = 1) out vec2 regionUV;
 void main() {
+    regionUV = vec2(0.5); // Flat coverage is already clipped by the physical scissor.
     // Purpose: retain the source stripe phase across zoom/fallback with no extra vertex attributes.
     // Invocation: style-58 crosswalk batch; contract: affine interpolation, zero enable for other batches.
     // Verification: shared MapFlatLayers/path.frag formula and Actions detail screenshots.

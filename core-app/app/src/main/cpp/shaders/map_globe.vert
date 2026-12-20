@@ -15,7 +15,7 @@ layout(push_constant) uniform Push {
     vec4 color;       // fragment colour (map.frag)
     vec4 line;        // z = half line width in TILE units (0 for fills); w = family opacity (map.frag)
     vec4 stripe;      // crosswalk stripe mapping (map.frag), same as map.vert
-    vec4 view;        // x = index of this tile's record in the storage buffer
+    vec4 view;        // x = record index, yz = child column/row, w = child scale (0 for a whole tile)
 } pc;
 struct TileRecord {
     mat4 mvp;                 // Tile::View.modelViewProjectionMatrix: normalized tile frame -> Vulkan clip
@@ -33,6 +33,7 @@ layout(std430, set = 0, binding = 0) readonly buffer Records { vec4 horizon; Til
 layout(location = 0) in vec2 position;
 layout(location = 1) in vec2 normal;
 layout(location = 0) out float stripePhase;
+layout(location = 1) out vec2 regionUV;
 
 vec4 bernstein(float t) {
     float s = 1.0 - t;
@@ -45,6 +46,8 @@ void main() {
     // Tile-local position (north-positive), widened in tile space first (ribbon_vertex order). Normals are stored at half
     // length (mesh.hpp miter <= 2), hence * 2 as in map.vert.
     vec2 p = position * pc.transform.xy + pc.transform.zw + normal * 2.0 * pc.line.z;
+    // Clip the widened road and its mask to the same coverage region after interpolation.
+    regionUV = pc.view.w == 0.0 ? vec2(0.5) : vec2(p.x, 1.0 - p.y) * pc.view.w - pc.view.yz;
     float y = p.y;
     float v = dot(r.latCoeffs, vec4(1.0, y, y * y, y * y * y));
     vec4 bu = bernstein(p.x), bv = bernstein(v);

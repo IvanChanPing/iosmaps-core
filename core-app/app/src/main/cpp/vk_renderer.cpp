@@ -1201,6 +1201,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // tilted path: each kept tile's background grid painted in the satellite grey 0x7F7F7F, hiding imagery and near
     // Flyover; emulator run 50212806964 f-SATELLITE_FLYOVER.png). The imagery is opaque, so nothing is kept under it.
     if(satelliteOn_&&items.empty()){tileFades_.clear();for(auto& kept:layerRetained_)kept.clear();paintItems_.clear();}
+    // On rotated, tilted and globe views the ground pass spans the view. Running it once
+    // per arrival stage erases roads from every earlier stage. Merge only the draw copies
+    // so ground runs once below all roads, without changing TileFades presentation history.
+    // Check the rotated pinch recording for missing roads as new tile families arrive.
+    if (globeOn_) for (auto& item : paintItems_) item.paintStage = 0;
     const bool cameraChanged=layoutCamera_.cx!=camera_.cx||layoutCamera_.cy!=camera_.cy||layoutCamera_.zoom!=camera_.zoom||
         layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||layoutCamera_.oblique!=camera_.oblique||
         layoutCamera_.pitch!=camera_.pitch||layoutCamera_.bearing!=camera_.bearing;
@@ -1312,30 +1317,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // a tile never disappears because its colours for the new zoom are not computed yet.
         auto& live=live_;live.clear();live.reserve(paintItems_.size());
         std::uint32_t frameStyles = 0;   // style zooms base/road tiles drew this frame (per-second consistency line)
-        // Purpose: ONE style zoom for every map tile of a frame (owner 2026-12-18 "roads are inconsistent and flicker as I
-        // zoom"). Emulator trace (debug run 50385517516): at every style-zoom change all drawn tiles kept their old
-        // widths/colours until each tile's own restyle arrived, so neighbours showed old and new looks side by side for
-        // several frames. Now the frame uses the style zoom the most drawn tiles already have (all of them when possible),
-        // the one nearest this frame's zoom on a tie, so every tile switches in the same frame once the new one is everywhere
-        // (Google US8937627: "displayed using the old zoom level style information until ... the styles of each tile are
-        // updated in a coordinated fashion"). core.cpp pre-styles the neighbouring zooms so the switch is normally
-        // immediate. A tile without that zoom (just uploaded) still draws its own nearest style.
-        int frameZoom = styleZoom;
-        {
-            std::array<std::size_t, 24> have{};
-            for (const auto& item : paintItems_) {
-                const auto t = tiles_.find(item.id);
-                if (t == tiles_.end() || !t->second.buffer) continue;
-                for (const auto& s : t->second.styled) if (s.first >= 0 && s.first < 24) ++have[s.first];
-            }
-            int best = -1;
-            for (int z = 0; z < 24; ++z) {
-                if (!have[z]) continue;
-                if (best < 0 || have[z] > have[best] || (have[z] == have[best] && std::abs(z - styleZoom) < std::abs(best - styleZoom)))
-                    best = z;
-            }
-            if (best >= 0) frameZoom = best;
-        }
+        // Target the camera's style on every tile, using the nearest prepared style only
+        // while that tile catches up. A cache majority can vote roads out of existence
+        // (trace 50397963500 frame 139: zoom 1 won over 2, losing all 104 road batches).
+        const int frameZoom = styleZoom;
         // Globe (slice S1): each drawn tile gets one record (bending data, globe.cpp tileRecord) in this frame's storage
         // buffer, after a 16-byte header holding the horizon plane (globeHorizon). Record index = index in `live`.
         // OURS: detail streets (layer 2) and buildings (layer 3) stay off the globe; no flat screen-rectangle clip.
@@ -1446,6 +1431,15 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (globeOn_) {   // map_globe.vert: tile = q * transform.xy + transform.zw, record = view.x
                 std::copy(q, q + 4, push.transform);
                 push.view[0] = static_cast<float>(&l - live.data());
+                // Map each fallback patch to its own half-open child square. XYZ rows
+                // grow south, mesh y grows north. Reset the scale on whole tiles too.
+                const auto& region = l.item->region;
+                const auto& source = l.item->id.key;
+                const int depth = region.z - source.z;
+                const auto scale = depth > 0 ? 1u << depth : 0u;
+                push.view[1] = scale ? float(region.x - source.x * scale) : 0.f;
+                push.view[2] = scale ? float(region.y - source.y * scale) : 0.f;
+                push.view[3] = float(scale);
                 globeTileScale(globeView_, l.item->id.key, camera_.cx, camera_.cy,
                                static_cast<float>(camera_.pixelsPerWorld() / std::exp2(l.item->id.key.z)), globeTilePx, globeTileEastPx);
                 return;

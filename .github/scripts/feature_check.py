@@ -5,6 +5,7 @@ and the remaining collection (pictures, logcat) still runs. Exit status = the in
 """
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -95,6 +96,22 @@ def nav(cap):
     return 1 if failed else 0
 
 
+def record_zoom(cap):
+    """Keep the live transition between the last satellite shot and the globe for road flash review."""
+    code, marker = run("adb logcat -v brief -s coreci:I -e FEATURE_SATELLITE_FLYOVER_LATER -m 1", timeout=900)
+    (cap / "zoom-start.txt").write_bytes(marker)
+    if code:
+        return False
+    # Bound capture to the eight pinch gestures and settling frames, even if the tour fails.
+    code, out = run("adb shell screenrecord --size 720x1560 --time-limit 90 /sdcard/Download/zoom.mp4", timeout=120)
+    (cap / "zoom-record.txt").write_bytes(out)
+    if code:
+        return False
+    code, out = run("adb pull /sdcard/Download/zoom.mp4 capture/zoom.mp4")
+    (cap / "zoom-pull.txt").write_bytes(out)
+    return code == 0 and (cap / "zoom.mp4").stat().st_size > 0
+
+
 def main():
     cap = Path("capture")
     cap.mkdir(exist_ok=True)
@@ -112,10 +129,13 @@ def main():
     with (cap / "logcat-live.txt").open("wb") as stream:
         live = subprocess.Popen(["adb", "logcat", "-v", "threadtime"], stdout=stream, stderr=subprocess.STDOUT)
         try:
-            code, out = run("adb shell am instrument -w -e class com.iosmaps.core.FeatureCheckTest "
-                            "com.iosmaps.core.test/androidx.test.runner.AndroidJUnitRunner", timeout=1500)
+            with ThreadPoolExecutor(max_workers=1) as recorder:
+                video = recorder.submit(record_zoom, cap)
+                code, out = run("adb shell am instrument -w -e class com.iosmaps.core.FeatureCheckTest "
+                                "com.iosmaps.core.test/androidx.test.runner.AndroidJUnitRunner", timeout=1500)
+                recorded = video.result()
             (cap / "instrument.txt").write_bytes(out)
-            failed = code != 0 or b"FAILURES!!!" in out or b"OK (1 test)" not in out
+            failed = not recorded or code != 0 or b"FAILURES!!!" in out or b"OK (1 test)" not in out
             for step in ("START", "TILT", "TWIST", "SATELLITE_FLYOVER", "SATELLITE_FLYOVER_LATER", "GLOBE", "GLOBE_LATER", "FAIL"):
                 run(f"adb pull /sdcard/Download/f-{step}.png capture/f-{step}.png")
             code_xml, xml = run("adb exec-out run-as com.iosmaps.core cat files/f-FAIL.xml")   # window tree when the test failed
