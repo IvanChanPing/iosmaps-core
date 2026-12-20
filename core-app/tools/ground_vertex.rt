@@ -1,0 +1,311 @@
+#![dialect(Rust)]
+
+// Join ground_scale TSV and two @@shader NAME sections (ground_flow
+// reverse output followed by @@ir and Metal LLVM), then @@symbols,
+// @@starts and @@asm. Identify actual position dependencies alongside
+// declared vertex attributes and native reflection setup in VectorKit.
+use std::collections::{HashSet, HashMap};
+use std::io;
+
+fn hex(s: &str) -> u64 {
+    u64::from_str_radix(s, 16).expect("pc")
+}
+
+// Evaluate only the scalar dependency tree. Preserve vector intermediates,
+// joins and unexpanded helpers as numbered nodes in the accompanying graph.
+fn formulas(shader: &str, nodes: &Vec<(usize, String)>, args: &HashMap<String, String>,
+            members: &Vec<String>, lane: &HashSet<usize>) {
+    let mut expressions = HashMap::<String, String>::new();
+    for node in nodes {
+        let rhs = node.1.as_str();
+        let op = rhs.split_ascii_whitespace().next().expect("opcode");
+        let mut terms = Vec::<String>::new();
+        for token in rhs.split_ascii_whitespace() {
+            let term = token.trim_end_matches(',');
+            if term.starts_with("%") && !term.starts_with("%\"") {
+                if let Some(name) = args.get(term) { terms.push(name.as_str().to_owned()); }
+                else if let Some(expr) = expressions.get(term) { terms.push(expr.as_str().to_owned()); }
+                else { terms.push(term.to_owned()); }
+            } else if term.contains("e+") || term.starts_with("0x") { terms.push(term.to_owned()); }
+        }
+        let mut result = String::new();
+        if op == "getelementptr" && terms.len() > 0 {
+            if terms[0].as_str() == "transform" {
+                let mut dims = Vec::<String>::new();
+                for part in rhs.split(',') {
+                    let t = part.trim();
+                    if t.starts_with("i32 ") || t.starts_with("i64 ") {
+                        if let Some((_, value)) = t.split_once(' ') { dims.push(value.to_owned()); }
+                    }
+                }
+                if dims.len() >= 2 && dims[0].as_str() == "0" {
+                    if let Ok(index) = dims[1].parse::<usize>() {
+                        if index < members.len() {
+                            result = members[index].as_str().to_owned();
+                            for j in 2..dims.len() { result = format!("{}[{}]", result, dims[j]); }
+                            println!("DIM\t{}\t{}\t{}\t{}", shader, node.0, index, result);
+                        }
+                    }
+                }
+            }
+            if terms[0].as_str() == "elevations" && terms.len() == 2 {
+                result = format!("{}[{}]", terms[0], terms[1]);
+                println!("INDEX\t{}\t{}\t{}", shader, node.0, result);
+            }
+        } else if (op == "load" || op == "zext") && terms.len() == 1 {
+            result = terms[0].as_str().to_owned();
+        } else if op == "extractelement" && terms.len() == 1 && rhs.ends_with(" 2") {
+            result = format!("{}.z", terms[0]);
+        } else if (op == "fmul" || op == "fsub" || op == "fadd") && terms.len() == 2 && !rhs.contains("<") {
+            let sign = if op == "fmul" { "*" } else if op == "fsub" { "-" } else { "+" };
+            result = format!("({} {} {})", terms[0], sign, terms[1]);
+        } else if op == "insertelement" && lane.contains(&node.0) && terms.len() > 0 {
+            println!("FORMULA\t{}\t{}\t{}", shader, node.0, terms[terms.len()-1]);
+        }
+        if result.as_str() != "" { expressions.insert(format!("%{}", node.0), result); }
+    }
+}
+
+fn main() -> u8 {
+    let mut stage = 0;
+    let mut shader = String::new();
+    let mut inputs = HashSet::<usize>::new();
+    let mut sites = HashMap::<usize, usize>::new();
+    let mut functions = HashMap::<u64, String>::new();
+    let mut starts = HashSet::<u64>::new();
+    let mut seen = HashSet::<u64>::new();
+    let mut found = HashSet::<u64>::new();
+    let mut active = false;
+    let mut owner = String::new();
+    let mut line_no = 0usize;
+    let mut shaders = 0usize;
+    let mut buffers = 0usize;
+    let mut attrs = 0usize;
+    let mut builder = 0u64;
+    let mut building_meshes = false;
+    let mut lane = HashSet::<usize>::new();
+    let mut incoming = Vec::<(usize, usize)>::new();
+    let mut selected = HashSet::<usize>::new();
+    let mut nodes = Vec::<(usize, String)>::new();
+    let mut members = Vec::<String>::new();
+    let mut args = HashMap::<String, String>::new();
+    for row in io::stdin().lines() {
+        let line = row.expect("input");
+        let s = line.trim();
+        if stage == 2 && s.starts_with("@@") {
+            formulas(shader.as_str(), &nodes, &args, &members, &lane);
+            nodes = Vec::<(usize, String)>::new();
+            members = Vec::<String>::new();
+            args = HashMap::<String, String>::new();
+        }
+        if let Some(name) = s.strip_prefix("@@shader ") {
+            shader = name.to_owned();
+            lane = HashSet::<usize>::new();
+            incoming = Vec::<(usize, usize)>::new();
+            selected = HashSet::<usize>::new();
+            inputs = HashSet::<usize>::new();
+            sites = HashMap::<usize, usize>::new();
+            stage = 1;
+            shaders += 1;
+            continue;
+        }
+        if s == "@@ir" {
+            stage = 2;
+            line_no = 0;
+            // Reverse the numeric operands of third-component insertions.
+            // Keep control edges separate so a flag is never a height field.
+            for edge in &incoming {
+                if lane.contains(&edge.0) { selected.insert(edge.1); }
+            }
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for edge in &incoming {
+                    if selected.contains(&edge.0) && selected.insert(edge.1) { changed = true; }
+                }
+            }
+            continue;
+        }
+        if s == "@@symbols" { stage = 3; continue; }
+        if s == "@@starts" { stage = 4; continue; }
+        if s == "@@asm" { stage = 5; continue; }
+        if stage == 0 {
+            if s.starts_with("BUFFER\t") { println!("{}", s); buffers += 1; }
+        } else if stage == 1 {
+            let f: Vec<&str> = s.split('\t').collect();
+            if f[0] == "INPUT" { inputs.insert(f[1].parse::<usize>().expect("argument")); }
+            if f[0] == "INSERT" && f[2] == "lane=2" { lane.insert(f[1].parse::<usize>().expect("lane")); }
+            if f[0] == "EDGE" && f[3] == "operand" {
+                incoming.push((f[1].parse::<usize>().expect("dst"), f[2].parse::<usize>().expect("src")));
+            }
+            if f[0] == "NODE" {
+                sites.insert(f[2].parse::<usize>().expect("line"), f[1].parse::<usize>().expect("node"));
+            }
+        } else if stage == 2 {
+            line_no += 1;
+            if s.starts_with("!") && (s.contains("Elevation") || s.contains("elevation") ||
+               s.contains("Scale") || s.contains("scale") || s.contains("Bias")) {
+                let mut fields = String::new();
+                for part in s.split('"') {
+                    if !part.contains("!") && !part.contains("}") && !part.starts_with("air.") &&
+                       !part.starts_with("_Z") && !part.contains(",") {
+                        fields = format!("{} {}", fields, part);
+                    }
+                }
+                if fields.len() != 0 { println!("MEMBER\t{}\t{}\t{}", shader, line_no, fields); }
+                if fields.contains("mercatorToLatCoeffs") && fields.contains("groundZScale") {
+                    let mut is_name = false;
+                    for word in fields.split_ascii_whitespace() {
+                        if is_name { members.push(word.to_owned()); }
+                        is_name = !is_name;
+                    }
+                }
+            }
+            if s.starts_with("!") && s.contains("air.arg_name") {
+                if let Some((_, tail)) = s.split_once("!{i32 ") {
+                    if let Ok(id) = tail.split(',').next().expect("arg").parse::<usize>() {
+                        if inputs.contains(&id) {
+                            if let Some((_, name)) = tail.split_once("air.arg_name\", !\"") {
+                                let arg = name.split('"').next().expect("arg");
+                                if arg == "elevations" || arg == "transform" || arg.starts_with("position") {
+                                    for term in tail.split("!\"air.") {
+                                        if let Some((property, values)) = term.split_once("\", ") {
+                                            let mut numbers = String::new();
+                                            for field in values.split(',') {
+                                                if let Some(num) = field.trim().strip_prefix("i32 ") {
+                                                    numbers = format!("{} {}", numbers, num);
+                                                }
+                                            }
+                                            if numbers.as_str() != "" {
+                                                println!("META\t{}\t{}\t{}\t{}", shader, arg, property, numbers);
+                                            }
+                                        }
+                                    }
+                                }
+                                args.insert(format!("%{}", id), name.split('"').next().expect("name").to_owned());
+                                println!("ARG\t{}\t{}\t{}\t{}", shader, id, name.split('"').next().expect("name"), line_no);
+                            }
+                        }
+                    }
+                }
+            }
+            if s.starts_with("!") && s.contains("air.vertex_input") {
+                if let Some((_, tail)) = s.split_once("!{i32 ") {
+                    let id = tail.split(',').next().expect("arg").parse::<usize>().expect("index");
+                    let path = if inputs.contains(&id) { "POSITION" } else { "OTHER" };
+                    let mut fields = String::new();
+                    for part in tail.split('"') {
+                        if !part.starts_with("air.") && !part.contains("!") && !part.contains("}") {
+                            fields = format!("{} {}", fields, part);
+                        }
+                    }
+                    println!("ATTR\t{}\t{}\t{}\t{}\t{}", shader, line_no, id, path, fields);
+                    attrs += 1;
+                }
+            }
+            if let Some(id) = sites.get(&line_no) {
+                if let Some((_, rhs)) = s.split_once(" = ") {
+                    if selected.contains(id) || lane.contains(id) {
+                        nodes.push((*id, rhs.to_owned()));
+                        let op = rhs.split_ascii_whitespace().next().expect("operation");
+                        if op == "fmul" || op == "fsub" || op == "fadd" || op == "zext" {
+                            let mut terms = String::new();
+                            for part in rhs.split(',') {
+                                let mut value = "";
+                                for word in part.split_ascii_whitespace() { value = word; }
+                                terms = format!("{} {}", terms, value);
+                            }
+                            println!("ARITH\t{}\t{}\t{}\t{}\t{}", shader, line_no, id, op, terms);
+                        }
+                        if op == "extractelement" || op == "insertelement" || op == "fmul" ||
+                           op == "fsub" || op == "fadd" || op == "phi" || op == "select" ||
+                           op == "getelementptr" || op == "load" {
+                            let mut refs = String::new();
+                            for token in rhs.split_ascii_whitespace() {
+                                if token.starts_with("%") || token.starts_with("@") {
+                                    refs = format!("{} {}", refs, token.trim_end_matches(','));
+                                }
+                            }
+                            let mut field = "";
+                            if op == "extractelement" || op == "insertelement" || op == "getelementptr" {
+                                for t in rhs.split(',') { field = t.trim(); }
+                            }
+                            println!("PATH\t{}\t{}\t{}\t{}\t{}\t{}", shader, line_no, id, op, refs, field);
+                        }
+                    }
+                    let mut ids = String::new();
+                    for part in rhs.split('%') {
+                        if let Some(first) = part.split_ascii_whitespace().next() {
+                            if let Ok(n) = first.trim_end_matches(',').parse::<usize>() {
+                                if inputs.contains(&n) { ids = format!("{} {}", ids, n); }
+                            }
+                        }
+                    }
+                    if ids.as_str() != "" {
+                        let op = rhs.split_ascii_whitespace().next().expect("operation");
+                        let mut index = "";
+                        if op == "extractelement" || op == "getelementptr" {
+                            for term in rhs.split(',') { index = term.trim(); }
+                        }
+                        println!("USE\t{}\t{}\t{}\t{}\t{}\t{}", shader, line_no, id, ids, op, index);
+                    }
+                }
+            }
+        } else if stage == 3 {
+            if let Some((addr, name)) = s.split_once(" F __TEXT,__text ") {
+                if name.starts_with("md::DaVinciGroundTileData::_buildTileMeshes(") {
+                    builder = hex(addr.split_ascii_whitespace().next().expect("builder"));
+                }
+                if name.contains("DaVinci::Elevations") && !name.contains("std::__1::__function") {
+                    println!("BIND\t{}\t{}", addr.split_ascii_whitespace().next().expect("binding"), name);
+                }
+                if name.ends_with("::attributesReflection()") && (name.contains("ElevationVbo>") ||
+                    name.contains("ElevationCompressedVbo>") || name.contains("TexturedCompressedVbo>") ||
+                    name.contains("TexturedVbo>")) {
+                    functions.insert(hex(addr.split_ascii_whitespace().next().expect("symbol")), name.to_owned());
+                }
+            }
+        } else if stage == 4 {
+            if s.len() == 16 { starts.insert(hex(s)); }
+        } else if let Some((pc, tail)) = s.split_once(':') {
+            if let Ok(at) = u64::from_str_radix(pc, 16) {
+                if starts.contains(&at) {
+                    seen.insert(at);
+                    active = functions.contains_key(&at);
+                    building_meshes = at == builder;
+                    if let Some(name) = functions.get(&at) {
+                        found.insert(at);
+                        owner = pc.to_owned();
+                        println!("REFLECT\t{}\t{}", owner, name);
+                    }
+                }
+                if !active && !building_meshes { continue; }
+                let code = tail.split(';').next().expect("instruction").trim();
+                let f: Vec<&str> = code.split_ascii_whitespace().collect();
+                if f.len() < 6 { continue; }
+                let op = f[4];
+                if building_meshes {
+                    if code.contains("#0xfc]") || (op.starts_with("st") &&
+                       (code.ends_with("], #0x8") || code.ends_with("], #0xc"))) {
+                        let mut parts = String::new();
+                        for k in 5..f.len() { parts = format!("{} {}", parts, f[k]); }
+                        println!("STRIDE\t{}\t{}\t{}", pc, op, parts);
+                    }
+                    continue;
+                }
+                if op.starts_with("mov") || op.starts_with("st") || op == "adrp" || op == "add" || op == "ldr" {
+                    let mut args = String::new();
+                    for j in 6..f.len() { args = format!("{} {}", args, f[j]); }
+                    if !args.contains("[sp") && !args.contains("[x29") {
+                        println!("DESCRIPTOR\t{}\t{}\t{}\t{}\t{}", owner, pc, op, f[5], args);
+                    }
+                }
+            }
+        }
+    }
+    println!("TOTAL\t{} shaders\t{} attributes\t{} buffers\t{}/{} reflection\t{}/{} starts",
+             shaders, attrs, buffers, found.len(), functions.len(), seen.len(), starts.len());
+    if shaders != 2 || attrs == 0 || buffers != 2 || functions.len() == 0 || found.len() != functions.len() ||
+       starts.len() == 0 || seen.len() != starts.len() { return 2; }
+    0
+}
