@@ -1,0 +1,177 @@
+#![dialect(Rust)]
+
+// Feed one original Metal LLVM text file on stdin. Emit FC index, reachability
+// and the position write location. The audit joins these rows by shader and FC.
+// Numeric SSA and block names share one namespace. Track control through the
+// incoming edges of phi nodes. Whole-vector and helper operands are conservative.
+// No conclusion about a live specialization follows from this static slice.
+use std::collections::HashMap;
+use std::io;
+
+fn numbers(s: &str) -> Vec<usize> {
+    let mut ids = Vec::<usize>::new();
+    let mut after = false;
+    for part in s.split('%') {
+        if after {
+            let mut value = 0usize;
+            let mut found = false;
+            for c in part.chars() {
+                if !c.is_ascii_digit() { break; }
+                value = value * 10 + (c as usize - 48);
+                found = true;
+            }
+            if found { ids.push(value); }
+        }
+        after = true;
+    }
+    ids
+}
+
+fn main() -> u8 {
+    let mut aliases = HashMap::<String, u64>::new();
+    let mut init = HashMap::<usize, u64>::new();
+    let mut values = Vec::<u64>::new();
+    let mut left = Vec::<u64>::new();
+    let mut right = Vec::<u64>::new();
+    let mut src = Vec::<usize>::new();
+    let mut dst = Vec::<usize>::new();
+    let mut conditions = Vec::<usize>::new();
+    let mut yes = Vec::<usize>::new();
+    let mut no = Vec::<usize>::new();
+    let mut origin = Vec::<usize>::new();
+    let mut phi = Vec::<usize>::new();
+    let mut block = 0usize;
+    let mut stage = 0;
+    let mut declared = 0u64;
+    let mut line_no = 0usize;
+    let mut sink = 0usize;
+    let mut position = 0usize;
+    let mut air = false;
+    let mut first = false;
+    for row in io::stdin().lines() {
+        let line = row.expect("IR read");
+        let s = line.trim();
+        line_no += 1;
+        if s.starts_with("!17 = !{!\"air.position\"") { air = true; }
+        if s.contains(" = !{!17,") || s.ends_with(" = !{!17}") { first = true; }
+        if s.starts_with("define ") {
+            stage = if s.contains("air.static_init") { 1 } else if s.starts_with("define <{") { 2 } else { 0 };
+        }
+        if s == "}" { stage = 0; }
+        if stage == 1 {
+            let ids = numbers(s);
+            if let Some((_, tail)) = s.split_once("MTL_FC_INIT_") {
+                let (index, _) = tail.split_once('_').expect("FC number");
+                let n = index.parse::<usize>().expect("FC index");
+                if n >= 64 || ids.len() == 0 { return 2; }
+                let mask = 1u64 << n;
+                declared |= mask;
+                init.insert(ids[0], mask);
+            } else if s.starts_with("store ") && ids.len() > 0 {
+                if let Some((_, tail)) = s.split_once('@') {
+                    let name = tail.split(',').next().expect("global");
+                    aliases.insert(name.to_owned(), init.get(&ids[0]).copied().unwrap_or(0));
+                }
+            } else if s.starts_with("%") && ids.len() > 0 {
+                let mut mask = 0u64;
+                for i in 1..ids.len() { mask |= init.get(&ids[i]).copied().unwrap_or(0); }
+                init.insert(ids[0], mask);
+            }
+        }
+        if stage != 2 { continue; }
+        if let Some((label, _)) = s.split_once(':') {
+            if let Ok(n) = label.parse::<usize>() { block = n; }
+        }
+        let ids = numbers(s);
+        for id in &ids {
+            while values.len() <= *id {
+                values.push(0);
+                left.push(0);
+                right.push(0);
+            }
+        }
+        if s.starts_with("br ") {
+            if ids.len() == 3 {
+                if conditions.len() >= 64 { return 2; }
+                let bit = 1u64 << conditions.len();
+                conditions.push(ids[0]);
+                left[ids[1]] |= bit;
+                right[ids[2]] |= bit;
+                origin.push(block);
+                yes.push(ids[1]);
+                no.push(ids[2]);
+            } else if ids.len() == 1 {
+                origin.push(block);
+                yes.push(ids[0]);
+                no.push(ids[0]);
+            } else { return 2; }
+        }
+        if !s.starts_with("%") || ids.len() == 0 { continue; }
+        let id = ids[0];
+        if block == 0 && id > 0 { block = id - 1; }
+        if s.contains(" = load ") {
+            if let Some((_, tail)) = s.split_once('@') {
+                let name = tail.split(',').next().expect("load");
+                values[id] |= aliases.get(name).copied().unwrap_or(0);
+            }
+        }
+        if s.contains(" = insertvalue ") && s.contains(", <4 x float> %") && s.ends_with(", 0") {
+            position = ids[ids.len()-1];
+            sink = line_no;
+        }
+        if s.contains(" = phi ") { phi.push(id); }
+        for i in 1..ids.len() {
+            src.push(ids[i]);
+            dst.push(id);
+        }
+    }
+    if !air || !first || sink == 0 { return 2; }
+    // Propagate branch arms through the CFG. Only blocks reached by exactly
+    // one arm depend on that decision. A direct edge to the join is handled by
+    // the opposite predecessor. Iterate to a fixed point even for back edges.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in 0..origin.len() {
+            let a = left[origin[i]];
+            let b = right[origin[i]];
+            for k in [yes[i], no[i]] {
+                if (left[k] | a) != left[k] || (right[k] | b) != right[k] {
+                    left[k] |= a;
+                    right[k] |= b;
+                    changed = true;
+                }
+            }
+        }
+    }
+    let edges = src.len();
+    for i in 0..edges {
+        if phi.contains(&dst[i]) {
+            let arms = left[src[i]] ^ right[src[i]];
+            for j in 0..conditions.len() {
+                if (arms & (1u64 << j)) != 0 {
+                    src.push(conditions[j]);
+                    dst.push(dst[i]);
+                }
+            }
+        }
+    }
+    changed = true;
+    while changed {
+        changed = false;
+        for i in 0..src.len() {
+            let v = values[src[i]];
+            if (v | values[dst[i]]) != values[dst[i]] {
+                values[dst[i]] |= v;
+                changed = true;
+            }
+        }
+    }
+    for i in 0usize..64usize {
+        if declared & (1u64 << i) != 0 {
+            let verdict = if values[position] & (1u64 << i) != 0 { "POSITION" } else { "NO_PATH" };
+            println!("FC{}\t{}\t{}", i, verdict, sink);
+        }
+    }
+    0
+}

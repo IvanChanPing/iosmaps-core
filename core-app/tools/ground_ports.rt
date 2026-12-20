@@ -1,0 +1,211 @@
+#![dialect(Rust)]
+
+// Join ground_calls, per-shader ground_flow and the pinned ground_audit TSV.
+// Feed @@source PATH sections, @@flow STEM sections, @@calls, then @@audit.
+// Finds Android anchors from code tokens, never from a table of line numbers.
+// Each MAP row is a proposed integration boundary. No runtime equivalence claim.
+use std::collections::{HashMap, HashSet};
+use std::io;
+
+fn site(sites: &mut HashMap<String, String>, role: &str, path: &str, line: usize) {
+    if !sites.contains_key(role) {
+        sites.insert(role.to_owned(), format!("{}:{}", path, line));
+    }
+}
+
+// Discover the packed path in order, and keep the globe and street paths separate.
+fn inspect(sites: &mut HashMap<String, String>, path: &str, n: usize, code: &str) {
+    let s = code.split("//").next().expect("source").trim();
+    if s.starts_with("*") || s.starts_with("/*") { return; }
+    if s.contains("triangle_z.push_back") { site(sites, "surface-input", path, n); }
+    if s.contains("line_z.push_back") { site(sites, "lane-input", path, n); }
+    if s.contains("s.z_div =") { site(sites, "metres-input", path, n); }
+    if s.contains("TileMesh buildDetailMesh(") && path.ends_with(".cpp") { site(sites, "detail", path, n); }
+    if s.contains("pushVertex(") && s.contains(".triangles[") { site(sites, "surface", path, n); }
+    if s.contains("lanes.xy.insert") { site(sites, "lane", path, n); }
+    if s.contains("buildDetailMesh(") && s.contains("surfaces,") && !s.starts_with("TileMesh") {
+        site(sites, "detail-call", path, n);
+    }
+    if s.contains("struct MeshVertex") { site(sites, "vertex", path, n); }
+    if s.contains("bool writeMesh(") && path.ends_with(".cpp") { site(sites, "save", path, n); }
+    if s.contains("bool readMesh(") && path.ends_with(".cpp") { site(sites, "load", path, n); }
+    if s.contains("sizeof(MeshVertex)") && s.contains("VK_VERTEX_INPUT_RATE_VERTEX") {
+        site(sites, "binding", path, n);
+    }
+    if s.contains("globeSplined") && s.contains("detail.coverage") { site(sites, "mode", path, n); }
+    if s.contains("groundElevationScale(") {
+        if s.contains("::groundElevationScale(") { site(sites, "scale-use", path, n); }
+        if s.starts_with("float groundElevationScale(") && s.contains("{") { site(sites, "scale", path, n); }
+    }
+    if s.contains(".vertex_z[") { site(sites, "indexed", path, n); }
+    if s.contains("ground_->draw(") { site(sites, "ground-draw", path, n); }
+    if s.contains("gl_Position") && s.contains("=") {
+        if path.ends_with("/map_globe.vert") { site(sites, "perspective", path, n); }
+        if path.ends_with("/map.vert") { site(sites, "flat", path, n); }
+        if path.ends_with("/ground.vert") { site(sites, "globe", path, n); }
+        if path.ends_with("/ground_ecef.vert") { site(sites, "polar", path, n); }
+    }
+    if s.contains("bool groundRay(") && path.ends_with(".cpp") { site(sites, "pick", path, n); }
+    if s.contains("groundDepth(") && s.contains("mf.ground") { site(sites, "depth", path, n); }
+    if s.contains("gl_FragDepth") && s.contains("sqrt(") { site(sites, "depth-test", path, n); }
+}
+
+// Name-based leads are limited to owning types or selectors. They must never
+// promote an unobserved branch or a building placement operation to a port.
+fn family(name: &str) -> &'static str {
+    if name.contains("Background") || name.contains("Foreground") ||
+       name.contains("background") || name.contains("foreground") { return "other"; }
+    if name.contains("Building") || name.contains("building") { return "boundary"; }
+    if name.starts_with("md::ElevationLogic::") || name.starts_with("-[VKMapView ") {
+        if name.contains("Scale") || name.contains("Adjustment") { return "scale"; }
+        return "mode";
+    }
+    if name.starts_with("md::DaVinciGroundSettings::") { return "scale"; }
+    if name.starts_with("md::DaVinciGroundTileData::") || name.starts_with("md::DaVinciGroundMetaData::") {
+        return "detail";
+    }
+    if name.starts_with("md::DaVinciGroundRenderLayer::") { return "ground-draw"; }
+    if name.starts_with("md::MercatorTerrainAnchor::") || name.starts_with("-[VKCamera ") {
+        return "pick";
+    }
+    "unknown"
+}
+
+fn main() -> u8 {
+    let mut sites = HashMap::<String, String>::new();
+    let mut flow = HashMap::<String, String>::new();
+    let mut starts = HashSet::<String>::new();
+    let mut linked = HashSet::<String>::new();
+    let mut seen = HashSet::<String>::new();
+    let mut path = String::new();
+    let mut n = 0usize;
+    let mut stage = 0;
+    let mut expected = 0usize;
+    let mut edges = 0usize;
+    let mut natives = 0usize;
+    let mut positions = 0usize;
+    let mut omissions = 0usize;
+    let mut mapped = 0usize;
+    let mut vertex_controls = 0usize;
+    let mut detail = false;
+    let mut reads = HashSet::<String>::new();
+    for row in io::stdin().lines() {
+        let line = row.expect("port input");
+        let s = line.as_str();
+        if let Some(file) = s.strip_prefix("@@source ") {
+            stage = 1;
+            n = 0;
+            path = file.to_owned();
+            detail = false;
+            continue;
+        }
+        if let Some(shader) = s.strip_prefix("@@flow ") {
+            stage = 2;
+            path = shader.to_owned();
+            continue;
+        }
+        if s == "@@calls" { stage = 3; continue; }
+        if s == "@@audit" { stage = 4; continue; }
+        n += 1;
+        if stage == 1 {
+            inspect(&mut sites, path.as_str(), n, s);
+            let code = s.split("//").next().expect("code");
+            if code.contains("TileMesh buildDetailMesh(") && path.ends_with(".cpp") { detail = true; }
+            if detail && code.starts_with("}") { detail = false; }
+            if detail {
+                for field in ["triangle_z", "line_z", "z_div"] {
+                    if code.contains(field) { reads.insert(field.to_owned()); }
+                }
+            }
+            continue;
+        }
+        if s == "" { continue; }
+        let f: Vec<&str> = s.split('\t').collect();
+        if stage == 2 {
+            if f.len() != 3 { return 2; }
+            let k = format!("{}/{}", path, f[0]);
+            if flow.contains_key(k.as_str()) { return 2; }
+            flow.insert(k, format!("{}@{}", f[1], f[2]));
+        } else if stage == 3 {
+            if f[0] == "EDGE" {
+                linked.insert(f[1].to_owned());
+                linked.insert(f[2].to_owned());
+                edges += 1;
+            } else if f[0] == "START" || f[0] == "NO_START" {
+                if !starts.insert(f[1].to_owned()) { return 2; }
+            } else if f[0] == "NATIVE" {
+                if edges != f[3].parse::<usize>().expect("edges") { return 2; }
+            }
+        } else if stage == 4 {
+            if f.len() != 3 { return 2; }
+            if f[0] == "TOTAL" { expected = f[1].parse::<usize>().expect("total"); continue; }
+            if f[0] != "OMITTED" && f[0] != "MENTIONED" { continue; }
+            let key = f[1];
+            if !seen.insert(key.to_owned()) { return 2; }
+            let mut role = "unknown";
+            let mut status = "UNRESOLVED";
+            let mut witness = String::new();
+            if key.starts_with("native/") {
+                natives += 1;
+                if !starts.contains(key) { return 2; }
+                let (_, full) = f[2].split_once(' ').expect("symbol");
+                let name = full.split('(').next().expect("owner");
+                witness = name.to_owned();
+                role = family(name);
+                if role == "boundary" { status = "READ_ONLY"; }
+                else if role == "other" { status = "NAME_COLLISION"; }
+                else if role != "unknown" {
+                    status = if linked.contains(key) { "LINKED_LEAD" } else { "NAME_LEAD" };
+                }
+            } else if let Some(field) = key.strip_prefix("port/") {
+                role = if field == "triangle_z" { "surface" } else if field == "line_z" { "lane" } else { "detail" };
+                status = if reads.contains(field) { "REFERENCE" } else { "MISSING_READ" };
+                let input = if field == "triangle_z" { "surface-input" } else if field == "line_z" { "lane-input" } else { "metres-input" };
+                if let Some(loc) = sites.get(input) { witness = loc.as_str().to_owned(); }
+            } else if key == "setting/groundElevationScale" {
+                role = "scale-use";
+                status = "CHECK_BINDING";
+            } else if key.starts_with("control/") || key.starts_with("shader/") {
+                let parts: Vec<&str> = key.split('/').collect();
+                let shader = parts[1];
+                if shader.ends_with("_fragment") { status = "FRAGMENT"; }
+                else {
+                    if shader.contains("ground_base") { role = "perspective"; }
+                    if shader.contains("ribbon") || shader.contains("elevated") { role = "lane"; }
+                    status = "VARIANT";
+                    if key.starts_with("control/") {
+                        let (_, fc) = f[2].rsplit_once(' ').expect("constant");
+                        let k = format!("{}/{}", shader, fc);
+                        let trace = flow.get(k.as_str()).expect("missing shader trace");
+                        vertex_controls += 1;
+                        witness = format!("{} {}", fc, trace);
+                        if trace.starts_with("POSITION@") {
+                            status = "POSITION";
+                            positions += 1;
+                            if f[0] == "OMITTED" { omissions += 1; }
+                            if key.ends_with("::ecefCoordinates") { role = "polar"; }
+                            if key.ends_with("::splineEnabled") { role = "mode"; }
+                        } else { status = "NO_PATH"; role = "unknown"; }
+                    }
+                }
+            }
+            let mut location = "-";
+            if let Some(loc) = sites.get(role) {
+                location = loc.as_str();
+                mapped += 1;
+            }
+            println!("MAP\t{}\t{}\t{}\t{}\t{}\t{}", status, key, role, location, f[0], witness);
+        }
+    }
+    if expected == 0 || expected != seen.len() || starts.len() != natives || edges == 0 || vertex_controls == 0 { return 2; }
+    for role in ["surface-input", "lane-input", "metres-input", "detail-call", "detail", "surface", "lane",
+                 "vertex", "save", "load", "binding", "perspective", "flat", "mode", "indexed", "scale",
+                 "scale-use", "ground-draw", "globe", "polar", "pick", "depth", "depth-test"] {
+        if let Some(loc) = sites.get(role) {
+            println!("SITE\t{}\t{}", role, loc);
+        } else { println!("NO_SITE\t{}\t-", role); }
+    }
+    println!("TOTAL\t{}\t{} mapped\t{} vertex controls\t{} position\t{} omitted position",
+             expected, mapped, vertex_controls, positions, omissions);
+    0
+}

@@ -1,0 +1,75 @@
+#![dialect(Rust)]
+
+// Stream the prior inventory, Mach-O function starts and original arm64 text,
+// separated by @@starts and @@asm. Resolve direct B/BL from instruction bytes,
+// including symbolically displayed targets. Report unresolved register branches
+// separately. Edges between inventory members are leads, not runtime evidence.
+use std::collections::{HashMap, HashSet};
+use std::io;
+
+fn main() -> u8 {
+    let mut names = HashMap::<u64, String>::new();
+    let mut starts = HashSet::<u64>::new();
+    let mut found = HashSet::<u64>::new();
+    let mut edges = HashSet::<String>::new();
+    let mut mode = 0;
+    let mut owner = 0u64;
+    let mut indirect = 0usize;
+    for row in io::stdin().lines() {
+        let line = row.expect("native input");
+        let s = line.trim();
+        if s == "@@starts" { mode = 1; continue; }
+        if s == "@@asm" { mode = 2; continue; }
+        if mode == 0 {
+            if s.starts_with("OMITTED\tnative/") || s.starts_with("MENTIONED\tnative/") {
+                let fields: Vec<&str> = s.split('\t').collect();
+                let addr = fields[1].strip_prefix("native/0x").expect("inventory address");
+                names.insert(u64::from_str_radix(addr, 16).expect("address"), fields[1].to_owned());
+            }
+            continue;
+        }
+        if mode == 1 {
+            if s.len() == 16 {
+                starts.insert(u64::from_str_radix(s, 16).expect("function start"));
+            }
+            continue;
+        }
+        if let Some((pc, tail)) = s.split_once(':') {
+            if let Ok(at) = u64::from_str_radix(pc, 16) {
+                if starts.contains(&at) {
+                    owner = at;
+                    if names.contains_key(&at) { found.insert(at); }
+                }
+                if let Some(caller) = names.get(&owner) {
+                    let f: Vec<&str> = tail.split_ascii_whitespace().collect();
+                    if f.len() < 5 { continue; }
+                    if f[4].starts_with("blr") || f[4].starts_with("br") {
+                        indirect += 1;
+                        continue;
+                    }
+                    if f[4] != "bl" && f[4] != "b" { continue; }
+                    let mut word = 0i64;
+                    for i in 0..4 {
+                        word |= i64::from_str_radix(f[i], 16).expect("instruction byte") << (8*i);
+                    }
+                    let mut delta = word & 0x3ffffff;
+                    if delta >= 0x2000000 { delta -= 0x4000000; }
+                    let dest = (at as i64 + 4*delta) as u64;
+                    if let Some(callee) = names.get(&dest) {
+                        let pair = format!("{}\t{}", caller, callee);
+                        if owner != dest && edges.insert(pair) {
+                            println!("EDGE\t{}\t{}\t{}", caller, callee, pc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if starts.len() == 0 || found.len() == 0 || edges.len() == 0 { return 2; }
+    for (addr, name) in &names {
+        let status = if found.contains(addr) { "START" } else { "NO_START" };
+        println!("{}\t{}", status, name);
+    }
+    println!("NATIVE\t{}\t{}\t{}\t{}", names.len(), found.len(), edges.len(), indirect);
+    0
+}

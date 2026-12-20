@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-20 19:45 — Added four host-only Rattle scripts for ground port mapping.
 - 2026-12-20 19:35 — Added a host-only Rattle audit for ground research coverage.
 - 2026-12-20 18:27 — Match navigation depth to the curved street map and remove the default two-pixel lift.
 - 2026-12-20 18:02 — Keep tilted route segments visible across screen edges and hide previews during navigation.

@@ -1,0 +1,88 @@
+#![dialect(Rust)]
+
+// Consume ground_calls output followed by ground_ports output. Emit real
+// edge witnesses from unresolved symbols to proposed owners. Avoid propagation
+// through building operations, unrelated names, and ambiguous chains.
+// Reconcile the original audit keys and the selected Android data boundaries.
+use std::collections::{HashMap, HashSet};
+use std::io;
+
+fn main() -> u8 {
+    let mut keys = HashSet::<String>::new();
+    let mut routes = HashMap::<String, String>::new();
+    let mut open = HashSet::<String>::new();
+    let mut sites = HashMap::<String, String>::new();
+    let mut callers = Vec::<String>::new();
+    let mut targets = Vec::<String>::new();
+    let mut pcs = Vec::<String>::new();
+    let mut expected = 0usize;
+    let mut edges = 0usize;
+    let mut count = 0usize;
+    let mut compared = 0usize;
+    let mut audit = HashSet::<String>::new();
+    let mut base = 0usize;
+    let mut missing = 0usize;
+    for row in io::stdin().lines() {
+        let line = row.expect("join input");
+        let f: Vec<&str> = line.split('\t').collect();
+        match f[0] {
+            "EDGE" => {
+                callers.push(f[1].to_owned());
+                targets.push(f[2].to_owned());
+                pcs.push(f[3].to_owned());
+            }
+            "NATIVE" => { edges = f[3].parse::<usize>().expect("native count"); }
+            "SITE" => { sites.insert(f[1].to_owned(), f[2].to_owned()); }
+            "TOTAL" => {
+                let size = f[1].parse::<usize>().expect("map count");
+                if expected != 0 && size != expected { return 2; }
+                expected = size;
+            }
+            "MAP" => {
+                if f.len() != 7 || !keys.insert(f[2].to_owned()) { return 2; }
+                if f[1] == "UNRESOLVED" && f[2].starts_with("native/") { open.insert(f[2].to_owned()); }
+                if f[1] == "LINKED_LEAD" { routes.insert(f[2].to_owned(), f[4].to_owned()); }
+                if f[1] == "POSITION" && f[2].starts_with("control/DaVinci__ground_base_vertex/") {
+                    base += 1;
+                    if f[5] == "OMITTED" { missing += 1; }
+                    println!("CONTROL\t{}\t{}\t{}\t{}", f[2], f[4], f[5], f[6]);
+                }
+                if f[1] == "MISSING_READ" {
+                    println!("GAP\t{}\t{}\t{}", f[2], f[6], f[4]);
+                }
+            }
+            "OMITTED" | "MENTIONED" => {
+                if !keys.contains(f[1]) || !audit.insert(f[1].to_owned()) { return 2; }
+                compared += 1;
+            }
+            "START" | "NO_START" | "SNAPSHOT" | "SOURCE" | "EVIDENCE" |
+            "UNCONFIRMED" | "NO_DIRECT_BODY" | "NO_INPUT_READ" => {}
+            _ => return 2,
+        }
+    }
+    if expected == 0 || keys.len() != expected || compared != expected || edges != callers.len() { return 2; }
+    let mut reached = HashSet::<String>::new();
+    for i in 0..edges {
+        let caller = callers[i].as_str();
+        let target = targets[i].as_str();
+        if !keys.contains(caller) || !keys.contains(target) { return 2; }
+        for (a, b) in [(caller, target), (target, caller)] {
+            if open.contains(a) {
+                if let Some(loc) = routes.get(b) {
+                    reached.insert(a.to_owned());
+                    println!("NEIGHBOR\t{}\t{}\t{}\t{}\t{}", a, caller, target, pcs[i], loc);
+                    count += 1;
+                }
+            }
+        }
+    }
+    for k in ["detail-call", "detail", "surface", "lane", "vertex", "save", "load", "binding",
+              "perspective", "flat", "mode", "indexed", "scale", "scale-use", "ground-draw",
+              "globe", "polar", "pick", "depth", "depth-test"] {
+        let loc = sites.get(k).expect("missing integration site");
+        println!("CHECK\t{}\t{}", k, loc);
+    }
+    println!("SUMMARY\t{} keys\t{} edges\t{} neighbor links\t{} extra candidates\t{} base controls\t{} missed",
+             compared, edges, count, reached.len(), base, missing);
+    0
+}
