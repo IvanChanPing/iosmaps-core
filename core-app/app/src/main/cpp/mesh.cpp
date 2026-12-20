@@ -555,7 +555,7 @@ TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const sty
 // keeps two vertices per lane point. Source stripe mappings and ground-metre widths survive disk reload/restyling.
 // Verification: Actions synthetic/real detail checks; tour content counts and screenshots cover the rendering path.
 TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std::shared_ptr<const style::Sheet> sheet,
-                         int orderZoom, double tileMetres) {
+                         int orderZoom, double tileMetres, std::shared_ptr<const ElevationRaster> elevation) {
     if (!std::isfinite(tileMetres) || tileMetres <= 0) throw style::StyleError("detail: invalid metre scale");
     TileMesh m;
     auto st = newStyle(2, sheet);
@@ -652,6 +652,7 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         m.vertices = std::move(compact);
         m.heights = std::move(compactHeights);
     }
+    if (elevation && elevation->valid()) st->elevation = std::move(elevation);
     finishMesh(m, std::move(st), interner);
     return m;
 }
@@ -915,7 +916,10 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // building files are refused and rebuilt, other kinds of version 2/3 still read.
 // Version 5 (2026-12-20, iOS terrain-on): street-detail (kind 2) files carry f32 heightMetres + 2 SNORM16 heights per vertex
 // after the vertices; building SolidVertex grew to 16 bytes (absolute z + section base). Older kind 2/3 files are refused.
-constexpr std::uint32_t kVersion = 5;
+// Version 6 (2026-12-21, terrain-on step 3): kind-2 files end their detail extension with the chapter-101 elevation raster
+// (u8 present, then u32 width, u32 height, f32 scale, f32 offset, u16 samples). Version-5 kind-2 files are refused (rebuilt);
+// version-5 files of every other kind are unchanged and still read.
+constexpr std::uint32_t kVersion = 6;
 struct Header {
     char magic[4];
     std::uint32_t version, kind;
@@ -986,6 +990,13 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
         if (st.stripes.size() != st.features.size()) { error = "detail mapping count"; return false; }
         w.put(&st.tileMetres, sizeof st.tileMetres);
         for (const auto& mapping : st.stripes) w.put(mapping.data(), sizeof(float) * 4);
+        const std::uint8_t present = st.elevation && st.elevation->valid() ? 1 : 0;   // version 6 elevation raster
+        w.put(&present, 1);
+        if (present) {
+            const auto& e = *st.elevation;
+            w.u32(e.width); w.u32(e.height); w.put(&e.scale, 4); w.put(&e.offset, 4);
+            w.put(e.samples.data(), e.samples.size() * 2);
+        }
     }
     // Purpose: persist per-building raster bounds in the same existing durable transaction as geometry.
     // Invocation: footprint producer v2. Contract: kind3 only, one finite XY box per feature; no extra GPU data.
@@ -1058,7 +1069,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 5 && h.kind != 2) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
     const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + (kind == 2 || kind == 6 ? 4 + std::uint64_t{h.vertices} * 4 : 0) +
@@ -1128,6 +1139,18 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
         for (auto& mapping : st->stripes) {
             if (!r.get(mapping.data(), sizeof(float) * 4)) { error = "truncated detail mapping"; return false; }
             for (float v : mapping) if (!std::isfinite(v)) { error = "invalid detail mapping"; return false; }
+        }
+        std::uint8_t present = 0;
+        if (!r.get(&present, 1)) { error = "truncated elevation flag"; return false; }
+        if (present) {
+            auto e = std::make_shared<ElevationRaster>();
+            if (!r.u32(e->width) || !r.u32(e->height) || !r.get(&e->scale, 4) || !r.get(&e->offset, 4) ||
+                e->width > 4096 || e->height > 4096 || std::uint64_t{e->width} * e->height * 2 > r.left ||
+                !std::isfinite(e->scale) || !std::isfinite(e->offset)) { error = "invalid elevation raster"; return false; }
+            e->samples.resize(std::size_t{e->width} * e->height);
+            r.get(e->samples.data(), e->samples.size() * 2);
+            if (!e->valid()) { error = "invalid elevation raster"; return false; }
+            st->elevation = std::move(e);
         }
     }
     if(kind==3){

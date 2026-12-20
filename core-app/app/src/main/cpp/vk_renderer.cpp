@@ -1218,7 +1218,16 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     const bool cameraChanged=layoutCamera_.cx!=camera_.cx||layoutCamera_.cy!=camera_.cy||layoutCamera_.zoom!=camera_.zoom||
         layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||layoutCamera_.oblique!=camera_.oblique||
         layoutCamera_.pitch!=camera_.pitch||layoutCamera_.bearing!=camera_.bearing;
-    const bool layoutChanged=sceneChanged||selectionChanged||cameraChanged||labelRetry_||globeOn_!=layoutGlobe_;
+    // Terrain-on step 3: point labels rise by G * sin(pitch) like the street ground (terrainG_ of the previous frame; a change,
+    // e.g. during the 0.5 s street-detail fade, relays labels out so they follow the ground).
+    const float labelLift=globeOn_?0.f:terrainG_*(camera_.oblique?0.7071067811865475f:0.f);
+    const bool layoutChanged=sceneChanged||selectionChanged||cameraChanged||labelRetry_||globeOn_!=layoutGlobe_||labelLift!=labelLift_;
+    if(layoutChanged){
+        std::vector<VkLabels::Elevation> elevation;
+        if(labelLift>0)for(const auto& item:items)if(item.id.layer==2){auto it=tiles_.find(item.id);
+            if(it!=tiles_.end()&&it->second.style&&it->second.style->elevation)elevation.push_back({item.id.key,it->second.style->elevation});}
+        labels_->setElevation(std::move(elevation),labelLift);labelLift_=labelLift;
+    }
     // Globe slice S4 (owner 2026-12-17 "continent + ocean labels"): labels of the tiles drawn on the globe (base and roads
     // layers) are anchored through the globe view (label_gpu.cpp, Tile::globe), upright on screen like iOS; POI / detail
     // labels stay off the globe because their layers are not drawn there.

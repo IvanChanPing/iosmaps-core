@@ -285,6 +285,10 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
             path.push_back({((p.x/32767.f*t.quant[0]+t.quant[2])*t.transform[0]+t.transform[2]+1)*width/2,
                             ((p.y/32767.f*t.quant[1]+t.quant[3])*t.transform[1]+t.transform[3]+1)*height/2});}
         if(hidden||path.empty())continue;
+        // Terrain-on step 3: a point label / pin rises with the ground under it (groundLiftPx); the tile clip still tests
+        // the ground anchor, so a raised label stays owned by its own tile.
+        const float lift=source.point&&!t.globe&&elevationLift_>0?groundLiftPx(t,t.style->labelPoints[source.path.start]):0.f;
+        if(lift!=0)for(auto& q:path)q[1]-=lift;
         TextLook look;std::shared_ptr<const Word> lowerRun,upperRun;const Word* run=nullptr;
         if(ready.looks){look=(*ready.looks)[zoom];look.height+=((*ready.looks)[std::min(23,zoom+1)].height-look.height)*zoomFraction;
             const int lower=source.isShield?12:std::clamp(int(std::floor(look.height)),7,23);
@@ -322,7 +326,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
             if(!roadLetters(path,run->cuts,scale,letters))continue;
             anchorX=letters[letters.size()/2].x;anchorY=letters[letters.size()/2].y;
         }
-        if(anchorX<t.clip[0]||anchorY<t.clip[1]||anchorX>=t.clip[2]||anchorY>=t.clip[3])continue;
+        if(anchorX<t.clip[0]||anchorY+lift<t.clip[1]||anchorX>=t.clip[2]||anchorY+lift>=t.clip[3])continue;
         const std::string displayIdentity=std::to_string(source.point)+":"+std::to_string(source.isShield)+":"+source.text+":"+std::to_string(source.type)+":"+std::to_string(source.shield);
         if(seen.count(displayIdentity))continue;
         // A shared word is not a label identity: two branches of the same business must not teleport one
@@ -460,6 +464,22 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
 // one indexed draw, including across units only when all push constants and material state agree exactly.
 // No reordering, buffer rewrite or merging across unequal alpha/camera boundaries. Zero combined alpha has no colour/depth
 // effect in this depth-disabled pass and submits nothing. Verification: range equivalence/fade/tour image gates.
+// Terrain-on step 3 (see setElevation): label point -> Mercator X/Y -> finest elevation tile containing it -> bilinear
+// metres (iOS sampler 2) -> logical px = metres * G * sin(pitch) * px per metre at that latitude (map.vert's scale).
+float VkLabels::groundLiftPx(const Tile& t,LabelPoint p)const{
+    const double pi=3.14159265358979323846,n=std::ldexp(1.0,t.source.z);
+    const double u=p.x/32767.0*t.quant[0]+t.quant[2],v=p.y/32767.0*t.quant[1]+t.quant[3];
+    const double X=(t.source.x+u)/n,Y=(t.source.y+1-v)/n;
+    const ElevationRaster* best=nullptr;int bestZ=-1;float bu=0,bv=0;
+    for(const auto& e:elevation_){if(!e.raster||e.key.z<=bestZ)continue;
+        const double m=std::ldexp(1.0,e.key.z),lu=X*m-e.key.x,lv=e.key.y+1-Y*m;
+        if(lu<0||lu>1||lv<0||lv>1)continue;
+        best=e.raster.get();bestZ=e.key.z;bu=float(lu);bv=float(lv);}
+    float metres=0;
+    if(!best||!best->metresAt(bu,bv,metres))return 0;
+    const double pxPerMetre=camera_.pixelsPerWorld()*std::cosh(pi*(1-2*Y))/40075016.686;
+    return float(metres*elevationLift_*pxPerMetre);
+}
 std::size_t VkLabels::activeCount()const{std::size_t count=0;for(const auto& [key,unit]:units_)if(unit.fade.active())++count;return count;}
 bool VkLabels::fading()const{return activeCount()!=0;}
 void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],Stats& stats){

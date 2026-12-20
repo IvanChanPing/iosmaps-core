@@ -495,7 +495,17 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
             iosmaps::read_surface_meshes(chapter.data(), chapter.size());
         const double n = std::ldexp(1.0, id.key.z);
         const double metres = 40075016.686 / n / std::cosh(3.14159265358979323846 * (1 - 2 * (id.key.y + 0.5) / n));
-        auto mesh = std::make_shared<TileMesh>(buildDetailMesh(surfaces, styles, id.key.z, metres));
+        // Terrain-on step 3: the tile's chapter-101 terrain elevation raster (iOS DaVinciElevationRasterLayerDataSource,
+        // elevation_raster.hpp); absent or undecodable -> no raster, point labels stay on the flat ground there.
+        std::shared_ptr<const ElevationRaster> elevation;
+        if (const auto ch101 = readTileChapter(raw.data(), raw.size(), 101); !ch101.empty()) {
+            auto e = std::make_shared<ElevationRaster>();
+            if (decodeElevationChapter(ch101.data(), ch101.size(), *e)) elevation = std::move(e);
+            else diag::log("ERROR elevation [%s] chapter 101 bytes=%zu not decodable", name.c_str(), ch101.size());
+        }
+        auto mesh = std::make_shared<TileMesh>(buildDetailMesh(surfaces, styles, id.key.z, metres, elevation));
+        if (elevation) diag::log("elevation [%s] %ux%u scale=%.4f offset=%.1f", name.c_str(), elevation->width, elevation->height,
+                                 elevation->scale, elevation->offset);
         styled = styleMesh(*mesh->style, zoom);
         ms = msSince(d0);
         std::size_t crosswalks = 0, lanes = 0, areas = 0;

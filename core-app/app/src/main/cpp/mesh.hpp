@@ -22,6 +22,7 @@
 #include "scene.hpp"
 #include "style.hpp"
 #include "vmp4.hpp"
+#include "elevation_raster.hpp"
 #include "../../../../../renderer-core/dv3d.hpp"
 #include "../../../../../renderer-core/bldg142.hpp"
 #include <array>
@@ -74,6 +75,9 @@ struct MeshStyle {
     std::vector<std::array<float, 4>> stripes;
     float tileMetres = 1;
     std::vector<std::array<float,4>> bounds; // kind3 only: one immutable tile-space bounding box per feature
+    // Kind 2 only: the tile's chapter-101 terrain elevation raster (iOS DaVinciElevationRasterLayerDataSource), null when
+    // absent. Read by VkLabels to put point labels / pins on the raised ground (elevation_raster.hpp).
+    std::shared_ptr<const ElevationRaster> elevation;
     std::vector<MeshLabel> labels;
     std::vector<LabelPoint> labelPoints;
     // Purpose: publish optional platform lettering after drawable geometry, without a shared-field race.
@@ -156,7 +160,7 @@ TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const sty
 // Verification: Actions real source13/cache fixture and actual POI submission counters/screenshots.
 TileMesh buildPointMesh(const VectorTile& points,std::shared_ptr<const style::Sheet> sheet);
 TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std::shared_ptr<const style::Sheet> sheet,
-                         int orderZoom, double tileMetres);
+                         int orderZoom, double tileMetres, std::shared_ptr<const ElevationRaster> elevation = nullptr);
 // Purpose: project existing Apple building topology into compact roof fills/courtyard-aware outlines, once per tile.
 // Invocation: style73 worker/host checks. Contract: source rings,8-byte vertices/UInt16 chunks; source4023 standard
 // footprint appearance, no expanded Java/terrain32 mesh. Verification: Actions real/synthetic footprint fixture.

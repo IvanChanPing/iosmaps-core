@@ -13,6 +13,7 @@
 #include "fade_state.hpp"
 #include "camera.hpp"
 #include "globe.hpp"
+#include "elevation_raster.hpp"
 #include <volk.h>
 #include <unordered_map>
 #include <map>
@@ -35,6 +36,13 @@ public:
     void draw(VkCommandBuffer,unsigned,const float[4],Stats&);
     // Current globe view (nullptr = flat map); set by the renderer every frame before prepare()/draw().
     void setGlobe(const globe::View* view){globeOn_=view!=nullptr;if(view)globeView_=*view;}
+    // Terrain-on step 3 (iOS PointLabelFeature::labelPointWithElevationUpdate 0x1b6a59b7c): point labels and pins sample
+    // the style-58 chapter-101 elevation raster of the finest drawn detail tile under them. lift = G * sin(pitch), the
+    // same factor map.vert raises street ground by (logical px = metres * lift * px per metre); 0 = flat. Set by the
+    // renderer before prepare() on a layout frame. Line (road) labels keep their path: iOS's base LabelFeature path
+    // 0x1b6a59b58 does no elevation sampling.
+    struct Elevation { TileKey key; std::shared_ptr<const ElevationRaster> raster; };
+    void setElevation(std::vector<Elevation> tiles,float lift){elevation_=std::move(tiles);elevationLift_=lift;}
     void presented(); // called only after successful vkQueuePresentKHR, emits first-visible tile cost receipts
     // Purpose: Android onTrimMemory (memory list item 2). Invocation: VkRenderer::trimMemory after vkDeviceWaitIdle.
     // Contract: drops every label unit, glyph cell, atlas region and atlas page image (descriptor sets stay for reuse).
@@ -70,6 +78,8 @@ private:
     std::vector<std::weak_ptr<const LabelData>> candidateTexts_; // expires on source removal; prevents allocator-address reuse
     CameraState camera_;
     bool globeOn_=false;globe::View globeView_{};
+    std::vector<Elevation> elevation_;float elevationLift_=0;
+    float groundLiftPx(const Tile& t,LabelPoint p)const;   // logical px a point label rises by (0 = no raster / flat)
     FrameClock* clock_=nullptr;FadeTotals* totals_=nullptr;
     std::uint32_t memoryType(std::uint32_t,VkMemoryPropertyFlags);
     bool makeBuffer(Buffer&,VkDeviceSize,VkBufferUsageFlags,const void*,std::string&);
