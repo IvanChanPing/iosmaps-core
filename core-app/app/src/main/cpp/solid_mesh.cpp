@@ -51,6 +51,8 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
         throw DecodeError("solid coordinate domain");
     const double xy=1.0/double(std::uint64_t{1}<<(t.xyScaleBits-1));
     const double metres=double(t.zMax-t.zMin)/double(std::uint64_t{1}<<(t.zScaleBits-1));
+    // Absolute metres of a raw ring/roof z, the bldg142 building_mesh absolute() datum (shared with style-58 ground Z).
+    const auto absolute=[&](std::int32_t raw){return double(t.zMin)+(double(t.zOffset)+raw)*metres;};
     struct Point {float x,y;std::int32_t z;};
     struct Part {std::int32_t roof,top=INT32_MIN,base=0;std::vector<std::vector<Point>> rings;bool anyZ=false;double outerArea=0;};
     struct Building {std::vector<Part> parts;std::int32_t ground=INT32_MAX;std::uint64_t material=0;std::uint8_t rgb[4]{};};
@@ -90,26 +92,27 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
             b.parts.push_back(std::move(part));
         }
         if(b.ground!=INT32_MAX)for(const auto& part:b.parts)if(!buildingSliver(part.anyZ,part.outerArea)&&part.roof>part.base)
-            maximum=std::max(maximum,(double(part.roof)-part.base)*metres);
+            maximum=std::max({maximum,std::abs(absolute(part.roof)),std::abs(absolute(b.ground))});
         buildings.push_back(std::move(b));
     }
     if(!std::isfinite(maximum)||maximum>1e7)throw DecodeError("solid height invalid");
     out.heightScale=std::max(1.f,float(maximum));
     auto q16=[](double v){return static_cast<std::int16_t>(std::lrint(std::clamp(v,-1.0,1.0)*32767));};
-    auto emit=[&](const Building& b,float x,float y,double height,float nx,float ny){
+    // z = absolute height, base = the section's terrain elevation T (both metres on the shared datum), bottom = footprint vertex.
+    auto emit=[&](const Building& b,float x,float y,double z,double base,bool bottom,float nx,float ny){
         const auto n=static_cast<std::uint32_t>(out.vertices.size());
-        out.vertices.push_back({q16((x-quant[2])/quant[0]),q16((y-quant[3])/quant[1]),q16(height/out.heightScale),
+        out.vertices.push_back({q16((x-quant[2])/quant[0]),q16((y-quant[3])/quant[1]),q16(z/out.heightScale),q16(base/out.heightScale),
             static_cast<std::int8_t>(std::lrint(std::clamp(nx,-1.f,1.f)*127)),static_cast<std::int8_t>(std::lrint(std::clamp(ny,-1.f,1.f)*127)),
-            b.rgb[0],b.rgb[1],b.rgb[2],b.rgb[3]});return n;
+            b.rgb[0],b.rgb[1],b.rgb[2],b.rgb[3],static_cast<std::int8_t>(bottom?127:0),0});return n;
     };
     for(const auto& b:buildings) {
         const auto first=static_cast<std::uint32_t>(out.indices.size());
         for(const auto& part:b.parts) {
             if(buildingSliver(part.anyZ,part.outerArea)||part.roof<=part.base||part.rings.empty()||part.rings.front().size()<3)continue;
-            // iOS flat ground: _buildBuildingBatch stores each vertex's Z and its elevation; DaVinci ground_base_vertex
-            // preserveHeight branch draws z = Z - elevation*(1-G), G = 0 with flat ground. Roof = roof - T; wall bottoms
-            // = Z - T (or 0, see part.base), the part below the flat ground hidden (clamp at 0 below).
-            const double roof=(double(part.roof)-part.base)*metres;
+            // iOS: _buildBuildingBatch stores each vertex's Z and its elevation; DaVinci ground_base_vertex preserveHeight
+            // draws Z - elevation*(1-G) (solid.vert). Roof/top vertices: elevation T. Footprint vertices: T, or their own Z
+            // when T >= the section MAX (_getBuildingTerrainElevation returned false), i.e. exactly on the ground.
+            const double roof=absolute(part.roof),T=absolute(part.base);const bool ownZ=part.base>=part.top;
             thread_local TessPool pool;pool.reset(); // previous roof's tesselator is already deleted
             auto alloc=pool.alloc();
             std::unique_ptr<TESStesselator,decltype(&tessDeleteTess)> tess(tessNewTess(&alloc),tessDeleteTess);
@@ -118,7 +121,7 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
             const TESSreal normal[]={0,0,1};
             if(!tessTesselate(tess.get(),TESS_WINDING_NONZERO,TESS_POLYGONS,3,2,normal))throw DecodeError("roof tessellation status "+std::to_string(tessGetStatus(tess.get())));
             const auto base=static_cast<std::uint32_t>(out.vertices.size());const auto* xyOut=tessGetVertices(tess.get());
-            for(int i=0;i<tessGetVertexCount(tess.get());++i)emit(b,xyOut[i*2],xyOut[i*2+1],roof,0,0);
+            for(int i=0;i<tessGetVertexCount(tess.get());++i)emit(b,xyOut[i*2],xyOut[i*2+1],roof,T,false,0,0);
             const auto* elements=tessGetElements(tess.get());
             for(int i=0;i<tessGetElementCount(tess.get());++i)for(unsigned j=0;j<3;++j) {
                 const auto index=elements[i*3+j];if(index==TESS_UNDEF||index<0||index>=tessGetVertexCount(tess.get()))throw DecodeError("roof output index");
@@ -126,9 +129,9 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
             }
             for(const auto& ring:part.rings)if(ring.size()>=3)for(std::size_t i=0;i<ring.size();++i) {
                 const auto& a=ring[i];const auto& c=ring[(i+1)%ring.size()];const float dx=c.x-a.x,dy=c.y-a.y,len=std::hypot(dx,dy);if(!(len>0))continue;
-                const double za=std::clamp((double(a.z)-part.base)*metres,0.0,roof),zc=std::clamp((double(c.z)-part.base)*metres,0.0,roof);
-                const auto p=emit(b,a.x,a.y,za,dy/len,-dx/len);emit(b,c.x,c.y,zc,dy/len,-dx/len);
-                emit(b,a.x,a.y,roof,dy/len,-dx/len);emit(b,c.x,c.y,roof,dy/len,-dx/len);
+                const double za=absolute(a.z),zc=absolute(c.z);
+                const auto p=emit(b,a.x,a.y,za,ownZ?za:T,true,dy/len,-dx/len);emit(b,c.x,c.y,zc,ownZ?zc:T,true,dy/len,-dx/len);
+                emit(b,a.x,a.y,roof,T,false,dy/len,-dx/len);emit(b,c.x,c.y,roof,T,false,dy/len,-dx/len);
                 for(auto index:{p,p+1,p+2,p+2,p+1,p+3})out.indices.push_back(index);
             }
         }

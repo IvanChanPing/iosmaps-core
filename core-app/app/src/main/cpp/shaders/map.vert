@@ -11,6 +11,7 @@ layout(push_constant) uniform Push {
 } pc;
 layout(location = 0) in vec2 position;
 layout(location = 1) in vec2 normal;
+layout(location = 2) in vec2 height;   // binding 1: x = street-ground metres / heightMetres (SNORM); 0 elsewhere (view.z = 0)
 layout(location = 0) out float stripePhase;
 layout(location = 1) out vec2 regionUV;
 void main() {
@@ -25,5 +26,8 @@ void main() {
     // normal is the miter direction stored at half length (miter <= 2), hence * 2.
     p += vec2(normal.x, -normal.y) * 2.0 * pc.line.z * pc.line.xy;
     p.y *= pc.view.x;
+    // iOS terrain-on street ground (DaVinci ground_base_vertex, preserveHeight 0: z = localZ * T * G * W): lifted like
+    // solid.vert, view.z = heightMetres * G * logical pixels per metre for street-detail tiles, 0 for every other draw.
+    p.y -= height.x * pc.view.z * pc.line.y * pc.view.y;
     gl_Position = vec4(pc.rotation.x * p.x + pc.rotation.y * p.y, pc.rotation.z * p.x + pc.rotation.w * p.y, 0.0, 1.0);
 }

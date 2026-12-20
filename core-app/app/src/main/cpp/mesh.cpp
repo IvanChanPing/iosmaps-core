@@ -2,6 +2,7 @@
 #include "mesh.hpp"
 #include "third_party/meshoptimizer/meshoptimizer.h"
 #include <algorithm>
+#include <type_traits>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -66,6 +67,10 @@ std::int16_t q16(float v) { return static_cast<std::int16_t>(std::lrint(std::cla
 void pushVertex(TileMesh& m, float x, float y, float nx, float ny) {
     // Normals are stored halved (miter length <= 2); map.vert multiplies by 2.
     m.vertices.push_back({q16((x - m.quant[2]) / m.quant[0]), q16((y - m.quant[3]) / m.quant[1]), q16(nx / 2), q16(ny / 2)});
+}
+// Street-ground height of the vertex just pushed (TileMesh::heights, 2 SNORM16 per vertex). m.heightMetres set first.
+void pushHeight(TileMesh& m, float metres) {
+    m.heights.push_back(q16(metres / m.heightMetres)); m.heights.push_back(0);
 }
 
 // Distinct attribute lists + style resolution cache for one build.
@@ -256,6 +261,8 @@ template<class Mesh> void partitionDomain(Mesh& m) {
         return;
     }
     decltype(m.vertices) vertices;
+    std::vector<std::int16_t> heights;   // TileMesh street-ground heights follow their vertex (2 per vertex)
+    constexpr bool kHeights = std::is_same_v<Mesh, TileMesh>;
     std::unordered_map<std::uint32_t, std::uint32_t> local;
     m.chunks.clear();
     for (std::size_t i = 0; i < m.indices.size(); i += 3) {
@@ -274,12 +281,15 @@ template<class Mesh> void partitionDomain(Mesh& m) {
             if (it == local.end()) {
                 it = local.emplace(original, static_cast<std::uint32_t>(local.size())).first;
                 vertices.push_back(m.vertices[original]);
+                if constexpr (kHeights) if (!m.heights.empty())
+                    heights.insert(heights.end(), m.heights.begin() + 2 * original, m.heights.begin() + 2 * original + 2);
             }
             m.indices[i + j] = it->second;
         }
         m.chunks.back().count += 3;
     }
     m.vertices = std::move(vertices);
+    if constexpr (kHeights) if (!m.heights.empty()) m.heights = std::move(heights);
 }
 void partitionMesh(TileMesh& m) { partitionDomain(m); }
 void partitionMesh(SolidMesh& m) { partitionDomain(m); }
@@ -427,7 +437,7 @@ void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, con
                         int orderZoom, Interner& interner, TileMesh& evidence,
                         std::uint32_t ground, std::uint32_t requireKey) {
     const auto shapes = shapesByFeature(layer);
-    std::vector<float> pts, nrm;
+    std::vector<float> pts, nrm, zs;   // zs: per-point street-ground metres when layer.z is given (style-58 lanes)
     for (const auto& c : candidates(layer, shapes, sheet, orderZoom, interner, evidence, ground, requireKey)) {
         MeshFeature f;
         f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
@@ -435,10 +445,12 @@ void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, con
         for (const auto s : shapes[c.feature]) {
             const auto& r = layer.shapes[s];
             const float* p = layer.xy.data() + 2 * std::size_t{r.start};
-            pts.clear();
+            const float* pz = layer.z.empty() ? nullptr : layer.z.data() + r.start;
+            pts.clear(); zs.clear();
             for (std::uint32_t i = 0; i < r.count; ++i) {   // drop repeated points (zero-length segments)
                 if (pts.size() >= 2 && pts[pts.size() - 2] == p[2 * i] && pts.back() == p[2 * i + 1]) continue;
                 pts.push_back(p[2 * i]); pts.push_back(p[2 * i + 1]);
+                if (pz) zs.push_back(pz[i]);
             }
             const std::size_t n = pts.size() / 2;
             if (n < 2) continue;
@@ -464,7 +476,9 @@ void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, con
                     }
                 }
                 pushVertex(m, pts[2 * i], pts[2 * i + 1], mx, my);
+                if (pz) pushHeight(m, zs[i]);
                 pushVertex(m, pts[2 * i], pts[2 * i + 1], -mx, -my);
+                if (pz) pushHeight(m, zs[i]);
             }
             for (std::uint32_t i = 0; i + 1 < n; ++i) {
                 const std::uint32_t a = first + 2 * i;   // a = left, a+1 = right, a+2 / a+3 = next point
@@ -530,6 +544,15 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
     for (float v : positions) if (!std::isfinite(v)) throw style::StyleError("detail: nonfinite position");
     setQuant(m, positions);
     positions.clear(); positions.shrink_to_fit();
+    // iOS terrain-on (owner 2026-12-20): street ground keeps its source height. Metres = local Z * z_div (dv3d.hpp), the same
+    // absolute datum as style-73 building Z (Codex verify_building_datum 2026-12-05). One SNORM scale per tile.
+    float maxMetres = 0;
+    for (const auto& s : surfaces) {
+        for (float z : s.triangle_z) maxMetres = std::max(maxMetres, std::abs(z * s.z_div));
+        for (const auto& lineZ : s.line_z) for (float z : lineZ) maxMetres = std::max(maxMetres, std::abs(z * s.z_div));
+    }
+    if (!std::isfinite(maxMetres) || maxMetres > 1e5f) throw style::StyleError("detail: invalid height");
+    m.heightMetres = std::max(1.f, maxMetres);
     Interner interner;
     for (std::size_t source = 0; source < surfaces.size(); ++source) {
         const auto& s = surfaces[source];
@@ -540,10 +563,13 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         const bool crosswalk = material && *material == 11;
         if (!s.lines.empty()) {
             lanes.attrs.push_back(attrs);
-            for (const auto& line : s.lines) {
+            for (std::size_t j = 0; j < s.lines.size(); ++j) {
+                const auto& line = s.lines[j];
                 lanes.shapes.push_back({static_cast<std::uint32_t>(lanes.xy.size() / 2), static_cast<std::uint32_t>(line.size() / 2)});
                 lanes.shapeAttrs.push_back(static_cast<std::uint32_t>(lanes.attrs.size() - 1));
                 lanes.xy.insert(lanes.xy.end(), line.begin(), line.end());
+                const bool hasZ = j < s.line_z.size() && s.line_z[j].size() * 2 == line.size();
+                for (std::size_t k = 0; k < line.size() / 2; ++k) lanes.z.push_back(hasZ ? s.line_z[j][k] * s.z_div : 0.f);
             }
         }
         if (s.triangles.empty()) continue;
@@ -555,9 +581,11 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
         f.style = matched; f.attrs = interner.of(std::move(client)); f.source = static_cast<std::uint32_t>(source);
         f.rings = static_cast<std::uint32_t>(s.triangles.size() / 6);
+        const bool hasZ = s.triangle_z.size() * 2 == s.triangles.size();
         for (std::size_t i = 0; i < s.triangles.size(); i += 2) {
             m.indices.push_back(static_cast<std::uint32_t>(m.vertices.size()));
             pushVertex(m, s.triangles[i], s.triangles[i + 1], 0, 0);
+            pushHeight(m, hasZ ? s.triangle_z[i / 2] * s.z_div : 0.f);
         }
         f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
         st->features.push_back(f);
@@ -578,14 +606,21 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
     }
     appendRoadGeometry(m, *st, lanes, *sheet, orderZoom, interner, m);
     st->stripes.resize(st->features.size());
+    if (m.heights.size() != 2 * m.vertices.size()) throw style::StyleError("detail: height per vertex");
     if (!m.indices.empty()) {
+        // Merge only vertices equal in BOTH streams: a raised deck and the street under it share XY, not height.
         std::vector<unsigned int> remap(m.vertices.size());
-        const auto count = meshopt_generateVertexRemap(remap.data(), m.indices.data(), m.indices.size(),
-                                                       m.vertices.data(), m.vertices.size(), sizeof(MeshVertex));
+        const meshopt_Stream streams[] = {{m.vertices.data(), sizeof(MeshVertex), sizeof(MeshVertex)},
+                                          {m.heights.data(), 4, 4}};
+        const auto count = meshopt_generateVertexRemapMulti(remap.data(), m.indices.data(), m.indices.size(),
+                                                            m.vertices.size(), streams, 2);
         std::vector<MeshVertex> compact(count);
+        std::vector<std::int16_t> compactHeights(2 * count);
         meshopt_remapVertexBuffer(compact.data(), m.vertices.data(), m.vertices.size(), sizeof(MeshVertex), remap.data());
+        meshopt_remapVertexBuffer(compactHeights.data(), m.heights.data(), m.vertices.size(), 4, remap.data());
         meshopt_remapIndexBuffer(m.indices.data(), m.indices.data(), m.indices.size(), remap.data());
         m.vertices = std::move(compact);
+        m.heights = std::move(compactHeights);
     }
     finishMesh(m, std::move(st), interner);
     return m;
@@ -848,7 +883,9 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // other kinds are unchanged and still read; a version-2 base file is refused (the caller rebuilds it).
 // Version 4 (2026-12-20): building (kind 3) solid meshes use the iOS section base (solid_mesh.cpp part.base); older
 // building files are refused and rebuilt, other kinds of version 2/3 still read.
-constexpr std::uint32_t kVersion = 4;
+// Version 5 (2026-12-20, iOS terrain-on): street-detail (kind 2) files carry f32 heightMetres + 2 SNORM16 heights per vertex
+// after the vertices; building SolidVertex grew to 16 bytes (absolute z + section base). Older kind 2/3 files are refused.
+constexpr std::uint32_t kVersion = 5;
 struct Header {
     char magic[4];
     std::uint32_t version, kind;
@@ -891,6 +928,11 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
     h.chunks = static_cast<std::uint32_t>(mesh.chunks.size());
     w.put(&h, sizeof h);
     w.put(mesh.vertices.data(), mesh.vertices.size() * sizeof(MeshVertex));
+    if (st.kind == 2) {
+        if (mesh.heights.size() != 2 * mesh.vertices.size()) { error = "detail heights missing"; return false; }
+        w.put(&mesh.heightMetres, 4);
+        w.put(mesh.heights.data(), mesh.heights.size() * 2);
+    }
     if (h.indexSize == 2) {
         for (const auto i : mesh.indices) { const auto s = static_cast<std::uint16_t>(i); w.put(&s, 2); }
     } else {
@@ -986,10 +1028,11 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 3 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
-    const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + std::uint64_t{h.indices} * h.indexSize +
+    const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + (kind == 2 ? 4 + std::uint64_t{h.vertices} * 4 : 0) +
+                               std::uint64_t{h.indices} * h.indexSize +
                                std::uint64_t{h.features} * sizeof(DiskFeature) + std::uint64_t{h.chunks} * 12 +
                                std::uint64_t{h.attrs} * 8;
     if (need > r.left) { error = "truncated"; return false; }
@@ -1003,6 +1046,11 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     out.featuresIn = h.featuresIn; out.unmatched = h.unmatched; out.rings = h.rings; out.segments = h.segments;
     out.vertices.resize(h.vertices);
     r.get(out.vertices.data(), out.vertices.size() * sizeof(MeshVertex));
+    if (kind == 2) {
+        out.heights.resize(2 * std::size_t{h.vertices});
+        if (!r.get(&out.heightMetres, 4) || !r.get(out.heights.data(), out.heights.size() * 2)) { error = "truncated heights"; return false; }
+        if (!std::isfinite(out.heightMetres) || !(out.heightMetres > 0)) { error = "invalid height scale"; return false; }
+    }
     out.indices.resize(h.indices);
     for (auto& i : out.indices) {
         // Header validation admits UInt16 only; consume the checked value, never an unwritten output parameter.

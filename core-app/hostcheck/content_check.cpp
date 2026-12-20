@@ -28,9 +28,9 @@ void roundtrip(const TileMesh& m,const char* path){
     require(std::memcmp(m.vertices.data(),loaded.vertices.data(),m.vertices.size()*sizeof(MeshVertex))==0,"footprint disk vertices");
     const auto indices=m.indices;
     for(int z:{12,16,19,14,19}){const auto a=styleMesh(*m.style,z),b=styleMesh(*loaded.style,z);require(a.batches.size()==b.batches.size(),"footprint disk styles");}
-    require(indices==m.indices&&m.gpuBytes()==m.solidOffset()+m.solid.vertices.size()*12+m.solid.indices.size()*2,"building zoom rebuilt or expanded");
+    require(indices==m.indices&&m.gpuBytes()==m.solidOffset()+m.solid.vertices.size()*sizeof(SolidVertex)+m.solid.indices.size()*2,"building zoom rebuilt or expanded");
     require(loaded.solid.indices==m.solid.indices&&loaded.solid.heightScale==m.solid.heightScale&&loaded.solid.vertices.size()==m.solid.vertices.size(),"solid cache dimensions");
-    require(std::memcmp(loaded.solid.vertices.data(),m.solid.vertices.data(),m.solid.vertices.size()*12)==0,"solid cache bytes");
+    require(std::memcmp(loaded.solid.vertices.data(),m.solid.vertices.data(),m.solid.vertices.size()*sizeof(SolidVertex))==0,"solid cache bytes");
     require(loaded.solid.runs.size()==m.solid.runs.size(),"solid materials lost");
     for(std::size_t i=0;i<m.solid.runs.size();++i)require(loaded.solid.runs[i].material==m.solid.runs[i].material,"solid material identity changed");
 }

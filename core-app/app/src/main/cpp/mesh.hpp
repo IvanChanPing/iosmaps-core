@@ -90,8 +90,11 @@ struct MeshChunk { std::uint32_t first = 0, count = 0, vertexOffset = 0; };
 // Invocation: source73 worker/cache/Vulkan. Contract: 12-byte vertices, two-byte XYZ, shared UInt16 domains;
 // normal(0,0) identifies roofs, other normals are vertical walls. RGB alpha0 selects native standard-map colour.
 // Verification: Actions courtyard/height/cache assertions and actual 3D tour captures; no display-time mesh work.
-struct SolidVertex { std::int16_t x,y,z; std::int8_t nx,ny; std::uint8_t r,g,b,a; };
-static_assert(sizeof(SolidVertex)==12,"compact building vertex");
+// z = ABSOLUTE source height, base = the section's iOS terrain elevation T (same SNORM scale, SolidMesh::heightScale);
+// iOS DaVinci ground_base_vertex preserveHeight draws z - base*(1 - G) (solid.vert). bottom = 127 on footprint (wall
+// bottom) vertices: solid.vert keeps them at or above the ground there (G * z), as iOS's depth-tested ground hides the rest.
+struct SolidVertex { std::int16_t x,y,z,base; std::int8_t nx,ny; std::uint8_t r,g,b,a; std::int8_t bottom,pad; };
+static_assert(sizeof(SolidVertex)==16,"building vertex with iOS section base");
 struct SolidRun { std::uint32_t first=0,count=0; std::uint64_t material=0; };
 struct SolidMesh {
     std::vector<SolidVertex> vertices;
@@ -104,6 +107,10 @@ struct TileMesh {
     std::shared_ptr<const MeshStyle> style;
     float quant[4] = {1, 1, 0, 0};                  // tile unit = q * quant[0|1] + quant[2|3], q = int16 / 32767
     std::vector<MeshVertex> vertices;
+    // Street-detail ground heights (kind 2 only, else empty): two SNORM16 per vertex (height, 0), metres = h * heightMetres.
+    // Source = style-58 ch100 triangle_z / line_z (absolute, same datum as buildings). GPU binding 1 (map.vert location 2).
+    std::vector<std::int16_t> heights;
+    float heightMetres = 0;
     std::vector<std::uint32_t> indices;             // widened CPU storage of chunk-local UInt16 values
     std::vector<MeshChunk> chunks;
     SolidMesh solid;
@@ -117,7 +124,7 @@ struct TileMesh {
     std::uint32_t baseLineFeatures = 0, baseLineUnmatched = 0;
     std::vector<std::string> unmatchedBaseLines;
     bool smallIndices() const { return true; }       // partitioned at build time, never widened on the GPU
-    std::size_t flatBytes() const { return vertices.size()*sizeof(MeshVertex)+indices.size()*2; }
+    std::size_t flatBytes() const { return vertices.size()*sizeof(MeshVertex)+heights.size()*2+indices.size()*2; }
     std::size_t solidOffset() const { return solid.vertices.empty()?flatBytes():(flatBytes()+15)&~std::size_t{15}; }
     std::size_t gpuBytes() const { return solidOffset()+solid.vertices.size()*sizeof(SolidVertex)+solid.indices.size()*2; }
 };

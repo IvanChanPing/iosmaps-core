@@ -305,6 +305,9 @@ private:
         VkDeviceSize solidVertexOffset=0,solidIndexOffset=0;
         std::size_t solidIndexCount=0;
         float heightScale=1;
+        // Street-detail ground heights (TileMesh::heights) at heightOffset, binding 1; heightMetres 0 = tile has none.
+        VkDeviceSize heightOffset=0;
+        float heightMetres=0;
         std::map<int, std::shared_ptr<const PreparedBatches>> styled; // exact zoom; identical draws share bounds/index, at most4 keys
         std::size_t vertexCount = 0, indexCount = 0;
         std::uint64_t lastFrame = 0;                // frame number that last drew it (set at upload: protected 2 frames)
@@ -344,6 +347,9 @@ private:
     std::size_t styleFrames_ = 0, styleMixedFrames_ = 0;
     int lastFrameZoom_ = -1;
     float density_ = 1.f;
+    // iOS terrain-on factor G = e * g * f for this frame (Tile::Transform field 9): street-detail ground lift and building
+    // base. e = street-detail layer fade (OURS staging until the coarse ground is raised too), g = groundElevationScale, f = 1.
+    float terrainG_ = 0.f;
     std::string description_;
 };
 }  // namespace iosmaps::core

@@ -531,11 +531,16 @@ bool VkRenderer::createPipelines(std::string& error) {
     }
     // MeshVertex (mesh.hpp): 8 bytes = position + direction, each two 16-bit signed normalized integers. R16G16_SNORM must
     // support VERTEX_BUFFER on every Vulkan device (spec "Mandatory Format Support: 16-bit Components").
-    VkVertexInputBindingDescription binding{0, sizeof(MeshVertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription attrs[2] = {{0, 0, VK_FORMAT_R16G16_SNORM, 0}, {1, 0, VK_FORMAT_R16G16_SNORM, 4}};
+    // Binding 1 = street-ground height pair (TileMesh::heights, R16G16_SNORM, 4 bytes per vertex); tiles without heights bind
+    // their own vertex data there and push view.z = 0, so the lift is exactly zero (map.vert).
+    VkVertexInputBindingDescription bindings[2] = {{0, sizeof(MeshVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                   {1, 4, VK_VERTEX_INPUT_RATE_VERTEX}};
+    VkVertexInputBindingDescription& binding = bindings[0];
+    VkVertexInputAttributeDescription attrs[3] = {{0, 0, VK_FORMAT_R16G16_SNORM, 0}, {1, 0, VK_FORMAT_R16G16_SNORM, 4},
+                                                  {2, 1, VK_FORMAT_R16G16_SNORM, 0}};
     VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vin.vertexBindingDescriptionCount = 1; vin.pVertexBindingDescriptions = &binding;
-    vin.vertexAttributeDescriptionCount = 2; vin.pVertexAttributeDescriptions = attrs;
+    vin.vertexBindingDescriptionCount = 2; vin.pVertexBindingDescriptions = bindings;
+    vin.vertexAttributeDescriptionCount = 3; vin.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vp.viewportCount = 1; vp.scissorCount = 1;
@@ -661,10 +666,11 @@ bool VkRenderer::createPipelines(std::string& error) {
         r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, sky ? &skyStarsPipe_ : &skyAtmoPipe_);
     }
     // Same attachment/layout ownership; only the immutable solid vertex domain and depth policy differ.
-    binding.stride=sizeof(SolidVertex);
-    VkVertexInputAttributeDescription solidAttrs[]={{0,0,VK_FORMAT_R16G16_SNORM,0},{1,0,VK_FORMAT_R16_SNORM,4},
-        {2,0,VK_FORMAT_R8G8_SNORM,6},{3,0,VK_FORMAT_R8G8B8A8_UNORM,8}};
-    vin.vertexAttributeDescriptionCount=4;vin.pVertexAttributeDescriptions=solidAttrs;
+    binding.stride=sizeof(SolidVertex);vin.vertexBindingDescriptionCount=1;   // solid: one 16-byte stream, no height binding
+    // SolidVertex: x,y | z,base | nx,ny | r,g,b,a | bottom,pad (mesh.hpp).
+    VkVertexInputAttributeDescription solidAttrs[]={{0,0,VK_FORMAT_R16G16_SNORM,0},{1,0,VK_FORMAT_R16G16_SNORM,4},
+        {2,0,VK_FORMAT_R8G8_SNORM,8},{3,0,VK_FORMAT_R8G8B8A8_UNORM,10},{4,0,VK_FORMAT_R8G8_SNORM,14}};
+    vin.vertexAttributeDescriptionCount=5;vin.pVertexAttributeDescriptions=solidAttrs;
     stages[0].module=modules.m[2];stages[1].module=modules.m[3];
     if(r==VK_SUCCESS)r=make(4,&solidPipe_);
     // Items 11-13: the same depth-tested solid state with solid_globe.vert and the globe record layout.
@@ -938,7 +944,9 @@ bool VkRenderer::uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, in
     t.styled[styleZoom] = sharePreparedBatches(std::move(batches), id.layer == 3, t.styled);
     t.indexType = mesh->smallIndices() ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     const VkDeviceSize vertexBytes = mesh->vertices.size() * sizeof(MeshVertex);   // multiple of 8: indices stay aligned
-    t.indexOffset = vertexBytes;
+    const VkDeviceSize heightBytes = mesh->heights.size() * 2;                     // 4 per vertex, keeps 2-byte index alignment
+    t.heightOffset = vertexBytes; t.heightMetres = mesh->heights.empty() ? 0.f : mesh->heightMetres;
+    t.indexOffset = vertexBytes + heightBytes;
     t.solidVertexOffset=mesh->solidOffset();t.solidIndexOffset=t.solidVertexOffset+mesh->solid.vertices.size()*sizeof(SolidVertex);
     const VkDeviceSize bytes = mesh->gpuBytes();
     std::size_t batchCount = 0;
@@ -964,11 +972,12 @@ bool VkRenderer::uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, in
         }
         auto* out = static_cast<std::uint8_t*>(mapped);
         std::memcpy(out, mesh->vertices.data(), vertexBytes);
+        if (heightBytes) std::memcpy(out + t.heightOffset, mesh->heights.data(), heightBytes);
         if (t.indexType == VK_INDEX_TYPE_UINT16) {
-            auto* idx = reinterpret_cast<std::uint16_t*>(out + vertexBytes);
+            auto* idx = reinterpret_cast<std::uint16_t*>(out + t.indexOffset);
             for (std::size_t i = 0; i < mesh->indices.size(); ++i) idx[i] = static_cast<std::uint16_t>(mesh->indices[i]);
         } else {
-            std::memcpy(out + vertexBytes, mesh->indices.data(), mesh->indices.size() * 4);
+            std::memcpy(out + t.indexOffset, mesh->indices.data(), mesh->indices.size() * 4);
         }
         if(!mesh->solid.vertices.empty()) {
             std::memcpy(out+t.solidVertexOffset,mesh->solid.vertices.data(),mesh->solid.vertices.size()*sizeof(SolidVertex));
@@ -1258,6 +1267,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         rotationFor(transform_, push.rotation);
         push.line[0] = 2.f / w; push.line[1] = 2.f / h;
         push.view[0]=camera_.groundCos();push.view[1]=camera_.oblique?0.7071067811865475f:0.f;
+        // iOS terrain-on factor G = e * g * f (Tile::Transform field 9; VectorKit ElevationLogic runBeforeLayout: g =
+        // groundElevationScale at the iOS zoom, f = 1 unflattened). e: iOS animates it over 0.5 s; OURS staging = the
+        // street-detail layer fade (0.5 s), so ground and buildings rise only where raised street ground draws. Globe: 0.
+        terrainG_ = globeOn_ ? 0.f : layerFades_[0].alpha *
+            ground::groundElevationScale(globe::iosZoom(camera_.zoom + camera_.zoomShift, camera_.widthPx, camera_.density));
         // Globe ground (F2): the background colour on the ellipsoid before any tile draws, so land without a polygon is
         // not the black space clear (phone build 2). One full-screen triangle; the map draws below re-push their own state.
         // Globe sky (S2): atmosphere ring then stars, before the ground (iOS pushes the atmosphere item, then stars).
@@ -1423,8 +1437,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         const auto use = [&](const Live& l) {
             if (current == &l) return;
             current = &l;
-            VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(f.cmd, 0, 1, &l.tile->buffer, &offset);
+            // Binding 1 = the tile's street-ground heights, or its own vertex bytes when it has none (lift pushed as 0).
+            const VkBuffer buffers[2] = {l.tile->buffer, l.tile->buffer};
+            const VkDeviceSize offsets[2] = {0, l.tile->heightMetres > 0 ? l.tile->heightOffset : 0};
+            vkCmdBindVertexBuffers(f.cmd, 0, 2, buffers, offsets);
             vkCmdBindIndexBuffer(f.cmd, l.tile->buffer, l.tile->indexOffset, l.tile->indexType);
             setScissor(l.scissor);
             const float* q = l.tile->quant;
@@ -1448,6 +1464,14 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             const float* t = l.item->transform;
             push.transform[0] = t[0] * q[0]; push.transform[1] = t[1] * q[1];
             push.transform[2] = t[0] * q[2] + t[2]; push.transform[3] = t[1] * q[3] + t[3];
+            // iOS terrain-on street ground (map.vert): view.z = heightMetres * G * logical pixels per metre at this tile's
+            // latitude (the same metre scale as the 3D-building pass below); 0 for tiles without heights.
+            push.view[2] = 0.f;
+            if (l.tile->heightMetres > 0 && terrainG_ > 0) {
+                const double n = std::exp2(l.item->id.key.z);
+                const double metres = 40075016.686 / n / std::cosh(3.141592653589793 * (1 - 2 * (l.item->id.key.y + 0.5) / n));
+                push.view[2] = static_cast<float>(l.tile->heightMetres * terrainG_ * camera_.pixelsPerWorld() / n / metres);
+            }
         };
         const auto drawBatch = [&](const DrawBatch& b,bool claim=false) {
             if(b.bounded&&!globeOn_){
@@ -1546,8 +1570,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // stencil, zero normals = plain fill). Same record/horizon as the tile, so it follows its patch exactly.
             if (globeOn_) {
                 use(l);   // record index, scissor and tile scale of this tile
-                VkDeviceSize offset = 0;
-                vkCmdBindVertexBuffers(f.cmd, 0, 1, &globeGridBuffer_, &offset);
+                const VkBuffer gridBuffers[2] = {globeGridBuffer_, globeGridBuffer_};
+                const VkDeviceSize gridOffsets[2] = {0, 0};   // binding 1 unused by map_globe.vert
+                vkCmdBindVertexBuffers(f.cmd, 0, 2, gridBuffers, gridOffsets);
                 vkCmdBindIndexBuffer(f.cmd, globeGridBuffer_, kGlobeGridIndexOffset, VK_INDEX_TYPE_UINT16);
                 current = nullptr;   // the next use(l) rebinds the tile's own buffers
                 if (globeLinePipe_ != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, globeLinePipe_); bound = globeLinePipe_; }
@@ -1664,6 +1689,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 vkCmdBindVertexBuffers(f.cmd,0,1,&l.tile->buffer,&l.tile->solidVertexOffset);
                 vkCmdBindIndexBuffer(f.cmd,l.tile->buffer,l.tile->solidIndexOffset,VK_INDEX_TYPE_UINT16);
                 push.view[2]=static_cast<float>(l.tile->heightScale*pixelsPerMetre(l.item->id));push.view[3]=static_cast<float>(1/depthRange);
+                push.stripe[0]=terrainG_;push.stripe[1]=push.stripe[2]=push.stripe[3]=0.f;   // solid.vert G
+
                 std::uint32_t color=0xffd8d5cfu;
                 for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover){color=b.argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;

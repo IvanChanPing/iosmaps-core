@@ -24,6 +24,7 @@ struct ShapeLayer {
     std::vector<ShapeRange> shapes;               // point ranges into xy (start/count in points)
     std::vector<std::uint32_t> shapeAttrs;        // per shape: index into attrs; 0 = no feature (empty list)
     std::vector<AttrList> attrs;                  // attrs[0] is always the empty list
+    std::vector<float> z;                         // optional: one height in metres per xy point (style-58 lane strips only)
 };
 struct VectorTile {
     // Purpose: preserve Apple's label references rather than recover names from geometry.

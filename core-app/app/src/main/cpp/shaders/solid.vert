@@ -7,13 +7,19 @@ layout(push_constant) uniform Push {
     vec4 transform; vec4 rotation; vec4 color; vec4 line; vec4 stripe; vec4 view;
 } pc;
 layout(location=0) in vec2 position;
-layout(location=1) in float elevation;
+layout(location=1) in vec2 elevation;   // x = absolute Z, y = section base T (SNORM, metres = value * heightScale)
 layout(location=2) in vec2 normal;
 layout(location=3) in vec4 rgb;
+layout(location=4) in vec2 footprint;   // x = 1 on wall-bottom vertices
 layout(location=0) out vec4 faceColor;
 void main() {
     vec2 p=position*pc.transform.xy+pc.transform.zw;
-    float height=elevation*pc.view.z;
+    // iOS DaVinci ground_base_vertex preserveHeight (IR 458-473): z = Z - T*(1 - G), G = pc.stripe.x = e*g*f (terrain-on).
+    // Wall bottoms stay at or above the ground under them (G*Z): iOS hides the rest behind its depth-tested ground.
+    float G=pc.stripe.x;
+    float h=elevation.x-elevation.y*(1.0-G);
+    if(footprint.x>0.5)h=max(h,G*elevation.x);
+    float height=h*pc.view.z;
     // View distance = +Yup*sin(pitch)-Z*cos(pitch); p.y is Ydown, so both terms are negative.
     // Keeping this sign distinct from screenY prevents roofs and walls collapsing onto one depth plane at45degrees.
     float depth=0.5+(-p.y/pc.line.y*pc.view.y-height*pc.view.x)*pc.view.w;

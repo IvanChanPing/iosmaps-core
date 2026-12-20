@@ -24,9 +24,10 @@ struct TileRecord {
 };
 layout(std430, set = 0, binding = 0) readonly buffer Records { vec4 horizon; TileRecord records[]; };
 layout(location = 0) in vec2 position;
-layout(location = 1) in float elevation;
+layout(location = 1) in vec2 elevationBase;   // x = absolute Z, y = section base T (16-byte SolidVertex, solid.vert)
 layout(location = 2) in vec2 normal;
 layout(location = 3) in vec4 rgb;
+layout(location = 4) in vec2 footprint;       // x = 1 on wall-bottom vertices
 layout(location = 0) out vec4 faceColor;
 
 vec4 bernstein(float t) {
@@ -46,6 +47,10 @@ void main() {
                    bv.z * r.controls[4 * i + 2].xyz + bv.w * r.controls[4 * i + 3].xyz;
         P += bu[i] * row;
     }
+    // Globe ground is not raised (terrain-on step 1 covers street-detail ground only): G = 0 here, i.e. Z - T with wall
+    // bottoms cut at the flat ground, the same placement as solid.vert at G = 0.
+    float elevation = elevationBase.x - elevationBase.y;
+    if (footprint.x > 0.5) elevation = max(elevation, 0.0);
     vec4 clip = r.mvp * vec4(P, 1.0) + pc.stripe * elevation;
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
     float shade = dot(normal, normal) < 0.001 ? 1.08 : 0.62 + 0.22 * abs(normal.y) - 0.08 * normal.x;
