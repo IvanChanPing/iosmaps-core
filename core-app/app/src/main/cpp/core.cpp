@@ -194,6 +194,15 @@ std::uint64_t markVersion = 0;
 std::uint64_t markImageLogs = 0;
 // Defined with project() below: one lat/lon -> map-surface pixels for a given camera (NaN when not visible).
 void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y);
+// Both building passes and line taps use the same clipping. Flat projection already keeps offscreen points.
+std::vector<float> projectLineWith(const CameraState& c, bool globeOn, const globe::View& view,
+                                   const double* ll, std::size_t count, float margin) {
+    if (globeOn) return globe::projectLineDegrees(view, ll, count, margin);
+    std::vector<float> xy(2 * count);
+    for (std::size_t i = 0; i < count; ++i)
+        projectWith(c, false, view, ll[2*i], ll[2*i+1], xy[2*i], xy[2*i+1]);
+    return xy;
+}
 std::uint64_t renderFrame = 0;     // render-thread frame counter (store bookkeeping)
 Clock::time_point startClock = Clock::now();   // set again in start(); "tile frame ms since start" (charter rule 5)
 // OURS (no iOS source for the count): after this many refusals in a row (401/403/429/5xx) the tile request stops reusing
@@ -2104,9 +2113,8 @@ void renderLoop() {
                 MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = ln.argb;
                 o.hidden = ln.hidden;
                 const std::size_t n = ln.latLon.size() / 2;
-                o.xy.resize(2 * n);
-                for (std::size_t i = 0; i < n; ++i)
-                    projectWith(cam, globeOn, globeView, ln.latLon[2 * i], ln.latLon[2 * i + 1], o.xy[2 * i], o.xy[2 * i + 1]);
+                // Allow the round cap and antialias fringe to finish outside the viewport.
+                o.xy = projectLineWith(cam, globeOn, globeView, ln.latLon.data(), n, o.halfWidth + 2.f);
                 mf.lines.push_back(std::move(o));
             }
             mf.pins.reserve(pinSnap.size());
@@ -2578,6 +2586,15 @@ std::uint64_t project(const double* latLon, std::size_t count, float* xy) {
     if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
     for (std::size_t i = 0; i < count; ++i) projectWith(c, v.globe, view, latLon[2 * i], latLon[2 * i + 1], xy[2 * i], xy[2 * i + 1]);
     return v.id;
+}
+
+std::vector<float> projectLine(const double* ll, std::size_t count, float margin) {
+    const PresentedView v = presentedCopy();
+    const CameraState& c = v.cam;
+    if (!v.id || !(c.widthPx > 0)) return {};
+    globe::View view;
+    if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
+    return projectLineWith(c, v.globe, view, ll, count, margin);
 }
 
 bool unproject(float x, float y, double& lat, double& lon) {

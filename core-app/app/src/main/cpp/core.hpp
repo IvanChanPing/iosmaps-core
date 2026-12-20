@@ -64,6 +64,8 @@ void followTo(double lat, double lon, double zoom, double bearingDeg, double pit
 // project: lat/lon pairs -> screen x/y pairs of the LAST PRESENTED frame (so pins match the pixels on screen); a point that
 // is not visible (behind the globe, outside a tilted view's ground) gets NaN. Returns that frame's id (0 = none presented).
 std::uint64_t project(const double* latLon, std::size_t count, float* xy);
+// Hit testing on the presented frame. Check edge taps against globe_check's crossing with margin in pixels.
+std::vector<float> projectLine(const double* ll, std::size_t count, float margin);
 // unproject: screen point -> lat/lon on the ground of the last presented frame; false off the ground or before any frame.
 bool unproject(float x, float y, double& lat, double& lon);
 // mapCamera: {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last

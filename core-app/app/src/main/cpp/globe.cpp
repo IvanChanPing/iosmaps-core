@@ -483,4 +483,49 @@ void project(const View& v, double lat, double lon, double h, float& px, float& 
     const V nearest = origin + ray*std::clamp(-dot(origin, ray)/dot(ray, ray), 0.0, 1.0);
     visible = dot(nearest, nearest) >= 1-1e-12;
 }
+
+// Used by drawing and taps. globe_check exercises the tilted crossing and offscreen turn.
+std::vector<float> projectLineDegrees(const View& v, const double* latLon, std::size_t count, float margin) {
+    std::vector<float> xy;
+    if (count < 2 || !(v.widthPx > 0 && v.heightPx > 0)) return xy;
+    xy.reserve(2 * count);
+    // Clip the centreline before perspective division. Leave room for the stroke at each edge.
+    const double sx = 1 + 2 * margin / v.widthPx, sy = 1 + 2 * margin / v.heightPx;
+    const V horizon{v.eye[0]/(a*a), v.eye[1]/(a*a), v.eye[2]/(a*a*(1-e2))};
+    struct Point { double x, y, w; std::array<double, 7> distances; };
+    const auto point = [&](std::size_t i) {
+        const V p = ecef(latLon[2*i]*pi/180, latLon[2*i+1]*pi/180);
+        const auto row = [&](int j) { return rowDot(v.viewProj, j, p) + v.viewProj[12+j]; };
+        const double x = row(0), y = row(1), z = row(2), w = row(3);
+        return Point{x, y, w, {sx*w+x, sx*w-x, sy*w+y, sy*w-y, z, w-z, dot(horizon, p)-1}};
+    };
+    Point from = point(0);
+    bool connected = false;
+    for (std::size_t i = 1; i < count; ++i) {
+        const Point to = point(i);
+        double lo = 0, hi = 1;
+        for (std::size_t j = 0; j < from.distances.size(); ++j) {
+            const double u = from.distances[j], b = to.distances[j];
+            if (!std::isfinite(u) || !std::isfinite(b) || (u < 0 && b < 0)) { hi = -1; break; }
+            if (u < 0) lo = std::max(lo, u/(u-b));
+            if (b < 0) hi = std::min(hi, u/(u-b));
+        }
+        const auto mix = [](double x, double y, double t) { return (1-t)*x + t*y; };
+        const auto w = [&](double t) { return mix(from.w, to.w, t); };
+        const auto append = [&](double t) {
+            xy.push_back(float((1 + mix(from.x, to.x, t)/w(t))*v.widthPx/2));
+            xy.push_back(float((1 + mix(from.y, to.y, t)/w(t))*v.heightPx/2));
+        };
+        if (lo <= hi && w(lo) > 0 && w(hi) > 0) {
+            if (!connected || lo > 0) {
+                if (!xy.empty()) xy.insert(xy.end(), {NAN, NAN});
+                append(lo);
+            }
+            append(hi);
+            connected = hi == 1;
+        } else connected = false;
+        from = to;
+    }
+    return xy;
+}
 } // namespace iosmaps::core::globe

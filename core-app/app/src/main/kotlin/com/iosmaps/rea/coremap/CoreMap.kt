@@ -363,8 +363,8 @@ class CoreMap internal constructor(private val context: Context) {
         var best: Polyline? = null; var bestD = Float.MAX_VALUE
         for (pl in polylines) {
             if (!pl.isVisible || !pl.isClickable || pl.points.size < 2) continue
-            val ll = pl.packedPoints(); val pts = FloatArray(ll.size)
-            NativeCore.project(ll, pts)
+            // Tap a visible crossing even when both original endpoints project outside the screen.
+            val pts = NativeCore.projectLine(pl.packedPoints(), slop + pl.width / 2)
             var i = 0
             while (i + 3 < pts.size) {
                 val d = segmentDistance(x, y, pts[i], pts[i + 1], pts[i + 2], pts[i + 3])

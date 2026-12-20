@@ -77,7 +77,10 @@ abstract class ReaActivity : ComponentActivity() {
     private var browseIdle by mutableStateOf(false)
     private var mapTilesLoaded by mutableStateOf(false)
     private var mapMoving by mutableStateOf(false)
-    private val navigating = false   // Google Navigation SDK not ported (see class header)
+    // GO and camera callbacks share this gate. Rotate during guidance to check that preview ETAs stay hidden.
+    private fun isGuiding(trip: com.iosmaps.core.nav.NavTrip.State?) =
+        trip != null && trip.trip != 0L && trip.active && !trip.ended
+    private val navigating get() = isGuiding(com.iosmaps.core.nav.NavTrip.state.value)
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var boundsSettle: Runnable? = null
     private var mapMode by mutableStateOf(MapMode.Explore)
@@ -202,7 +205,11 @@ abstract class ReaActivity : ComponentActivity() {
             Box(Modifier.fillMaxSize().dbgMeasure("MainScreen").dbgDraw("MainScreen").onPlaced { if (!dbgOnce[0]) { dbgOnce[0] = true; FrameTrace.mark("MainScreen compose->first placed ${(System.nanoTime() - dbgBorn) / 1_000_000}ms") } }) {
                 // Live trip (Directions GO): the nav screen replaces the browse chrome until End Route.
                 val trip = com.iosmaps.core.nav.NavTrip.state.collectAsState().value
-                val navigating = trip != null && trip.trip != 0L && trip.active && !trip.ended
+                val navigating = isGuiding(trip)
+                // Preview strokes and ETA bubbles must yield to the depth-tested navigation layer.
+                androidx.compose.runtime.LaunchedEffect(navigating) {
+                    if (navigating || routesHidden) googleMap?.let { drawRoutes(it) }
+                }
                 if (navigating) com.iosmaps.core.nav.NavScreen(onEnd = { Directions.navigationReturned() })
                 else DbgCompose("MainScreen") { MainScreen(
                     mapMode = mapMode,
@@ -461,6 +468,9 @@ abstract class ReaActivity : ComponentActivity() {
         val d = resources.displayMetrics.density
         if (navigating || Directions.hideStaleRoutes) {
             if (!routesHidden) {
+                // Ignore pending fit callbacks so they cannot restart the preview reveal after GO.
+                routeFitSeq++
+                routeFitInFlight = 0
                 routeMotion.clear()
                 routeLines.forEach { it.casing.isVisible = false; it.stroke.isVisible = false; it.label?.isVisible = false }
                 routesHidden = true
@@ -567,7 +577,8 @@ abstract class ReaActivity : ComponentActivity() {
         val mv = mapView ?: return
         val panel = directionsPanelBounds
         val padding = appliedMapPadding
-        if (Directions.place == null || panel == null || padding == null || routeFitPending) {
+        if (navigating || routesHidden || Directions.hideStaleRoutes || Directions.place == null ||
+            panel == null || padding == null || routeFitPending) {
             routeLabelKey = null
             routeLines.forEach { it.label?.isVisible = false }; return
         }

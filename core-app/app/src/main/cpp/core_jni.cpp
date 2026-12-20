@@ -186,6 +186,17 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_iosmaps_core_NativeCore_project(JNIE
     if (n) env->SetFloatArrayRegion(xy, 0, 2 * n, out.data());
     return static_cast<jlong>(id);
 }
+// NativeCore.projectLine returns a variable number of pixel pairs. Offscreen turns add separators (globe_check).
+extern "C" JNIEXPORT jfloatArray JNICALL Java_com_iosmaps_core_NativeCore_projectLine(JNIEnv* env, jobject, jdoubleArray latLon, jfloat margin) {
+    const jsize n = env->GetArrayLength(latLon);
+    std::vector<jdouble> in(static_cast<std::size_t>(n));
+    if (n) env->GetDoubleArrayRegion(latLon, 0, n, in.data());
+    const auto xy = iosmaps::core::projectLine(in.data(), in.size() / 2, margin);
+    const jsize size = static_cast<jsize>(xy.size());
+    jfloatArray out = env->NewFloatArray(size);
+    if (out && size) env->SetFloatArrayRegion(out, 0, size, xy.data());
+    return out;
+}
 // unproject(x, y): {lat, lon}, or null when the point is not on the ground.
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_unproject(JNIEnv* env, jobject, jfloat x, jfloat y) {
     double ll[2];

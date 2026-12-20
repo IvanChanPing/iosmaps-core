@@ -206,13 +206,16 @@ object NavMapLayer {
         val maxD = r.dbl("NAV_ALT_TAP_DP", 24.0) * density
         var best = Double.MAX_VALUE; var pick = -1
         m.alternates.forEachIndexed { k, a ->
-            val ll = DoubleArray(a.size * 2) { if (it % 2 == 0) a.lat[it / 2] else a.lng[it / 2] }
-            val xy = FloatArray(ll.size); NativeCore.project(ll, xy)
-            for (i in 1 until a.size) {
-                val ax = xy[2 * i - 2]; val ay = xy[2 * i - 1]; val bx = xy[2 * i]; val by = xy[2 * i + 1]
-                if (ax.isNaN() || bx.isNaN()) continue
-                val d = segDist(x, y, ax, ay, bx, by)
-                if (d < best) { best = d; if (d <= maxD) pick = k }
+            // Test only painted alternate runs. Tapping the shared blue stretch must keep the active route.
+            val runs = altRuns[k] ?: return@forEachIndexed
+            for (j in runs.indices step 2) {
+                val xy = NativeCore.projectLine(pack(a, runs[j], runs[j + 1]), maxD.toFloat())
+                for (i in 1 until xy.size / 2) {
+                    val ax = xy[2 * i - 2]; val ay = xy[2 * i - 1]; val bx = xy[2 * i]; val by = xy[2 * i + 1]
+                    if (ax.isNaN() || bx.isNaN()) continue
+                    val d = segDist(x, y, ax, ay, bx, by)
+                    if (d < best) { best = d; if (d <= maxD) pick = k }
+                }
             }
         }
         DiagLog.post("iosnav alt tap nearestPx=${best.roundToInt()} pick=$pick alternates=${m.alternates.size}")

@@ -97,6 +97,8 @@ object NativeCore {
     /** [latLon] pairs -> [xy] pairs in map-surface pixels for the last frame on screen; NaN where not visible.
      *  Returns that frame's id (0 = no frame yet); the id changes whenever the map moves. */
     external fun project(latLon: DoubleArray, xy: FloatArray): Long
+    /** Clipped line for hit testing, with NaN pairs separating disjoint runs. */
+    external fun projectLine(latLon: DoubleArray, margin: Float): FloatArray
     /** Map-surface pixel -> {lat, lon} on the ground of the last frame on screen, or null (sky / no frame yet). */
     external fun unproject(x: Float, y: Float): DoubleArray?
     /** {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last frame. */

@@ -792,6 +792,23 @@ void check() {
                     require(!tiles.empty() && tiles.size() <= 400, "tilted selection count " + std::to_string(tiles.size()) + where);
                     if (bearingDeg == 0 && pitchDeg == 75 && z == 16.0) std::cout << "tilt 75 z16 selector tiles=" << tiles.size() << '\n';
                 }
+        // Brooklyn route crossing the view at guidance tilt. Point culling loses the entire stroke.
+        const double route[] = {40.7026055, -73.9923269, 40.7043229, -73.9944898, 40.7026055, -73.9923269};
+        for (double heading : {-46.5, -7.6, 41.6}) {
+            const auto view = globe::makeView(0.5+(route[1]+route[3])/720, mercY((route[0]+route[2])*pi/360),
+                                              18.64, width, height, density, heading*pi/180, 57.9*pi/180);
+            const auto line = globe::projectLineDegrees(view, route, 2, 0);
+            require(line.size() == 4 && std::isfinite(line[0]) && std::isfinite(line[3]), "tilted crossing lost");
+            if (heading == 41.6) {
+                require(std::abs(line[0]-width) < 0.01 && std::abs(line[2]) < 0.01, "route must span both edges");
+                const double half[] = {(route[0]+route[2])/2, (route[1]+route[3])/2, route[2], route[3]};
+                const auto edge = globe::projectLineDegrees(view, half, 2, 12);
+                require(edge.size() == 4 && std::abs(edge[0]-width/2) < 0.01 && std::abs(edge[2]+12) < 0.01,
+                        "partial crossing lost the stroke margin");
+                const auto back = globe::projectLineDegrees(view, route, 3, 0);
+                require(back.size() == 10 && std::isnan(back[4]) && std::isnan(back[5]), "joined across offscreen turn");
+            }
+        }
         // Heading 90: the screen top faces east, so a point east of the centre is above it.
         const auto east = globe::makeView(cx, cy, zoomAt(14), width, height, density, pi/2, 0);
         float ex, ey; bool ev;

@@ -8,6 +8,7 @@
 // selection and the stop rim. It reports geodetic and flat-camera differences.
 #include "camera.hpp"
 #include <cstddef>
+#include <vector>
 
 namespace iosmaps::core::globe {
 struct View {
@@ -101,4 +102,6 @@ void ecefFromLatLon(double lat, double lon, double h, double out[3]);
 // Pixel coordinates remain available off screen for points in front of the camera.
 // OURS: visible includes frustum and ellipsoid occlusion, without label styling.
 void project(const View&, double lat, double lon, double h, float& px, float& py, bool& visible);
+// Ground polyline in degrees -> clipped pixel pairs, NaN pairs separate visible runs.
+std::vector<float> projectLineDegrees(const View&, const double* latLon, std::size_t count, float margin);
 }  // namespace iosmaps::core::globe
