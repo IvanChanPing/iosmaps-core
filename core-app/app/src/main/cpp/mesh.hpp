@@ -32,8 +32,10 @@
 
 namespace iosmaps::core {
 struct LabelData;
-inline constexpr std::size_t kMeshLayers = 6;   // 5 = geolines: globe latitude lines (style 66), globe only
-inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines"};
+// 5 = geolines: globe latitude lines (style 66), globe only. 6 = droads: iOS DaVinci centre-line roads (style 66, with
+// heights), used instead of layer 1 (style 20) in flat-map cells where street detail is demanded (core.cpp daVinciRoads).
+inline constexpr std::size_t kMeshLayers = 7;
+inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads"};
 struct MeshVertex { std::int16_t x, y, nx, ny; };
 static_assert(sizeof(MeshVertex) == 8, "8-byte vertex");
 
@@ -147,6 +149,8 @@ TileMesh buildAreaMesh(const VectorTile& base, std::shared_ptr<const style::Shee
 TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
 // Style-66 GeographicLineType (161) lines only, matched with client GroundMode 1 (mesh.cpp).
 TileMesh buildGeoLineMesh(const VectorTile& lines, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
+// Layer 6: style-66 roads (no key-161 lines) matched with GroundMode 1, per-vertex heights + road labels (kind 6, mesh.cpp).
+TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
 // Purpose: retain source13 point anchors/attrs/names once, including unnamed POIs, without a per-tile GPU allocation.
 // Invocation: local worker/cache; contract:4-byte XY and shared source metadata, colored artwork is a shared atlas.
 // Verification: Actions real source13/cache fixture and actual POI submission counters/screenshots.

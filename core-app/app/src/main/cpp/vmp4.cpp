@@ -76,6 +76,7 @@ void readPool(const std::uint8_t* tile, std::size_t size, const std::vector<Chap
     auto pool = readVertexChapter(bytes.data(), bytes.size(), zoom > 14);
     out.xy = std::move(pool.xy);
     out.shapes = std::move(pool.shapes);
+    out.z = std::move(pool.z);   // style-66 road heights (vertex_pool height tail); empty for every other chapter
     out.shapeAttrs.assign(out.shapes.size(), 0);
     out.attrs.assign(1, AttrList{});
 }

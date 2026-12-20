@@ -19,6 +19,7 @@ public:
     std::uint32_t bits(unsigned width);   // 0..32 bits
     std::uint32_t varuint();              // byte-aligned, at most 10 bytes, low 32 bits kept
     std::uint64_t varuint64();            // full tag31 shield kind, checked unsigned LEB128 representation
+    std::size_t bitPosition() const { return at_; }
 private:
     const std::uint8_t* data_;
     std::size_t bitCount_;
@@ -29,6 +30,11 @@ struct ShapeRange { std::uint32_t start = 0, count = 0; };   // in points
 struct ShapePool {
     std::vector<float> xy;                // x,y pairs in tile units
     std::vector<ShapeRange> shapes;
+    // Road point heights in metres, one per xy point (style-66 DaVinci centre-line roads), empty when the chapter has none.
+    // GeoServices 24B156 decodeVerticesAfterPreamble 0x192f91d94 tail; a shape without heights (Apple FLT_MAX) gets 0, as
+    // md::drape 0x1b69dd4fc passes 0 for a missing point. curvesWithHeights: heights present on a curved chapter (not mapped).
+    std::vector<float> z;
+    bool curvesWithHeights = false;
 };
 
 // fine = the tile's zoom is above 14 (curves flattened to 1/4096 of the tile there, else 1/1024).

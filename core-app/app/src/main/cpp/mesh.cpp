@@ -92,13 +92,16 @@ struct Interner {
 struct Candidate { std::uint32_t order; int style; std::uint32_t attrs; std::uint32_t feature; };
 std::vector<Candidate> candidates(const ShapeLayer& layer, const std::vector<std::vector<std::uint32_t>>& shapes,
                                   const style::Sheet& sheet, int orderZoom, Interner& interner, TileMesh& m,
-                                  std::uint32_t ground = 0, std::uint32_t requireKey = 0) {
+                                  std::uint32_t ground = 0, std::uint32_t requireKey = 0, std::uint32_t excludeKey = 0) {
     std::vector<Candidate> out;
     std::map<std::pair<int, std::uint32_t>, std::uint32_t> orderCache;
     for (std::uint32_t f = 1; f < layer.attrs.size(); ++f) {
         // requireKey: keep only features carrying this attribute (style-66 GeographicLineType 161; its borders are not used).
         if (requireKey && std::none_of(layer.attrs[f].begin(), layer.attrs[f].end(),
                                        [&](const auto& kv) { return kv.first == requireKey; })) continue;
+        // excludeKey: drop features carrying this attribute (style-66 roads without the globe-only latitude lines, key 161).
+        if (excludeKey && std::any_of(layer.attrs[f].begin(), layer.attrs[f].end(),
+                                      [&](const auto& kv) { return kv.first == excludeKey; })) continue;
         ++m.featuresIn;
         auto attrs = withClient(layer.attrs[f], ground);
         const int s = sheet.match(attrs);
@@ -125,7 +128,7 @@ std::shared_ptr<MeshStyle> newStyle(std::uint8_t kind, std::shared_ptr<const sty
 
 void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, const style::Sheet& sheet,
                         int orderZoom, Interner& interner, TileMesh& evidence,
-                        std::uint32_t ground = 0, std::uint32_t requireKey = 0);
+                        std::uint32_t ground = 0, std::uint32_t requireKey = 0, std::uint32_t excludeKey = 0);
 
 // Purpose: port NativeMapGeometry::roadAnchor's longest source path into compact retained label data.
 // Invocation: base/road builders before finishMesh; same worker and same attribute interner as geometry.
@@ -435,17 +438,20 @@ namespace {
 // Verification: mesh_check compares immutable triangles and mixed-kind disk reloads on Actions.
 void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, const style::Sheet& sheet,
                         int orderZoom, Interner& interner, TileMesh& evidence,
-                        std::uint32_t ground, std::uint32_t requireKey) {
+                        std::uint32_t ground, std::uint32_t requireKey, std::uint32_t excludeKey) {
     const auto shapes = shapesByFeature(layer);
-    std::vector<float> pts, nrm, zs;   // zs: per-point street-ground metres when layer.z is given (style-58 lanes)
-    for (const auto& c : candidates(layer, shapes, sheet, orderZoom, interner, evidence, ground, requireKey)) {
+    // zs: per-point street-ground metres when layer.z is given (style-58 lanes, style-66 roads) AND the builder set
+    // m.heightMetres (detail / DaVinci roads); the base and style-20 road builders keep no heights.
+    std::vector<float> pts, nrm, zs;
+    const bool withHeights = !layer.z.empty() && m.heightMetres > 0;
+    for (const auto& c : candidates(layer, shapes, sheet, orderZoom, interner, evidence, ground, requireKey, excludeKey)) {
         MeshFeature f;
         f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
         f.style = c.style; f.attrs = c.attrs; f.source = c.feature;
         for (const auto s : shapes[c.feature]) {
             const auto& r = layer.shapes[s];
             const float* p = layer.xy.data() + 2 * std::size_t{r.start};
-            const float* pz = layer.z.empty() ? nullptr : layer.z.data() + r.start;
+            const float* pz = withHeights ? layer.z.data() + r.start : nullptr;
             pts.clear(); zs.clear();
             for (std::uint32_t i = 0; i < r.count; ++i) {   // drop repeated points (zero-length segments)
                 if (pts.size() >= 2 && pts[pts.size() - 2] == p[2 * i] && pts.back() == p[2 * i + 1]) continue;
@@ -514,6 +520,30 @@ TileMesh buildGeoLineMesh(const VectorTile& lines, std::shared_ptr<const style::
     setQuant(m, lines.lines.xy);
     Interner interner;
     appendRoadGeometry(m, *st, lines.lines, *sheet, orderZoom, interner, m, 1, 161);
+    finishMesh(m, std::move(st), interner);
+    return m;
+}
+
+// iOS raised roads (terrain-on step 2, owner 2026-12-20 "You need to add raised roas too"). In DaVinci mode iOS drops the
+// legacy road layers (styles 1/20) and draws DaVinciCenterLineRoadsRenderLayer from style-66 tiles (Codex cx-roadlines2,
+// resolveMode 0x1b65a2f68; JOURNAL 212-220) with client GroundMode 65617 = 1; each point carries its height (tag-20 tail,
+// vertex_pool), drawn as z = (elevation + bias) * G * T * W (DaVinci elevatedStroke). Host probe 2026-12-20: the style-66
+// tile 14/4825/6157 has the style-20 tile's road classes and all 203 road labels, every point with a height; only the 12
+// style-20 features with key 160 are absent. The globe latitude lines (key 161) stay in buildGeoLineMesh. Kind 6 keeps
+// TileMesh::heights (2 SNORM16 per vertex, 0 where a shape has no heights) on disk like detail.
+TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom) {
+    TileMesh m;
+    auto st = newStyle(6, sheet);
+    setQuant(m, roads.lines.xy);
+    float maxMetres = 0;
+    for (float z : roads.lines.z) maxMetres = std::max(maxMetres, std::abs(z));
+    if (!std::isfinite(maxMetres) || maxMetres > 1e5f) throw style::StyleError("droads: invalid height");
+    m.heightMetres = std::max(1.f, maxMetres);
+    Interner interner;
+    appendRoadGeometry(m, *st, roads.lines, *sheet, orderZoom, interner, m, 1, 0, 161);
+    if (m.heights.empty()) m.heights.assign(2 * m.vertices.size(), 0);   // tile without a height tail: flat
+    if (m.heights.size() != 2 * m.vertices.size()) throw style::StyleError("droads: height per vertex");
+    appendLabels(m, *st, roads.lines, roads.roadLabels, false, interner);
     finishMesh(m, std::move(st), interner);
     return m;
 }
@@ -928,7 +958,7 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
     h.chunks = static_cast<std::uint32_t>(mesh.chunks.size());
     w.put(&h, sizeof h);
     w.put(mesh.vertices.data(), mesh.vertices.size() * sizeof(MeshVertex));
-    if (st.kind == 2) {
+    if (st.kind == 2 || st.kind == 6) {   // street detail and DaVinci roads keep their heights
         if (mesh.heights.size() != 2 * mesh.vertices.size()) { error = "detail heights missing"; return false; }
         w.put(&mesh.heightMetres, 4);
         w.put(mesh.heights.data(), mesh.heights.size() * 2);
@@ -982,7 +1012,7 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
     // Invocation: base/road/point cache writer. Contract: LBL2 retains full shield kind and explicit presence;
     // detail bytes stay compatible. Existing sync/rename/directory-sync owns the whole transaction.
     // Verification: Actions multilingual label/cache round trip and truncated extension rejection.
-    if (st.kind < 2 || st.kind == 4) {
+    if (st.kind < 2 || st.kind == 4 || st.kind == 6) {
         w.u32(0x324C424C); w.u32(static_cast<std::uint32_t>(st.labels.size()));
         w.u32(static_cast<std::uint32_t>(st.labelPoints.size()));
         w.put(st.labelPoints.data(), st.labelPoints.size() * sizeof(LabelPoint));
@@ -1031,7 +1061,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
-    const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + (kind == 2 ? 4 + std::uint64_t{h.vertices} * 4 : 0) +
+    const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + (kind == 2 || kind == 6 ? 4 + std::uint64_t{h.vertices} * 4 : 0) +
                                std::uint64_t{h.indices} * h.indexSize +
                                std::uint64_t{h.features} * sizeof(DiskFeature) + std::uint64_t{h.chunks} * 12 +
                                std::uint64_t{h.attrs} * 8;
@@ -1046,7 +1076,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     out.featuresIn = h.featuresIn; out.unmatched = h.unmatched; out.rings = h.rings; out.segments = h.segments;
     out.vertices.resize(h.vertices);
     r.get(out.vertices.data(), out.vertices.size() * sizeof(MeshVertex));
-    if (kind == 2) {
+    if (kind == 2 || kind == 6) {
         out.heights.resize(2 * std::size_t{h.vertices});
         if (!r.get(&out.heightMetres, 4) || !r.get(out.heights.data(), out.heights.size() * 2)) { error = "truncated heights"; return false; }
         if (!std::isfinite(out.heightMetres) || !(out.heightMetres > 0)) { error = "invalid height scale"; return false; }
@@ -1133,7 +1163,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     // Invocation: base/road disk load. Contract: lengths are bounded by remaining bytes before allocation;
     // attrs/style indices must name this tile's tables. Geometry-only producers use different cache keys.
     // Verification: Actions truncated-label and metadata equality checks.
-    if (kind < 2 || kind == 4) {
+    if (kind < 2 || kind == 4 || kind == 6) {
         std::uint32_t magic = 0, count = 0, points = 0;
         if (!r.u32(magic) || magic != 0x324C424C || !r.u32(count) || !r.u32(points) ||
             std::uint64_t{points} * sizeof(LabelPoint) + std::uint64_t{count} * 48 > r.left) {

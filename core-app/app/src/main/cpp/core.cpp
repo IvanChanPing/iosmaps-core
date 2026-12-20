@@ -70,7 +70,7 @@ constexpr std::size_t kRawStoreLimit = 512;
 constexpr int kLocalThreads = 2;
 constexpr std::uint64_t kDiskBudget = 256ull << 20;
 constexpr double kUploadBudgetMs = 6.0;
-constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20, 4u << 20}; // base,roads,detail,buildings,points,geolines (OURS: 4 MB); shared artwork lives in text budget
+constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20, 4u << 20, 40u << 20}; // base,roads,detail,buildings,points,geolines (OURS: 4 MB),droads (= roads); shared artwork lives in text budget
 
 using Clock = std::chrono::steady_clock;
 double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -413,6 +413,7 @@ std::string meshPath(const TileId& id, const apple::Manifest& svc) {
     if (id.layer == 3) key += ":buildings-v5-landmarks";   // v5 (2026-12-18): LDMK extension (ch147 landmarks)
     if (id.layer == 4) key += ":poi-points-v1";
     if (id.layer == 5) key += ":geolines-v1";
+    if (id.layer == 6) key += ":droads-v1";   // style-66 roads + heights + labels (kind 6)
     char name[128];
     std::snprintf(name, sizeof name, "/%s-%d-%u-%u-%016llx.imc", layerName(id.layer), id.key.z, id.key.x, id.key.y,
                   static_cast<unsigned long long>(fnv1a(key)));
@@ -519,7 +520,8 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
               tile.polygons.shapes.size(), tile.polygons.xy.size() / 2, tile.polygons.attrs.size() - 1);
     const auto s0 = Clock::now();
     auto mesh = std::make_shared<TileMesh>(id.layer == 0 ? buildAreaMesh(tile, styles, id.key.z) :
-                                           id.layer == 5 ? buildGeoLineMesh(tile, styles, id.key.z) : buildRoadMesh(tile, styles, id.key.z));
+                                           id.layer == 5 ? buildGeoLineMesh(tile, styles, id.key.z) :
+                                           id.layer == 6 ? buildDaVinciRoadMesh(tile, styles, id.key.z) : buildRoadMesh(tile, styles, id.key.z));
     // Purpose: expose retained source-content counts through the existing bounded auto-uploader once per build.
     // Invocation: local tile worker, never per frame. Contract: no label text/user data and no new upload channel.
     // Verification: Actions tile logs distinguish road/place references from retained packed labels.
@@ -544,7 +546,7 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
         for (const auto& attrs : mesh->unmatchedBaseLines) ++unmatchedCounts[attrs];
         for (const auto& [attrs, count] : unmatchedCounts)
             diag::log("base lines [%s] unmatched attrs=%s count=%zu", name.c_str(), attrs.c_str(), count);
-    } else if(id.layer==1) {
+    } else if(id.layer==1||id.layer==6) {
         diag::log("style [%s] zoom=%d roads features=%u unmatched=%u invisible=%zu", name.c_str(), zoom, mesh->featuresIn,
                   mesh->unmatched, styled.invisible);
         for (const auto& line : styled.roadClasses) diag::log("style [%s] road %s", name.c_str(), line.c_str());
@@ -839,6 +841,15 @@ std::vector<TileKey> sourceKeys(const apple::Tileset& set,std::uint8_t layer,con
     }
     int z;std::uint32_t x,y;if(apple::resourceTile(set,cell.z,cell.x,cell.y,z,x,y))out.push_back({z,x,y});return out;
 }
+// iOS raised roads (terrain-on step 2, 2026-12-20): in a flat-map cell where street detail (layer 2) is demanded, the roads
+// come from layer 6 (style-66 DaVinci centre-line roads with heights and road labels, mesh.cpp buildDaVinciRoadMesh)
+// INSTEAD of layer 1 (style 20): iOS DaVinci mode drops the legacy road layers and draws DaVinciCenterLineRoadsRenderLayer
+// (Codex cx-roadlines2, resolveMode 0x1b65a2f68). Staging = the raised street ground's (OURS, step 1: detail present);
+// the globe keeps style 20 (G = 0 there). Layer 6 is then the REQUIRED road layer, so region admission keeps the
+// previous roads on screen until the style-66 tile is resident (no blank roads at the switch).
+bool daVinciRoads(const apple::Manifest& svc,const TileKey& cell,const CameraState& cam,bool globe){
+    return !globe&&!sourceKeys(svc.detail,2,cell,cam).empty()&&!sourceKeys(svc.geolines,6,cell,cam).empty();
+}
 // Purpose: adapt native typed regional admission to the app's five resource bundles.
 // Invocation: demanded frame after uploads. Contract: ground/roads required, detail/buildings/POIs optional;
 // this adapter is not the native83-type enumeration. Actual source coordinates, content revision,
@@ -850,8 +861,11 @@ void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& r
                    std::vector<VkRenderer::DrawItem>& items,Coverage& cov,bool globe) {
     std::array<std::vector<TileKey>,coverageLayers> wanted;
     // Layer 5 (globe latitude lines) is wanted only while the globe is drawn.
-    for(std::uint8_t layer=0;layer<kMeshLayers;++layer)if(layer!=5||globe)wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
-    CoverageMask required;required.set(0);required.set(1);
+    // Layer 1 (style-20 roads) or layer 6 (style-66 DaVinci roads), never both, per daVinciRoads.
+    const bool dv=daVinciRoads(svc,key,cam,globe);
+    for(std::uint8_t layer=0;layer<kMeshLayers;++layer)if((layer!=5||globe)&&(layer==1?!dv:layer==6?dv:true))
+        wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
+    CoverageMask required;required.set(0);required.set(dv?6:1);
     const auto plan=planCoverage(key,wanted,required,[&](const CoverageSource& source){
         return renderer.hasTile({source.layer,source.key,revision});},retained);
     for(const auto& p:plan.pieces){
@@ -1920,10 +1934,14 @@ void renderLoop() {
         // Plan the frame: camera -> data tiles -> each layer's resource tiles -> store requests -> draw items.
         std::vector<TileKey> wanted[kMeshLayers];
         if (svc && !satelliteMode) {   // satellite mode draws no vector map: request none
+            std::vector<bool> dvCells;   // per data cell: roads from layer 6 instead of layer 1 (daVinciRoads)
+            for (const auto& k : data) dvCells.push_back(daVinciRoads(*svc, k, cam, globeOn));
             for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer) {
                 if (layer == 5 && !globeOn) continue;   // globe latitude lines: requested only while the globe is drawn
                 const apple::Tileset& set = tilesetFor(*svc, layer);
-                for (const auto& k : data) {
+                for (std::size_t c = 0; c < data.size(); ++c) {
+                    const auto& k = data[c];
+                    if ((layer == 1 && dvCells[c]) || (layer == 6 && !dvCells[c])) continue;
                     for(const auto& r:sourceKeys(set,layer,k,cam))
                         if (std::find(wanted[layer].begin(), wanted[layer].end(), r) == wanted[layer].end()) wanted[layer].push_back(r);
                 }

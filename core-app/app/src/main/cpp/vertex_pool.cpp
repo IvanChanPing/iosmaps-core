@@ -2,6 +2,7 @@
 // matters); the build uses -ffp-contract=off so no fused multiply-add changes a result.
 #include "vertex_pool.hpp"
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace iosmaps::core {
@@ -161,7 +162,43 @@ ShapePool readVertexChapter(const std::uint8_t* data, std::size_t size, bool fin
         read += extra + 1;
     }
     if (pool.shapes.size() != shapeCount) throw DecodeError("vertex chapter: fewer shapes than declared");
-    if (!curves) { pool.xy = std::move(xy); return pool; }
+    // Height tail (GeoServices decodeVerticesAfterPreamble 0x192f91d94; host-verified on Queensboro style-66 tiles 2026-12-04,
+    // memory reference_ios_road_heights_tag20_style66): 1 bit, byte align, u8 flag (0 = none), f64 LE scale, LEB128 offset,
+    // then MSB bits: sign (negates offset), 6 bits A-1, 6 bits B-1; per shape 1 bit hasZ, A-bit first value, B-bit width w,
+    // count-1 signed w-bit deltas, cumulative; metres = scale * (offset + value).
+    std::vector<float> heights;
+    {
+        std::size_t byte = (in.bitPosition() + 1 + 7) / 8;
+        if (byte < size && data[byte] != 0) {
+            ++byte;
+            if (byte + 8 > size) throw DecodeError("vertex chapter: truncated height scale");
+            double scaleZ; std::memcpy(&scaleZ, data + byte, 8); byte += 8;
+            std::uint64_t magnitude = 0;
+            for (unsigned k = 0, shift = 0;; ++k, shift += 7) {
+                if (byte >= size || k == 10) throw DecodeError("vertex chapter: bad height offset");
+                const std::uint8_t q = data[byte++];
+                magnitude |= std::uint64_t{q & 127u} << shift;
+                if (q < 128) break;
+            }
+            if (!std::isfinite(scaleZ)) throw DecodeError("vertex chapter: bad height scale");
+            BitReader hz(data + byte, size - byte);
+            const std::int64_t offsetZ = hz.bits(1) ? -static_cast<std::int64_t>(magnitude) : static_cast<std::int64_t>(magnitude);
+            const unsigned a = hz.bits(6) + 1, b = hz.bits(6) + 1;
+            heights.assign(std::size_t{pointCount}, 0.f);
+            for (const ShapeRange& s : pool.shapes) {
+                if (!hz.bits(1)) continue;
+                std::int64_t value = hz.bits(a);
+                const unsigned w = hz.bits(b);
+                heights[s.start] = static_cast<float>(scaleZ * double(offsetZ + value));
+                for (std::uint32_t k = 1; k < s.count; ++k) {
+                    value += signedBits(hz, w);
+                    heights[s.start + k] = static_cast<float>(scaleZ * double(offsetZ + value));
+                }
+            }
+        }
+    }
+    if (!curves) { pool.xy = std::move(xy); pool.z = std::move(heights); return pool; }
+    pool.curvesWithHeights = !heights.empty();
 
     // Curves pool: every shape is flattened, then near-duplicate points are dropped.
     const float tolerance = fine ? 0.00024414062f : 0.0009765625f;   // 1/4096 or 1/1024 of the tile
