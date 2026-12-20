@@ -147,8 +147,12 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
         const double twist = wrapAngle(std::atan2(now[1].y - now[0].y, now[1].x - now[0].x) - std::atan2(sy, sx));
         const double ratio = spread0 > 1 ? spread1 / spread0 : 1.0;
         const bool sideBySide = std::abs(sy) < std::abs(sx);   // finger line within 45 deg of horizontal
-        const double travel = std::max({std::hypot(dx0, dy0), std::hypot(dx1, dy1)});
-        if (sideBySide && pitchLimit() > 0 && dy0 * dy1 > 0 && std::min(std::abs(dy0), std::abs(dy1)) >= kDecidePt &&
+        // Decide on the two fingers' MIDPOINT movement (Mapbox ShoveGestureDetector: average Y vs threshold; MapLibre
+        // TwoFingersTouchPitchHandler: both fingers same vertical direction, pitch from the average), not per finger: a
+        // per-finger max let the leading finger decide PinchRotate before the lagging one reached the tilt threshold
+        // (owner 2026-12-20 "two finger tilt is hard to get to register"; host repro tmp/tiltrepro 3 of 4 failed).
+        const double travel = std::hypot((dx0 + dx1) / 2, (dy0 + dy1) / 2);
+        if (sideBySide && pitchLimit() > 0 && dy0 * dy1 > 0 && std::abs(dy0 + dy1) / 2 >= kDecidePt &&
             std::abs(ratio - 1) < kSpreadTolerance && std::abs(twist) < kTwistTolerance &&
             std::abs(dy0 + dy1) > std::abs(dx0 + dx1)) {
             two_ = Two::Tilt;

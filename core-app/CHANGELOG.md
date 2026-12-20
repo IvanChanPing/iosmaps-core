@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-20 20:55 — Two-finger tilt now starts reliably: the gesture is judged on where both fingers move together, so a finger that lags no longer turns the tilt into a zoom/twist.
 - 2026-12-20 20:29 — Trace native context keys, stores and scalar comparisons with Rattle.
 - 2026-12-20 20:19 — Add Rattle reverse slicing for native ground pipeline bindings.
 - 2026-12-20 20:10 — Add optional reverse position tracing to the Rattle ground shader audit.
