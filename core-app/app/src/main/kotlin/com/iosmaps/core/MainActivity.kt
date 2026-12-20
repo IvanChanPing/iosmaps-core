@@ -264,6 +264,9 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
                 onMapView(this)
             }
         })
+        // Keep the map surface mounted while guidance owns the screen.
+        val trip = com.iosmaps.core.nav.NavTrip.state.collectAsState().value
+        if (trip != null && trip.trip != 0L && trip.active && !trip.ended) return@Box
         CoreStatus(Modifier.align(Alignment.TopStart))
         // Purpose: user-controlled2D/3D view, restored before Surface creation; no new work on the UI thread.
         // Invocation: independent platform Switch, consumes its own touches. Contract: platform preferences persist;

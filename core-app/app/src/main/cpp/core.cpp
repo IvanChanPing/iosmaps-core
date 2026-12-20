@@ -2533,7 +2533,8 @@ namespace {
 void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y) {
     if (globeOn) {
         bool visible = false;
-        globe::project(view, lat, lon, 0, x, y, visible);
+        // The map API takes WGS84 degrees. The globe's ECEF projection takes radians.
+        globe::project(view, lat * kMapPi / 180, lon * kMapPi / 180, 0, x, y, visible);
         if (!visible) { x = NAN; y = NAN; }
         return;
     }

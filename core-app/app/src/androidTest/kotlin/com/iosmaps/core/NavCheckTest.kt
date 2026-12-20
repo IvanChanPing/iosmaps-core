@@ -65,20 +65,42 @@ class NavCheckTest {
         step("GUIDING", 10_000)
         check(NavTrip.state.value?.phase in setOf("GUIDING", "ARRIVED", "REROUTING")) { "no route: phase=${NavTrip.state.value?.phase} fail=${NavTrip.state.value?.failReason}" }
         step("FOLLOW", 10_000)
+        checkFollowPosition()
+        check(!device.hasObject(By.desc("3D buildings").pkg(context.packageName))) { "Browse controls cover guidance" }
         tap("Overview Mode"); step("OVERVIEW", 6_000)
         tap("Turn-by-Turn Mode"); step("BACK_TO_FOLLOW", 6_000)
+        checkFollowPosition()
         tap("Expand route steps"); step("STEP_LIST", 3_000)
         tap("Collapse route steps"); step("STEP_LIST_CLOSED", 3_000)
         // tray: tap its metrics row to show the rows and End Route
         val arrival = checkNotNull(device.wait(Until.findObject(By.text("arrival").pkg(context.packageName)), 10_000)) { "tray metrics missing" }
         arrival.click(); step("TRAY_OPEN", 3_000)
-        device.wait(Until.findObject(By.text("Voice Controls").pkg(context.packageName)), 5_000)?.click()
-        step("VOICE_CONTROLS", 2_000)
-        device.pressBack(); SystemClock.sleep(1500)
+        val voice = By.text("Voice Controls").pkg(context.packageName)
+        checkNotNull(device.wait(Until.findObject(voice), 5_000)) { "Voice Controls row missing" }.click()
+        // The title also exists in the tray. Check a sheet-only action before the slow screenshot.
+        val settings = By.text("More Settings").pkg(context.packageName)
+        check(device.wait(Until.hasObject(settings), 5_000)) { "Voice Controls sheet did not open" }
+        step("VOICE_CONTROLS", 0)
+        // Back after automatic dismissal exits the activity. Observe dismissal instead.
+        check(device.wait(Until.gone(settings), 10_000)) { "Voice Controls did not auto-close" }
         val end = device.wait(Until.findObject(By.text("End Route").pkg(context.packageName)), 10_000)
             ?: run { device.wait(Until.findObject(By.text("arrival").pkg(context.packageName)), 5_000)?.click(); device.wait(Until.findObject(By.text("End Route").pkg(context.packageName)), 10_000) }
         checkNotNull(end) { "End Route missing" }.click()
         step("ENDED", 5_000)
         check(NavTrip.state.value?.ended == true) { "trip not ended after End Route" }
+        check(device.wait(Until.hasObject(By.desc("3D buildings").pkg(context.packageName)), 10_000)) {
+            "Browse controls did not return after End Route"
+        }
+    }
+
+    private fun checkFollowPosition() {
+        val status = checkNotNull(NavTrip.state.value?.status) { "Missing guidance position" }
+        val position = doubleArrayOf(status.getDouble("lat"), status.getDouble("lng"))
+        val xy = FloatArray(2)
+        val frame = NativeCore.project(position, xy)
+        val camera = NativeCore.mapCamera()
+        check(frame > 0 && xy[0] in 0f..camera[6].toFloat() && xy[1] in 0f..camera[7].toFloat()) {
+            "Follow position outside map on frame $frame at ${xy.contentToString()}"
+        }
     }
 }
