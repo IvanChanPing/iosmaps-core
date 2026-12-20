@@ -1,0 +1,67 @@
+#![dialect(Rust)]
+
+// Join independent 24B156 inventories to the previous review and REA body records.
+// Run with ground_audit.py. TSV output preserves each source location. Exit 1 means
+// open questions, 2 means invalid input. A name match never proves runtime use.
+use std::collections::{HashMap, HashSet};
+use std::io;
+
+fn main() -> u8 {
+    let mut prior = HashSet::<String>::new();
+    let mut facts = HashMap::<String, String>::new();
+    let mut inventory = HashSet::<String>::new();
+    let mut gaps = 0u64;
+    let mut count = 0u64;
+    let mut ended = false;
+    for row in io::stdin().lines() {
+        let line = row.expect("audit input");
+        let f: Vec<&str> = line.split('\t').collect();
+        if ended || f.len() != 3 || f[1] == "" || f[2] == "" { return 2; }
+        let key = f[1];
+        match f[0] {
+            "prior" => {
+                if count != 0 || !prior.insert(key.to_owned()) { return 2; }
+            }
+            "fact" => {
+                if count != 0 || facts.contains_key(key) { return 2; }
+                facts.insert(key.to_owned(), f[2].to_owned());
+            }
+            "item" => {
+                if !inventory.insert(key.to_owned()) { return 2; }
+                count += 1;
+                if !prior.contains(key) {
+                    println!("OMITTED\t{}\t{}", key, f[2]);
+                    gaps += 1;
+                } else {
+                    println!("MENTIONED\t{}\t{}", key, f[2]);
+                }
+                if let Some(value) = facts.get(key) {
+                    println!("EVIDENCE\t{}\t{}", key, value);
+                } else {
+                    if key.starts_with("native/") {
+                        println!("NO_DIRECT_BODY\t{}\t{}", key, f[2]);
+                    } else if key.starts_with("port/") {
+                        println!("NO_INPUT_READ\t{}\t{}", key, f[2]);
+                    } else {
+                        println!("UNCONFIRMED\t{}\t{}", key, f[2]);
+                    }
+                    gaps += 1;
+                }
+            }
+            "end" => {
+                if count == 0 || count != key.parse::<u64>().expect("inventory size") { return 2; }
+                ended = true;
+            }
+            _ => return 2,
+        }
+    }
+    if !ended { return 2; }
+    for key in &prior {
+        if !inventory.contains(key.as_str()) {
+            println!("UNMATCHED_PRIOR\t{}\trecheck input scope", key);
+            gaps += 1;
+        }
+    }
+    println!("TOTAL\t{}\t{}", count, gaps);
+    if gaps > 0 { 1 } else { 0 }
+}
