@@ -5,6 +5,8 @@
 // Numeric SSA and block names share one namespace. Track control through the
 // incoming edges of phi nodes. Whole-vector and helper operands are conservative.
 // No conclusion about a live specialization follows from this static slice.
+// Prefix stdin with @@reverse to report position-to-producer paths instead.
+// Each path is one shortest witness. Keep all contributing edges separately.
 use std::collections::HashMap;
 use std::io;
 
@@ -48,9 +50,21 @@ fn main() -> u8 {
     let mut position = 0usize;
     let mut air = false;
     let mut first = false;
+    let mut reverse = false;
+    let mut sites = HashMap::<usize, usize>::new();
+    let mut ops = HashMap::<usize, String>::new();
+    let mut inputs = Vec::<usize>::new();
+    let mut blocks = Vec::<usize>::new();
+    let mut constants = HashMap::<usize, u64>::new();
+    let mut z_lanes = Vec::<usize>::new();
+    let mut details = HashMap::<usize, String>::new();
+    let mut homes = HashMap::<usize, usize>::new();
+    let mut arms = HashMap::<usize, String>::new();
+    let mut forks = Vec::<usize>::new();
     for row in io::stdin().lines() {
         let line = row.expect("IR read");
         let s = line.trim();
+        if line_no == 0 && s == "@@reverse" { reverse = true; continue; }
         line_no += 1;
         if s.starts_with("!17 = !{!\"air.position\"") { air = true; }
         if s.contains(" = !{!17,") || s.ends_with(" = !{!17}") { first = true; }
@@ -80,9 +94,12 @@ fn main() -> u8 {
         }
         if stage != 2 { continue; }
         if let Some((label, _)) = s.split_once(':') {
-            if let Ok(n) = label.parse::<usize>() { block = n; }
+            if let Ok(n) = label.parse::<usize>() { block = n; blocks.push(n); }
         }
         let ids = numbers(s);
+        if reverse && s.starts_with("define ") {
+            for id in &ids { inputs.push(*id); }
+        }
         for id in &ids {
             while values.len() <= *id {
                 values.push(0);
@@ -95,6 +112,7 @@ fn main() -> u8 {
                 if conditions.len() >= 64 { return 2; }
                 let bit = 1u64 << conditions.len();
                 conditions.push(ids[0]);
+                forks.push(origin.len());
                 left[ids[1]] |= bit;
                 right[ids[2]] |= bit;
                 origin.push(block);
@@ -108,11 +126,47 @@ fn main() -> u8 {
         }
         if !s.starts_with("%") || ids.len() == 0 { continue; }
         let id = ids[0];
-        if block == 0 && id > 0 { block = id - 1; }
+        if block == 0 && id > 0 { block = id - 1; blocks.push(block); }
+        if reverse {
+            let (_, rhs) = s.split_once(" = ").expect("definition");
+            let op = rhs.split_ascii_whitespace().next().expect("opcode");
+            sites.insert(id, line_no);
+            ops.insert(id, op.to_owned());
+            if op == "phi" { arms.insert(id, rhs.to_owned()); homes.insert(id, block); }
+            if op == "select" || op == "icmp" {
+                let mut terms = String::new();
+                for part in rhs.split(',') {
+                    let mut term = "";
+                    for token in part.split_ascii_whitespace() { term = token; }
+                    terms = format!("{} {}", terms, term);
+                }
+                if op == "icmp" {
+                    let predicate = if rhs.starts_with("icmp eq ") { "eq" }
+                                    else if rhs.starts_with("icmp ne ") { "ne" } else { "other" };
+                    details.insert(id, format!("PREDICATE\t{}\t{}{}", id, predicate, terms));
+                } else { details.insert(id, format!("CHOICE\t{}\t{}", id, terms)); }
+            }
+            if op == "insertelement" {
+                let mut lane = "";
+                for token in rhs.split_ascii_whitespace() { lane = token; }
+                details.insert(id, format!("INSERT\t{}\tlane={}", id, lane));
+            }
+            if op == "tail" || op == "call" {
+                if let Some((_, rest)) = rhs.split_once('@') {
+                    let name = rest.split('(').next().expect("callee");
+                    details.insert(id, format!("CALL\t{}\t{}", id, name));
+                }
+            }
+            if op == "extractelement" && s.split(',').next().expect("vector").contains(" x ") &&
+               (s.ends_with("i32 2") || s.ends_with("i64 2")) {
+                z_lanes.push(id);
+            }
+        }
         if s.contains(" = load ") {
             if let Some((_, tail)) = s.split_once('@') {
                 let name = tail.split(',').next().expect("load");
                 values[id] |= aliases.get(name).copied().unwrap_or(0);
+                if reverse && values[id] != 0 { constants.insert(id, values[id]); }
             }
         }
         if s.contains(" = insertvalue ") && s.contains(", <4 x float> %") && s.ends_with(", 0") {
@@ -166,6 +220,112 @@ fn main() -> u8 {
                 changed = true;
             }
         }
+    }
+    if reverse {
+        // Restrict this second propagation to operands. A branch can choose
+        // a result without supplying any of the values being merged.
+        let mut sources = Vec::<u64>::new();
+        for _ in &values { sources.push(0); }
+        for id in &inputs {
+            if *id >= 64 { return 2; }
+            sources[*id] = 1u64 << *id;
+        }
+        changed = true;
+        while changed {
+            changed = false;
+            for e in 0..edges {
+                let bits = sources[src[e]];
+                if (sources[dst[e]] | bits) != sources[dst[e]] {
+                    sources[dst[e]] |= bits;
+                    changed = true;
+                }
+            }
+        }
+        let mut queue = Vec::<usize>::new();
+        let mut paths = HashMap::<usize, String>::new();
+        paths.insert(position, format!("{}", position));
+        queue.push(position);
+        let mut cursor = 0usize;
+        let mut links = 0usize;
+        let mut mask = 0u64;
+        let mut gaps = 0usize;
+        while cursor < queue.len() {
+            let v = queue[cursor];
+            cursor += 1;
+            let path = paths.get(&v).expect("path").as_str().to_owned();
+            if let Some(op) = ops.get(&v) {
+                let line = sites.get(&v).expect("site");
+                println!("NODE\t{}\t{}\t{}", v, line, op);
+                // Match each incoming value with its own predecessor. A
+                // direct jump to the join is decided in that predecessor.
+                if let Some(rhs) = arms.get(&v) {
+                    for part in rhs.split('[') {
+                        if let Some((pair, _)) = part.split_once(']') {
+                            let pair_ids = numbers(pair);
+                            if pair_ids.len() == 0 { gaps += 1; continue; }
+                            let pred = pair_ids[pair_ids.len()-1];
+                            if !blocks.contains(&pred) { gaps += 1; continue; }
+                            let mut tests = String::new();
+                            for j in 0..conditions.len() {
+                                let bit = 1u64 << j;
+                                let fork = forks[j];
+                                let mut t = left[pred] & bit != 0;
+                                let mut f = right[pred] & bit != 0;
+                                if origin[fork] == pred {
+                                    let join = *homes.get(&v).expect("join");
+                                    t = yes[fork] == join;
+                                    f = no[fork] == join;
+                                }
+                                if t != f {
+                                    let sign = if t { "+" } else { "-" };
+                                    tests = format!("{} {}{}", tests, sign, conditions[j]);
+                                }
+                            }
+                            let value = pair.split(',').next().expect("incoming value").trim();
+                            println!("ARM\t{}\t{}\tfrom={}\t{}", v, value, pred, tests);
+                        }
+                    }
+                }
+                if let Some(detail) = details.get(&v) {
+                    if op.as_str() != "insertelement" || detail.ends_with("lane=2") {
+                        println!("{}\tline={}\tinputs={}", detail, line, sources[v]);
+                    }
+                }
+                if z_lanes.contains(&v) {
+                    println!("CHANNEL\t{}\tline={}\tinputs={}", v, line, sources[v]);
+                }
+                if z_lanes.contains(&v) { println!("Z_LANE\t{}\t{}\t{}", v, line, path); }
+                if let Some(bits) = constants.get(&v) {
+                    mask |= *bits;
+                    for j in 0usize..64usize {
+                        if (*bits & (1u64 << j)) != 0 { println!("CONTROL\tFC{}\t{}\t{}", j, line, path); }
+                    }
+                }
+            } else if inputs.contains(&v) {
+                println!("INPUT\t{}\t{}", v, path);
+            } else {
+                println!("OPEN\t{}\t{}", v, path);
+                gaps += 1;
+            }
+            for e in 0..src.len() {
+                if dst[e] != v || blocks.contains(&src[e]) { continue; }
+                let u = src[e];
+                let kind = if e < edges { "operand" } else { "branch" };
+                if phi.contains(&v) {
+                    println!("MERGE\t{}\t{}\t{}\tinputs={}\tcontrols={}", v, kind, u, sources[u], values[u]);
+                }
+                println!("EDGE\t{}\t{}\t{}", v, u, kind);
+                links += 1;
+                if !paths.contains_key(&u) {
+                    paths.insert(u, format!("{}>{}", path, u));
+                    queue.push(u);
+                }
+            }
+        }
+        println!("SLICE\tline={}\troot={}\tnodes={}\tedges={}\topen={}\treverse={}\tforward={}",
+                 sink, position, queue.len(), links, gaps, mask, values[position]);
+        if gaps != 0 || mask != values[position] { return 1; }
+        return 0;
     }
     for i in 0usize..64usize {
         if declared & (1u64 << i) != 0 {
