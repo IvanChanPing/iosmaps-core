@@ -1,0 +1,287 @@
+#![dialect(Rust)]
+
+// Join selector and external stub TSVs from the original image with @@symbols,
+// @@starts, @@asm. Feed the resulting ROOT rows into ground_bindings.rt.
+// Optional @@const followed by llvm-objdump-18 -s -j __const and @@stubs
+// resolves adjacent ADRP/LDR double loads against this image's constants.
+// Prepend @@strings and llvm-objdump-18 --macho --section=__TEXT,__cstring
+// for labels. Insert @@islands and cache-stub-islands-address-symbol.tsv
+// before @@symbols to resolve stream overloads for the labeled scale values.
+// Only exact targets are named. Offset hits include candidates from other
+// objects and get an owner and base for subsequent identity checks.
+use std::collections::{HashMap, HashSet};
+use std::io;
+
+fn hex(s: &str) -> u64 {
+    u64::from_str_radix(s.trim_start_matches("0x"), 16).expect("address")
+}
+
+fn main() -> u8 {
+    let mut names = HashMap::<u64, String>::new();
+    let mut islands = HashMap::<u64, String>::new();
+    let mut starts = HashSet::<u64>::new();
+    let mut seen = HashSet::<u64>::new();
+    let mut mode = 0;
+    let mut owner = String::new();
+    let mut elevation = false;
+    let mut ground = false;
+    let mut roots = HashSet::<u64>::new();
+    let mut stubs = 0usize;
+    let mut named = 0usize;
+    let mut calls = 0usize;
+    let mut layer_reg = String::new();
+    let mut layer_site = String::new();
+    let mut comparison = String::new();
+    let mut constants = HashMap::<u64, u64>::new();
+    let mut labels = HashMap::<u64, String>::new();
+    let mut resize = String::new();
+    let mut metric = String::new();
+    let mut transfer = String::new();
+    let mut source = String::new();
+    let mut pages = HashMap::<String, u64>::new();
+    let mut unread = 0usize;
+    for row in io::stdin().lines() {
+        let line = row.expect("input");
+        let s = line.trim();
+        if s == "@@const" { mode = 4; continue; }
+        if s == "@@strings" { mode = 5; continue; }
+        if mode == 5 {
+            if let Some((addr, label)) = s.split_once("  ") {
+                if addr.len() == 16 {
+                    if let Ok(value) = u64::from_str_radix(addr, 16) {
+                        labels.insert(value, label.trim().to_owned());
+                    }
+                }
+            }
+            continue;
+        }
+        if s == "@@stubs" { mode = 0; continue; }
+        if mode == 4 {
+            let words: Vec<&str> = s.split_ascii_whitespace().collect();
+            if words.len() < 3 { continue; }
+            if let Ok(addr) = u64::from_str_radix(words[0], 16) {
+                for j in [1usize, 3usize] {
+                    if j+1 >= words.len() || words[j].len() != 8 || words[j+1].len() != 8 { continue; }
+                    let value = (hex(words[j]) << 32) | hex(words[j+1]);
+                    constants.insert(addr + 4*(j as u64-1), value.swap_bytes());
+                }
+            }
+            continue;
+        }
+        if s == "@@symbols" { mode = 1; continue; }
+        if s == "@@islands" { mode = 6; continue; }
+        if mode == 6 {
+            if let Some((addr, name)) = s.split_once('\t') {
+                if addr.starts_with("0x") { islands.insert(hex(addr), name.to_owned()); }
+            }
+            continue;
+        }
+        if s == "@@starts" { mode = 2; continue; }
+        if s == "@@asm" { mode = 3; continue; }
+        if s == "" { continue; }
+        if mode == 0 {
+            let f: Vec<&str> = s.split('\t').collect();
+            if f.len() < 3 || !f[0].starts_with("0x") { return 2; }
+            let addr = hex(f[0]);
+            if names.contains_key(&addr) { return 2; }
+            names.insert(addr, f[2].to_owned());
+            stubs += 1;
+            continue;
+        }
+        if mode == 1 {
+            if let Some((a, name)) = s.split_once(" F __TEXT,__text ") {
+                if (name.contains("MeshLayerType") && !name.contains("MeshLayerTypeV")) ||
+                   name.contains("renderLayerName") || name.contains("RenderLayerTypeTo") ||
+                   name.contains("meshLayerType") || name.contains("MeshLayerFor") {
+                    println!("CLASS\t{}\t{}", a.split_ascii_whitespace().next().expect("address"), name);
+                }
+                names.insert(hex(a.split_ascii_whitespace().next().expect("symbol")), name.to_owned());
+            }
+            continue;
+        }
+        if mode == 2 {
+            if s.len() == 16 { starts.insert(hex(s)); }
+            continue;
+        }
+        if let Some((pc, tail)) = s.split_once(':') {
+            if let Ok(at) = u64::from_str_radix(pc, 16) {
+                if starts.contains(&at) {
+                    seen.insert(at);
+                    owner = String::new();
+                    resize = String::new();
+                    metric = String::new();
+                    layer_reg = String::new();
+                    comparison = String::new();
+                    if let Some(name) = names.get(&at) { owner = name.as_str().to_owned(); }
+                    elevation = owner.contains("md::ElevationLogic::");
+                    ground = owner.starts_with("md::DaVinciGroundRenderLayer::") ||
+                             owner.starts_with("md::DaVinciGroundTileData::");
+                }
+                if !elevation && !ground { continue; }
+                let code = tail.split(';').next().expect("code").trim();
+                let f: Vec<&str> = code.split_ascii_whitespace().collect();
+                if f.len() < 6 { continue; }
+                let op = f[4];
+                let reg = f[5].trim_end_matches(',');
+                let mut root = "";
+                if metric.as_str() != "" && op == "mov.16b" && reg == "v0" && f.len() == 7 {
+                    if let Some(n) = f[6].strip_prefix("v") {
+                        transfer = pc.to_owned();
+                        source = format!("s{}", n);
+                    }
+                }
+                if metric.as_str() != "" && (reg == "s0" || reg == "d0" || reg == "v0" ||
+                   reg == "x1" || reg == "w1" || reg == "q0") {
+                    let mut inputs = String::new();
+                    for j in 6..f.len() { inputs = format!("{} {}", inputs, f[j]); }
+                    println!("METRIC\t{}\t{}\t{}\t{}\t{}", metric, pc, reg, op, inputs);
+                }
+                if ground && labels.len() > 0 {
+                    if op == "adrp" && f.len() == 7 {
+                        if let Ok(delta) = f[6].parse::<i64>() {
+                            let page = ((at as i64 & -4096) + delta * 4096) as u64;
+                            pages.insert(format!("{}/{}", at+4, reg), page);
+                        }
+                    }
+                    if op == "add" && f.len() == 8 && f[7].starts_with("#0x") {
+                        let base = f[6].trim_end_matches(',');
+                        if let Some(page) = pages.get(format!("{}/{}", at, base).as_str()) {
+                            let addr = *page + hex(f[7].trim_start_matches('#'));
+                            if let Some(label) = labels.get(&addr) {
+                                println!("LABEL\t{}\t{}\t{}", pc, label, owner);
+                                if label.contains("Scale:") || label.as_str() == "Style Z:" {
+                                    metric = label.as_str().to_owned();
+                                    transfer = String::new();
+                                }
+                                if label.contains("DualElevation Vertex Data") && resize.as_str() != "" {
+                                    println!("BUFFER\t{}\t{}\t{}", pc, resize, label);
+                                    if roots.insert(hex(resize.as_str())) { println!("ROOT\t{}\tx1", resize); }
+                                }
+                            }
+                        }
+                    }
+                }
+                if ground && owner.starts_with("md::DaVinciGroundRenderLayer::") {
+                    if comparison.as_str() != "" {
+                        if op.starts_with("b.") || op.starts_with("cs") {
+                            let mut decision = String::new();
+                            for j in 5..f.len() { decision = format!("{} {}", decision, f[j]); }
+                            println!("ROUTE\t{}\t{}\t{}\t{}", comparison, pc, op, decision);
+                        }
+                        comparison = String::new();
+                    }
+                    if op == "ldrb" && code.contains("#0xe78]") {
+                        layer_reg = reg.to_owned();
+                        layer_site = pc.to_owned();
+                    } else if layer_reg.as_str() != "" {
+                        if reg == layer_reg.as_str() && (op == "cmp" || op == "cbz" || op == "cbnz" || op == "tst") {
+                            println!("LAYER\t{}\t{}\t{}\t{}\t{}", layer_site, pc, op, f[6], owner);
+                            if op == "cmp" { comparison = format!("{} {} {}", layer_site, pc, f[6]); }
+                        } else if reg == layer_reg.as_str() || op == "bl" {
+                            layer_reg = String::new();
+                        }
+                    }
+                }
+                // Include all scalar and vector aliases at the direction stores,
+                // animation invocations and closure writes in the 24B156 export.
+                if elevation && ((at >= 0x1b655ba18 && at <= 0x1b655ba94) ||
+                    owner.contains("_startFlatteningScaleAnimation")) {
+                    if op == "adrp" && f.len() == 7 {
+                        if let Ok(delta) = f[6].parse::<i64>() {
+                            let page = ((at as i64 & -4096) + delta * 4096) as u64;
+                            pages.insert(format!("{}/{}", at+4, reg), page);
+                        }
+                    }
+                    if op == "ldr" && reg.starts_with("d") && f.len() == 8 && constants.len() != 0 {
+                        let base = f[6].trim_start_matches('[').trim_end_matches(',');
+                        if let Some(page) = pages.get(format!("{}/{}", at, base).as_str()) {
+                            let addr = *page + hex(f[7].trim_start_matches('#').trim_end_matches(']'));
+                            if let Some(value) = constants.get(&addr) {
+                                println!("LITERAL\t{}\t{}\tbits={}\tdouble={}\tlow={}\thigh={}", pc, addr,
+                                         value, f64::from_bits(*value), f32::from_bits(*value as u32),
+                                         f32::from_bits((*value >> 32) as u32));
+                            } else {
+                                println!("UNREAD\t{}\t{}", pc, addr);
+                                unread += 1;
+                            }
+                        }
+                    }
+                    if reg.starts_with("s") || reg.starts_with("d") || reg.starts_with("v") ||
+                       reg.starts_with("q") || op == "adrp" || op == "adr" {
+                        let mut inputs = String::new();
+                        for k in 6..f.len() { inputs = format!("{} {}", inputs, f[k]); }
+                        println!("VECTOR\t{}\t{}\t{}\t{}", pc, op, reg, inputs);
+                    }
+                }
+                if op == "bl" || op == "b" {
+                    let mut word = 0i64;
+                    for j in 0..4 {
+                        word |= i64::from_str_radix(f[j], 16).expect("byte") << (8*j);
+                    }
+                    let mut delta = word & 0x3ffffff;
+                    if delta >= 0x2000000 { delta -= 0x4000000; }
+                    let dest = (at as i64 + 4*delta) as u64;
+                    if op == "bl" {
+                        resize = String::new();
+                        if let Some(target) = names.get(&dest) {
+                            if target.contains("vector<unsigned char") && target.ends_with("::resize(unsigned long)") {
+                                resize = pc.to_owned();
+                            }
+                        }
+                        if metric.as_str() != "" {
+                            if let Some(symbol) = islands.get(&dest) {
+                                println!("METRIC\t{}\t{}\tstream candidate\t{}", metric, pc, symbol);
+                                if symbol.contains("basic_ostream") {
+                                    if symbol.ends_with("lsEd") { root = "d0"; }
+                                    if symbol.ends_with("lsEf") {
+                                        // Trace the low lane of a vector copy into the float argument.
+                                        if transfer.as_str() != "" && hex(transfer.as_str()) + 4 == at {
+                                            if roots.insert(at-4) { println!("ROOT\t{}\t{}", transfer, source); }
+                                        } else { root = "s0"; }
+                                    }
+                                    metric = String::new();
+                                }
+                            }
+                        }
+                    }
+                    if op == "b" && !names.contains_key(&dest) { continue; }
+                    calls += 1;
+                    if let Some(name) = names.get(&dest) {
+                        named += 1;
+                        if owner.starts_with("md::DaVinciGroundRenderLayer::layout(") && at < 0x1b7508658 {
+                            println!("DISPATCH\t{}\t{}", pc, name);
+                        }
+                        if elevation || name.contains("MeshLayerType") || name.contains("meshLayerType") ||
+                           name.contains("GroundTile") || name.contains("groundElevation") {
+                            println!("CALL\t{}\t{}\t{}\t{}", pc, dest, name, owner);
+                        }
+                        if name.starts_with("md::ElevationLogic::_startFlatteningScaleAnimation(") { root = "s0"; }
+                        if elevation && name.contains("::valueForZoomLevel<") { root = "w1"; }
+                    } else if let Some(symbol) = islands.get(&dest) {
+                        named += 1;
+                        if elevation { println!("ISLAND\t{}\t{}\t{}", pc, dest, symbol); }
+                    } else { println!("UNBOUND\t{}\t{}\t{}", pc, dest, owner); }
+                }
+                if elevation && (op.starts_with("st") || op.starts_with("ld")) {
+                    let mut args = String::new();
+                    for j in 6..f.len() { args = format!("{} {}", args, f[j]); }
+                    if args.contains("#0xac]") || args.contains("#0xa8]") || args.contains("#0xb0]") ||
+                       owner.contains("_startFlatteningScaleAnimation") {
+                        println!("FIELD\t{}\t{}\t{}\t{}\t{}", pc, op, reg, args, owner);
+                    }
+                    if op.starts_with("st") && !args.contains("[sp") && !args.contains("[x29") &&
+                       (args.contains("#0xac]") || args.contains("#0xa8]")) {
+                        root = if op == "stp" && reg.starts_with("s") && args.contains("#0xa8]") {
+                            f[6].trim_end_matches(',')
+                        } else { reg };
+                    }
+                }
+                if root != "" && roots.insert(at) { println!("ROOT\t{}\t{}", pc, root); }
+            }
+        }
+    }
+    println!("TOTAL\t{}/{} starts\t{} stubs\t{}/{} named calls\t{} roots", seen.len(), starts.len(), stubs, named, calls, roots.len());
+    if stubs == 0 || seen.len() != starts.len() || roots.len() == 0 { return 2; }
+    if unread != 0 { return 1; }
+    0
+}
