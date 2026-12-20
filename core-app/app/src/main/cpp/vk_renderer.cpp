@@ -178,7 +178,7 @@ VkRenderer::~VkRenderer() {
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
         tiles_.clear();
         destroyRetired(true);   // after vkDeviceWaitIdle: nothing is in flight
-        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,fadeSurfacePipe_,
+        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, groundDepthPipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,fadeSurfacePipe_,
                              globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeBasePipe_,
                              skyAtmoPipe_, skyStarsPipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
         if (skyLayout_) vkDestroyPipelineLayout(device_, skyLayout_, nullptr);
@@ -557,6 +557,9 @@ bool VkRenderer::createPipelines(std::string& error) {
     auto make = [&](int mode, VkPipeline* out) {
         VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         if(mode==4){dss.depthTestEnable=VK_TRUE;dss.depthWriteEnable=VK_TRUE;dss.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;}
+        // Mode 6 = mode 2 (opaque line/fill) + depth test LessEqual + write: the raised street ground (terrain-on step 4).
+        // iOS draws its opaque style-58/79 ground depth-tested LessEqual with depth writes (0x1b7516668, Codex seam note).
+        if(mode==6){dss.depthTestEnable=VK_TRUE;dss.depthWriteEnable=VK_TRUE;dss.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;}
         VkStencilOpState s{}; s.compareMask = 0xff; s.writeMask = 0xff; s.reference = 0;
         s.failOp = VK_STENCIL_OP_KEEP; s.depthFailOp = VK_STENCIL_OP_KEEP;
         if (mode == 0) {
@@ -579,7 +582,7 @@ bool VkRenderer::createPipelines(std::string& error) {
         // Apple's style colours carry alpha (state borders #b3009e at 70 %, casing 35 %): standard "over" blending.
         // Without it Vulkan writes the colour unmodified (run 48599350941: opaque magenta border). UNORM swapchain = blend in
         // encoded sRGB values. Shader output is straight RGBA; alpha itself uses ONE, preserving opaque destination alpha.
-        if (mode == 1 || mode == 2 || mode == 4 || mode == 5) {
+        if (mode == 1 || mode == 2 || mode == 4 || mode == 5 || mode == 6) {
             blend.blendEnable = VK_TRUE;
             blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
             blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -598,6 +601,7 @@ bool VkRenderer::createPipelines(std::string& error) {
     r = make(0, &stencilPipe_);
     if (r == VK_SUCCESS) r = make(1, &coverPipe_);
     if (r == VK_SUCCESS) r = make(2, &linePipe_);
+    if (r == VK_SUCCESS) r = make(6, &groundDepthPipe_);
     if (r == VK_SUCCESS) r = make(3, &lineMaskPipe_);
     if (r == VK_SUCCESS) r = make(5, &fadeSurfacePipe_);
     // Globe variants: identical stencil/blend states, map_globe.vert + map.frag, globe layout (storage buffer of records).
@@ -1443,9 +1447,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         const Live* current = nullptr;
         float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
         float globeTileEastPx = 1.f;   // globe: pixels per tile-x unit there (dash period along tile x)
+        // Terrain-on step 4: depth scale for the raised street ground of the current paint stage (0 = no depth written).
+        float groundDepthW = 0.f;
         const auto use = [&](const Live& l) {
             if (current == &l) return;
             current = &l;
+            push.view[3] = l.item->id.layer == 2 ? groundDepthW : 0.f;   // map.vert depth (solid draws set their own)
             // Binding 1 = the tile's street-ground heights, or its own vertex bytes when it has none (lift pushed as 0).
             const VkBuffer buffers[2] = {l.tile->buffer, l.tile->buffer};
             const VkDeviceSize offsets[2] = {0, l.tile->heightMetres > 0 ? l.tile->heightOffset : 0};
@@ -1500,7 +1507,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::LineCover?1:b.kind==DrawBatch::Kind::LineMask?3:2;
             const VkPipeline direct[]={stencilPipe_,coverPipe_,linePipe_,lineMaskPipe_};
             const VkPipeline globeDirect[]={globeStencilPipe_,globeCoverPipe_,globeLinePipe_,globeLineMaskPipe_};
-            const VkPipeline pipe=globeOn_?globeDirect[mode]:claim?fadeSurfacePipe_:direct[mode];
+            // Opaque street-detail fills/lines write the raised ground's depth so buildings behind decks are hidden (step 4).
+            const VkPipeline pipe=globeOn_?globeDirect[mode]:claim?fadeSurfacePipe_:
+                mode==2&&groundDepthW>0&&current->item->id.layer==2?groundDepthPipe_:direct[mode];
             if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
             colorOf(b.argb, push.color);push.line[3]=current->item->opacity;
             const bool line = b.kind == DrawBatch::Kind::Line || b.kind == DrawBatch::Kind::LineMask || b.kind == DrawBatch::Kind::LineCover;
@@ -1565,6 +1574,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if(stageBegin){VkClearAttachment depth{};depth.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depth.clearValue.depthStencil={1,0};
                 VkClearRect rectangle{full,0,1};vkCmdClearAttachments(f.cmd,1,&depth,1,&rectangle);}
             current=nullptr;bound=VK_NULL_HANDLE;
+            // One depth scale per stage, shared by the raised street ground (map.vert) and the buildings (solid.vert) so their
+            // view distances compare (step 4). Same range as the building pass always used.
+            double stageDepthRange=std::max(w,h)*8.0;
+            for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3){const double n=std::exp2(l.item->id.key.z);
+                const double metres=40075016.686/n/std::cosh(3.141592653589793*(1-2*(l.item->id.key.y+0.5)/n));
+                stageDepthRange=std::max(stageDepthRange,l.tile->heightScale*(camera_.pixelsPerWorld()/n/metres)*4);}
+            groundDepthW=!globeOn_&&camera_.oblique&&terrainG_>0?static_cast<float>(1/stageDepthRange):0.f;
         for (const auto& l : live) {
             if(l.item->paintStage!=paintStage)continue;
             if (l.item->id.layer != 2) continue;
@@ -1687,11 +1703,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Invocation:3D frame. Contract: one existing tile buffer, depth-tested roofs/walls, no upload/style/tessellation;
         // source physical heights use this latitude's ground metre scale. Verification: actual presented triangle log/tour.
         if(camera_.oblique&&!globeOn_) {
-            auto& drawn=solidDrawn_;drawn.clear();double depthRange=std::max(w,h)*8.0;
+            auto& drawn=solidDrawn_;drawn.clear();const double depthRange=stageDepthRange;   // computed at stage start
             const auto pixelsPerMetre=[&](const TileId& id){const double n=std::exp2(id.key.z);
                 const double metres=40075016.686/n/std::cosh(3.141592653589793*(1-2*(id.key.y+0.5)/n));
                 return camera_.pixelsPerWorld()/n/metres;};
-            for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3)depthRange=std::max(depthRange,l.tile->heightScale*pixelsPerMetre(l.item->id)*4);
             vkCmdBindPipeline(f.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,solidPipe_);setScissor(full);
             for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3&&l.tile->solidIndexCount&&std::find(drawn.begin(),drawn.end(),l.item->id)==drawn.end()){
                 drawn.push_back(l.item->id);use(l);setScissor(full);

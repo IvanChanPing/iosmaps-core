@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 01:55 — With the map tilted and zoomed in, raised streets, decks and bridges now hide the parts of 3D buildings behind them, as on iOS, instead of buildings drawing on top of them.
 - 2026-12-21 01:30 — Place names and pins now sit on the raised ground when you zoom in close with the map tilted, the way iOS does: they use the same height data iOS reads for each spot, so a name on a hill or a raised plaza rises with it. Street names along roads stay where they were, as on iOS.
 - 2026-12-20 23:59 — Raised roads: when you zoom in close, main road lines now come from the same road data iOS uses with terrain on, so they rise with the street ground — bridge decks and ramps lift above the streets below, tunnels dip. Road names come from that data too. Labels, pins, the route line and your location dot are still flat for now.
 - 2026-12-20 23:10 — Street ground now rises to its real height when you zoom in close, like iOS with terrain on: road beds, sidewalks, crosswalks, lane paint and the Queensboro Bridge deck and ramps stand at their true heights, and buildings sit on that raised ground. Main road lines, labels and the route line are still flat for now.

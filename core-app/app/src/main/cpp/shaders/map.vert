@@ -25,9 +25,15 @@ void main() {
     // and normal arrive as 16-bit normalized integers; the position's per-tile scale is folded into pc.transform, and the
     // normal is the miter direction stored at half length (miter <= 2), hence * 2.
     p += vec2(normal.x, -normal.y) * 2.0 * pc.line.z * pc.line.xy;
+    const float groundY = p.y;   // before the oblique squash, as solid.vert's depth uses it
     p.y *= pc.view.x;
     // iOS terrain-on street ground (DaVinci ground_base_vertex, preserveHeight 0: z = localZ * T * G * W): lifted like
     // solid.vert, view.z = heightMetres * G * logical pixels per metre for street-detail tiles, 0 for every other draw.
-    p.y -= height.x * pc.view.z * pc.line.y * pc.view.y;
-    gl_Position = vec4(pc.rotation.x * p.x + pc.rotation.y * p.y, pc.rotation.z * p.x + pc.rotation.w * p.y, 0.0, 1.0);
+    const float liftPx = height.x * pc.view.z;
+    p.y -= liftPx * pc.line.y * pc.view.y;
+    // Terrain-on step 4: the raised street ground writes depth (groundDepthPipe_) with solid.vert's view distance, so 3D
+    // buildings behind decks are hidden like iOS's depth-tested ground. view.w = 1/depth range there, 0 for every other draw
+    // (depth 0 as before; those pipelines have no depth test).
+    const float depth = pc.view.w > 0.0 ? 0.5 + (-groundY / pc.line.y * pc.view.y - liftPx * pc.view.x) * pc.view.w : 0.0;
+    gl_Position = vec4(pc.rotation.x * p.x + pc.rotation.y * p.y, pc.rotation.z * p.x + pc.rotation.w * p.y, depth, 1.0);
 }
