@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 
 // Input: ground_calls.rt focus TSVs, @@starts and @@asm from the same image.
+// Optional ground_context.rt ROOT records request register slices at stores.
 // Scan every direct call to the two pipeline managers. Keep last linear stack
 // definitions and their register producers as leads, with control boundaries
 // explicit. Do not equate offsets to argument numbers without callee evidence.
@@ -22,6 +23,11 @@ fn scalar(s: &str) -> bool {
         return s.trim_start_matches('s').trim_start_matches('d').parse::<usize>().is_ok();
     }
     false
+}
+
+// Compare operands are reads. Only the implicit condition flags are written.
+fn comparison(op: &str) -> bool {
+    op == "cmp" || op == "cmn" || op == "ccmp" || op == "tst" || op == "fcmp" || op == "fcmpe"
 }
 
 fn stack_offset(s: &str) -> Option<usize> {
@@ -97,6 +103,7 @@ fn trace(body: &Vec<String>, sites: &Vec<String>, index_of_call: usize, slot: &s
     let mut work = Vec::<(usize, String, String)>::new();
     let mut visited = HashSet::<String>::new();
     work.push((index_of_call, slot.to_owned(), call.to_owned()));
+    if !slot.starts_with("[") { guards(body, sites, &jumps, &stops, index_of_call, &mut work); }
     let mut index = 0usize;
     while index < work.len() {
         let mut i = work[index].0;
@@ -112,12 +119,21 @@ fn trace(body: &Vec<String>, sites: &Vec<String>, index_of_call: usize, slot: &s
                     work.push((jump.1, want.as_str().to_owned(), consumer.as_str().to_owned()));
                 }
             }
-            if i == 0 || stops.contains(&(i-1)) { break; }
+            if i == 0 {
+                if !slot.starts_with("[") { println!("ENTRY\t{}\t{}\t{}\t{}", call, slot, consumer, want); }
+                break;
+            }
+            if stops.contains(&(i-1)) { break; }
             i -= 1;
             let f: Vec<&str> = body[i].split_ascii_whitespace().collect();
             if f.len() < 5 { continue; }
             let op = f[4];
             if op == "bl" || op.starts_with("blr") {
+                // AAPCS64 preserves the low 64 bits of v8 through v15.
+                if scalar(want.as_str()) {
+                    let n = want.trim_start_matches('s').trim_start_matches('d').parse::<usize>().expect("scalar");
+                    if n >= 8 && n <= 15 { continue; }
+                }
                 if want.as_str() == "flags" || scalar(want.as_str()) {
                     println!("CLOBBER\t{}\t{}\t{}\t{}\t{}", call, slot, consumer, sites[i], want);
                     break;
@@ -131,8 +147,7 @@ fn trace(body: &Vec<String>, sites: &Vec<String>, index_of_call: usize, slot: &s
                 continue;
             }
             if want.as_str() == "flags" {
-                if op == "cmp" || op == "cmn" || op == "tst" || op == "ccmp" || op == "fcmp" ||
-                   op == "subs" || op == "adds" || op == "ands" {
+                if comparison(op) || op == "subs" || op == "adds" || op == "ands" {
                     let mut args = String::new();
                     let first = if op.ends_with("s") { 6 } else { 5 };
                     for j in first..f.len() {
@@ -149,7 +164,7 @@ fn trace(body: &Vec<String>, sites: &Vec<String>, index_of_call: usize, slot: &s
                 continue;
             }
             if f.len() < 6 || op.starts_with("b.") || op.starts_with("cb") || op.starts_with("tb") ||
-               op == "cmp" || op == "ccmp" || op == "tst" { continue; }
+               comparison(op) { continue; }
             let start = if op == "stp" || op == "ldp" { 7 } else { 6 };
             let mut rhs = String::new();
             for j in start..f.len() { rhs = format!("{} {}", rhs, f[j]); }
@@ -170,7 +185,7 @@ fn trace(body: &Vec<String>, sites: &Vec<String>, index_of_call: usize, slot: &s
             }
             if key(f[5]).as_str() != want.as_str() && !(op == "ldp" && key(f[6]).as_str() == want.as_str()) { continue; }
             println!("PRODUCER\t{}\t{}\t{}\t{}\t{}\t{}\t{}", call, slot, consumer, sites[i], op, want, rhs);
-            if op.starts_with("cs") {
+            if op.starts_with("cs") || op == "fcsel" {
                 work.push((i, "flags".to_owned(), sites[i].as_str().to_owned()));
             }
             if op == "movk" {
@@ -220,6 +235,9 @@ fn finish(body: &Vec<String>, sites: &Vec<String>, pending: &Vec<(usize, bool)>)
 
 fn main() -> u8 {
     let mut pending = Vec::<(usize, bool)>::new();
+    let mut roots = HashMap::<u64, String>::new();
+    let mut tasks = Vec::<(usize, String)>::new();
+    let mut traced = 0usize;
     let mut managers = HashMap::<u64, String>::new();
     let mut starts = HashSet::<u64>::new();
     let mut known = HashSet::<u64>::new();
@@ -239,6 +257,11 @@ fn main() -> u8 {
         if s == "@@starts" { mode = 1; continue; }
         if s == "@@asm" { mode = 2; continue; }
         if mode == 0 {
+            if s.starts_with("ROOT\t") {
+                let fields: Vec<&str> = s.split('\t').collect();
+                if fields.len() != 3 || roots.contains_key(&hex(fields[1])) { return 2; }
+                roots.insert(hex(fields[1]), key(fields[2]));
+            }
             if s.starts_with("IN\t") { let fields: Vec<&str> = s.split('\t').collect(); layout.insert(hex(fields[1])); }
             if s.starts_with("OWNER\t") {
                 let parts: Vec<&str> = s.split('\t').collect();
@@ -268,6 +291,10 @@ fn main() -> u8 {
         if let Some((pc, tail)) = s.split_once(':') {
             if let Ok(at) = u64::from_str_radix(pc, 16) {
                 if starts.contains(&at) {
+                    if tasks.len() != 0 {
+                        for task in &tasks { trace(&body, &sites, task.0, task.1.as_str()); }
+                        tasks = Vec::<(usize, String)>::new();
+                    }
                     if pending.len() != 0 {
                         finish(&body, &sites, &pending);
                         pending = Vec::<(usize, bool)>::new();
@@ -278,6 +305,10 @@ fn main() -> u8 {
                     sites = Vec::<String>::new();
                 }
                 let code = tail.split(';').next().expect("instruction").trim();
+                if let Some(reg) = roots.get(&at) {
+                    tasks.push((body.len(), reg.as_str().to_owned()));
+                    traced += 1;
+                }
                 if layout.contains(&at) {
                     routed.insert(at);
                     println!("LAYOUT\t{}\t{}", pc, owner);
@@ -357,7 +388,7 @@ fn main() -> u8 {
                                     }
                                     continue;
                                 }
-                                if op == "cmp" || op == "tst" || op == "ccmp" { continue; }
+                                if comparison(op) { continue; }
                                 for j in 5..start {
                                     let reg = key(g[j]);
                                     if tracked.contains(reg.as_str()) {
@@ -380,6 +411,9 @@ fn main() -> u8 {
         }
     }
     finish(&body, &sites, &pending);
+    for task in &tasks { trace(&body, &sites, task.0, task.1.as_str()); }
+    if roots.len() > 0 { println!("ROOTS\t{}/{}", traced, roots.len()); }
+    if traced != roots.len() { return 2; }
     println!("SUMMARY\t{}/{} starts\t{}/{} known calls\t{} managers\t{} total calls",
              seen.len(), starts.len(), found.len(), known.len(), managers.len(), calls);
     println!("ROUTED\t{}/{}", routed.len(), layout.len());

@@ -1,0 +1,199 @@
+#![dialect(Rust)]
+
+// Join original VectorKit symbols, @@starts and @@asm. Output reference
+// candidates from the height decision's lookup and ground layer field users.
+// A shared immediate is a search lead only. Do not equate unrelated offsets.
+use std::collections::{HashSet, HashMap};
+use std::io;
+
+fn hex(s: &str) -> u64 {
+    u64::from_str_radix(s, 16).expect("address")
+}
+
+fn main() -> u8 {
+    let mut names = HashMap::<u64, String>::new();
+    let mut types = HashMap::<u64, String>::new();
+    let mut starts = HashSet::<u64>::new();
+    let mut seen = HashSet::<u64>::new();
+    let mut mode = 0;
+    let mut owner = 0u64;
+    let mut layer = false;
+    let mut producer = false;
+    let mut lookup = false;
+    let mut count = 0usize;
+    let mut reads = 0usize;
+    let mut writes = 0usize;
+    let mut pages = HashMap::<String, u64>::new();
+    let mut chunks = HashMap::<String, String>::new();
+    let mut last = HashMap::<String, String>::new();
+    let mut factory = false;
+    let mut refs = Vec::<(u64, u64, String)>::new();
+    let mut selected = HashSet::<u64>::new();
+    for row in io::stdin().lines() {
+        let line = row.expect("input");
+        let s = line.trim();
+        if s == "@@starts" { mode = 1; continue; }
+        if s == "@@asm" { mode = 2; continue; }
+        if mode == 0 {
+            if let Some((a, name)) = s.split_once(" F __TEXT,__text ") {
+                names.insert(hex(a.split_ascii_whitespace().next().expect("symbol")), name.to_owned());
+            } else if s.contains("Context") {
+                if let Some(first) = s.split_ascii_whitespace().next() {
+                    if let Ok(addr) = u64::from_str_radix(first, 16) {
+                        if s.contains("ElevationContext") { println!("TYPE\t{}", s); }
+                        types.insert(addr, s.to_owned());
+                    }
+                }
+            }
+            continue;
+        }
+        if mode == 1 {
+            if s.len() == 16 { starts.insert(hex(s)); }
+            continue;
+        }
+        if let Some((pc, tail)) = s.split_once(':') {
+            if let Ok(at) = u64::from_str_radix(pc, 16) {
+                if starts.contains(&at) {
+                    seen.insert(at);
+                    owner = at;
+                    factory = false;
+                    layer = false;
+                    producer = false;
+                    lookup = false;
+                    if let Some(name) = names.get(&at) {
+                        layer = name.starts_with("md::DaVinciGroundRenderLayer::");
+                        factory = name.starts_with("md::CartographicMapEngineConfiguration::createRenderLayers(");
+                        producer = name.starts_with("md::ElevationLogic::runBeforeLayout(");
+                        lookup = layer || producer || name.contains("ElevationContext");
+                        if layer { count += 1; }
+                    }
+                    if lookup || factory {
+                        pages = HashMap::<String, u64>::new();
+                        last = HashMap::<String, String>::new();
+                    }
+                    chunks = HashMap::<String, String>::new();
+                }
+                if !lookup && !factory && !tail.contains("#0xe78]") && !tail.contains("mov") { continue; }
+                let code = tail.split(';').next().expect("instruction").trim();
+                let f: Vec<&str> = code.split_ascii_whitespace().collect();
+                if f.len() < 6 { continue; }
+                let op = f[4];
+                let dest = f[5].trim_end_matches(',');
+                let mut args = String::new();
+                for j in 6..f.len() { args = format!("{} {}", args, f[j]); }
+                if tail.contains("#0xe78]") && (layer || op == "strb") {
+                    if let Some(name) = names.get(&owner) {
+                        println!("MODE\t{}\t{}\t{}\t{}\t{}", pc, op, dest, args, name);
+                    }
+                    if layer {
+                        if op.starts_with("st") { writes += 1; }
+                        if op.starts_with("ld") { reads += 1; }
+                    }
+                }
+                let focus = at >= 0x1b7508a44 && at <= 0x1b7508c84;
+                if layer && op == "strb" && args.contains("#0xe78]") {
+                    println!("ROOT\t{}\t{}", pc, dest);
+                }
+                if factory && op == "bl" {
+                    let mut word = 0i64;
+                    for j in 0..4 { word |= i64::from_str_radix(f[j], 16).expect("byte") << (8*j); }
+                    let mut delta = word & 0x3ffffff;
+                    if delta >= 0x2000000 { delta -= 0x4000000; }
+                    let target = (at as i64 + 4*delta) as u64;
+                    if let Some(name) = names.get(&target) {
+                        if name.starts_with("md::DaVinciGroundRenderLayer::DaVinciGroundRenderLayer(") {
+                            for reg in ["w3", "w4"] {
+                                if let Some(def) = last.get(reg) { println!("FACTORY\t{}\t{}", pc, def); }
+                            }
+                        }
+                    }
+                    last = HashMap::<String, String>::new();
+                }
+                if (layer || producer || factory) && !op.starts_with("st") && !op.starts_with("b") &&
+                   op != "cmp" && op != "tst" {
+                    last.insert(dest.to_owned(), format!("{} {} {}{}", pc, op, dest, args));
+                }
+                if producer && dest == "x19" && op == "mov" { println!("PARAMETER\t{}\t{}", pc, args); }
+                // Require a contiguous MOV/MOVK chain on one X register.
+                if (op == "mov" || op == "movk") && dest.starts_with("x") &&
+                   f.len() >= 7 && f[6].starts_with("#0x") {
+                    let part = hex(f[6].trim_start_matches("#0x").trim_end_matches(','));
+                    if part > 65535 { continue; }
+                    if op == "mov" {
+                        chunks.insert(format!("{}/{}", dest, at), f[6].to_owned());
+                    } else if f.len() == 9 && f[7] == "lsl" {
+                        let shift = f[8].trim_start_matches('#').parse::<u64>().expect("shift");
+                        if shift != 16 && shift != 32 && shift != 48 { continue; }
+                        let previous = format!("{}/{}", dest, at-4);
+                        if let Some(prefix) = chunks.get(previous.as_str()) {
+                            let chain = format!("{} {}", prefix, f[6].trim_end_matches(','));
+                            let units: Vec<&str> = chain.split_ascii_whitespace().collect();
+                            if units.len() as u64 != shift/16 + 1 { continue; }
+                            if shift == 48 {
+                                let mut value = 0u64;
+                                for j in 0..4 { value |= hex(units[j].trim_start_matches("#0x")) << (16*j); }
+                                refs.push((value, owner, pc.to_owned()));
+                                if focus {
+                                    selected.insert(value);
+                                    println!("LOOKUP\t{}\t{}\t{}", pc, value, chain);
+                                }
+                            } else { chunks.insert(format!("{}/{}", dest, at), chain); }
+                        }
+                    }
+                }
+                if !lookup { continue; }
+                if focus && (op == "cmp" || op == "adrp" || op == "adr" || op == "mov" ||
+                             op == "movk" || op == "add" || op == "eor" || op == "and") {
+                    println!("KEY\t{}\t{}\t{}\t{}", pc, op, dest, args);
+                }
+                if producer && op.starts_with("st") && !args.contains("[sp") && !args.contains("[x29") {
+                    println!("OUTPUT\t{}\t{}\t{}\t{}", pc, op, dest, args);
+                    if args == " [x19, #0x10]" || args == " [x19, #0x3]" {
+                        println!("ROOT\t{}\t{}", pc, dest);
+                    }
+                    if op == "stp" && dest.starts_with("s") && args.ends_with("[x19, #0xc]") {
+                        println!("ROOT\t{}\t{}", pc, f[6].trim_end_matches(','));
+                    }
+                }
+                if op == "adrp" || op == "adr" {
+                    let mut word = 0i64;
+                    for j in 0..4 {
+                        word |= i64::from_str_radix(f[j], 16).expect("byte") << (8*j);
+                    }
+                    let mut delta = ((word >> 29) & 3) | (((word >> 5) & 0x7ffff) << 2);
+                    if delta >= 0x100000 { delta -= 0x200000; }
+                    if op == "adrp" {
+                        pages.insert(dest.to_owned(), ((at as i64 & -4096) + delta * 4096) as u64);
+                    } else {
+                        let addr = (at as i64 + delta) as u64;
+                        refs.push((addr, owner, pc.to_owned()));
+                        if focus { selected.insert(addr); }
+                    }
+                } else if (op == "add" || op == "ldr") && f.len() == 8 {
+                    let base = f[6].trim_start_matches('[').trim_end_matches(',');
+                    if let Some(page) = pages.get(base) {
+                        if let Some(offset) = f[7].trim_end_matches(']').strip_prefix("#0x") {
+                            let addr = *page + hex(offset);
+                            refs.push((addr, owner, pc.to_owned()));
+                            if focus { selected.insert(addr); }
+                        }
+                    }
+                }
+                if op != "adrp" && !op.starts_with("st") && !op.starts_with("b") &&
+                   op != "cmp" && op != "tst" { pages.remove(dest); }
+            }
+        }
+    }
+    for item in &refs {
+        if selected.contains(&item.0) {
+            if let Some(name) = names.get(&item.1) {
+                println!("SHARED\t{}\t{}\t{}", item.0, item.2, name);
+            }
+            if let Some(name) = types.get(&item.0) { println!("IDENTITY\t{}\t{}", item.0, name); }
+        }
+    }
+    println!("SUMMARY\t{}/{} starts\t{} layer methods\t{} reads\t{} writes\t{} keys",
+             seen.len(), starts.len(), count, reads, writes, selected.len());
+    if seen.len() != starts.len() || count == 0 || reads == 0 { return 2; }
+    0
+}
