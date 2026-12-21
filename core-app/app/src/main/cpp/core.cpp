@@ -823,8 +823,14 @@ void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
         const auto it = colour.find(run.material);
         if (it == colour.end() || it->second == 0xffffffffu) continue;
         const auto c = it->second;
+        // Indices are chunk-relative after partitionDomain (mesh.cpp) splits a tile over 65536 vertices: the vertex is
+        // chunk.vertexOffset + index, exactly what vkCmdDrawIndexed adds (phone 38794bb: dense Manhattan tiles kept tints).
         for (std::uint32_t i = run.first; i < run.first + run.count && i < solid.indices.size(); ++i) {
-            auto& v = solid.vertices[solid.indices[i]];
+            const auto chunk = std::upper_bound(solid.chunks.begin(), solid.chunks.end(), i,
+                                                [](std::uint32_t at, const MeshChunk& c) { return at < c.first; });
+            const std::uint32_t base = chunk == solid.chunks.begin() ? 0 : std::prev(chunk)->vertexOffset;
+            if (base + solid.indices[i] >= solid.vertices.size()) continue;
+            auto& v = solid.vertices[base + solid.indices[i]];
             v.r = std::uint8_t(c >> 16); v.g = std::uint8_t(c >> 8); v.b = std::uint8_t(c); v.a = 255;
         }
     }
