@@ -65,6 +65,7 @@ constexpr double START_ZOOM = 15.0;
 // OURS (labelled, no iOS source for this count): raw-byte store bound 512 tiles (charter rule 1 keeps raw
 // bytes, ~10-50 KB each). GPU keep count IS iOS-sourced: World::purge keep ~ (9 + w/512) * (9 + h/512), per layer.
 constexpr int kFetchThreads = 6;
+constexpr int kGroundThreads = 3;   // ground (style 58/79) workers, see groundWorker (item 8 of the 2026-12-21 list); OURS count
 constexpr std::size_t kRawStoreLimit = 512;
 // Build-once counts are OURS: two local workers, one for geometry/cache/restyling and one for optional text;
 // drawable geometry never waits behind font work or network downloads. 256 MB built-tile disk cache (least recently used removed);
@@ -872,7 +873,7 @@ void load() {
         for (int i = 0; i < kFetchThreads; ++i) std::thread(netWorker).detach();
         static_assert(kLocalThreads >= 2, "geometry and optional labels require independent roles");
         for (int i = 0; i < kLocalThreads; ++i) std::thread(localWorker, i == kLocalThreads - 1).detach();
-        std::thread(groundWorker).detach();   // globe ground (item 5), idle until a globe frame wants ground tiles
+        for (int i = 0; i < kGroundThreads; ++i) std::thread(groundWorker).detach();   // globe ground (item 5), idle until wanted
         std::thread(landmarkWorker).detach(); // 3D landmarks (item 13), idle until a tilted frame places a landmark
         std::thread(satelliteWorker).detach(); // satellite mode imagery: two fetch/decode workers (OURS; old app used 4)
         std::thread(satelliteWorker).detach();
@@ -1045,11 +1046,19 @@ void writeWholeFile(const std::string& path, const std::vector<std::uint8_t>& by
     std::rename(tmp.c_str(), path.c_str());
 }
 
+// Item 8 of the 2026-12-21 list (phone CPH2583 logs): a fresh ground tile took 252 ms mean / 1.6 s max, of which the style-58
+// download alone was 210 ms mean (p90 464, max 1522) and the build ~25 ms (disk-loaded p50 24 ms); one ground thread fetched
+// every tile and DvMt asset one after another. iOS sets no app-level cap on concurrent tile requests
+// (GeoServicesConfig_MaxConcurrentTileRequests default 0, see kFetchThreads), so kGroundThreads workers now share the queue.
+// OURS (labelled): the count 3. The DvMt caches below are shared by those workers under groundAssetMutex (never held over
+// a download); GroundTile keeps no Material pointers, and each build holds shared_ptrs to the materials it used.
+std::mutex groundAssetMutex;
+std::map<std::uint64_t, std::shared_ptr<const std::vector<std::uint8_t>>> groundAssets;            // DvMt bytes by id (this manifest version)
+std::map<std::pair<std::uint64_t, int>, std::shared_ptr<const ground::Material>> groundResolved;   // (id, zoom)
+std::string groundAssetVersion;
+
 void groundWorker() {
     pthread_setname_np(pthread_self(), "core-ground");
-    std::map<std::uint64_t, std::vector<std::uint8_t>> assets;                 // DvMt bytes by id (this manifest version)
-    std::map<std::pair<std::uint64_t, int>, std::unique_ptr<ground::Material>> resolved;   // (id, zoom)
-    std::string assetVersion;
     for (;;) {
         TileKey key;
         std::shared_ptr<const apple::Manifest> svc;
@@ -1074,7 +1083,11 @@ void groundWorker() {
             const int face = key.z - ground::kPoleKeyBase;
             if ((pole ? svc->poles.endpoint.empty() : svc->detail.endpoint.empty()) || svc->materials.endpoint.empty())
                 throw ground::Error(pole ? "manifest without style 79/60" : "manifest without style 58/60");
-            if (assetVersion != svc->materials.version) { assets.clear(); resolved.clear(); assetVersion = svc->materials.version; }
+            const std::string assetVersion = svc->materials.version;
+            {
+                std::lock_guard<std::mutex> al(groundAssetMutex);
+                if (groundAssetVersion != assetVersion) { groundAssets.clear(); groundResolved.clear(); groundAssetVersion = assetVersion; }
+            }
             char name[160];
             if (pole) std::snprintf(name, sizeof name, "/pole-%s-%d-%u-%u.vmp4", svc->poles.version.c_str(), face, key.x, key.y);
             else std::snprintf(name, sizeof name, "/ground-%s-%d-%u-%u.vmp4", svc->detail.version.c_str(), key.z, key.x, key.y);
@@ -1097,7 +1110,10 @@ void groundWorker() {
             }
             std::size_t fetched = 0, failedAssets = 0;
             for (const auto id : ground::groundMaterialIds(raw.data(), raw.size())) {
-                if (assets.count(id)) continue;
+                {
+                    std::lock_guard<std::mutex> al(groundAssetMutex);
+                    if (groundAssets.count(id)) continue;
+                }
                 char asset[160];
                 std::snprintf(asset, sizeof asset, "/dvmt-%s-%016llx.bin", assetVersion.c_str(), static_cast<unsigned long long>(id));
                 const std::string assetPath = cacheDir.empty() ? std::string() : cacheDir + asset;
@@ -1114,17 +1130,30 @@ void groundWorker() {
                     } else diag::log("ground dvmt %016llx HTTP %ld %s", static_cast<unsigned long long>(id), r.status, r.error.c_str());
                 }
                 if (bytes.empty()) { ++failedAssets; continue; }   // missing material: skipped like an unloaded one
-                assets[id] = std::move(bytes);
+                std::lock_guard<std::mutex> al(groundAssetMutex);
+                if (groundAssetVersion == assetVersion)
+                    groundAssets.emplace(id, std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes)));
             }
             if (!wanted()) { std::lock_guard<std::mutex> l(mutex); groundBusy.erase(key); continue; }
             // OURS: DvMt zoom ranges read at the data tile level (~ the style zoom on the globe); caps are level 3.
             const int zoom = pole ? 3 : key.z;
+            std::vector<std::shared_ptr<const ground::Material>> used;   // keeps this build's materials alive past a cache clear
             const auto materialFor = [&](std::uint64_t id) -> const ground::Material* {
-                const auto bytes = assets.find(id);
-                if (bytes == assets.end()) return nullptr;
-                auto& slot = resolved[{id, zoom}];
-                if (!slot) slot = std::make_unique<ground::Material>(ground::resolve(bytes->second.data(), bytes->second.size(), ground::kGlobeClient, zoom));
-                return slot.get();
+                std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+                std::shared_ptr<const ground::Material> m;
+                {
+                    std::lock_guard<std::mutex> al(groundAssetMutex);
+                    if (const auto r = groundResolved.find({id, zoom}); r != groundResolved.end()) m = r->second;
+                    else if (const auto b = groundAssets.find(id); b != groundAssets.end()) bytes = b->second;
+                    else return nullptr;
+                }
+                if (!m) {   // resolve outside the lock; throws like before (the tile then fails)
+                    m = std::make_shared<const ground::Material>(ground::resolve(bytes->data(), bytes->size(), ground::kGlobeClient, zoom));
+                    std::lock_guard<std::mutex> al(groundAssetMutex);
+                    if (groundAssetVersion == assetVersion) m = groundResolved.emplace(std::make_pair(id, zoom), m).first->second;
+                }
+                used.push_back(m);
+                return m.get();
             };
             auto tile = std::make_shared<ground::GroundTile>(pole ? ground::buildPoleTile(raw.data(), raw.size(), face, int(key.x), int(key.y), materialFor)
                                                                   : ground::buildGroundTile(raw.data(), raw.size(), materialFor));
