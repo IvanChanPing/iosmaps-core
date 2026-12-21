@@ -81,5 +81,12 @@ class BridgeCheckTest {
         step("RIVER", 30_000)
         fly(20.436, 50.1, 45.0, 0.2945502, 0.3758100)
         step("TREES", 25_000)
+        // Owner 2026-12-21 10:51-10:52 UTC (build 355148c, round 3D button on, tilt 35 from the phone's camera view lines):
+        // Greenwich Village street trees (centre 0.2944480,0.3759138 = 40.7311,-73.9988, zoom 20.551, heading 58.4) and
+        // the Queensboro Bridge Manhattan end (centre 0.2945515,0.3758083, zoom 19.187, heading 112).
+        fly(20.551, 58.4, 35.0, 0.2944480, 0.3759138)
+        step("VILLAGE_TREES", 30_000)
+        fly(19.187, 112.0, 35.0, 0.2945515, 0.3758083)
+        step("QB_3DBUTTON", 30_000)
     }
 }
