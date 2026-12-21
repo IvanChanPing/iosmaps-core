@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 17:40 — Smoother panning and zooming: working out where map names go now happens in the background instead of on the drawing step, so moving the map no longer waits for it.
 - 2026-12-21 16:55 — Smoother map with lots of buildings: buildings are now drawn a few groups at a time instead of one by one (tens of thousands of separate drawing steps per second before).
 - 2026-12-21 16:20 — Business names find room the iOS way: when the spot next to a place's icon is taken, the name now tries the other spots Apple allows (below, left, above, corners) in Apple's order instead of disappearing.
 - 2026-12-21 15:40 — Highway shields now follow Apple's zoom rules: when zoomed out over a region, route numbers no longer cover the map — they appear only at the zoom levels where Apple Maps shows them.

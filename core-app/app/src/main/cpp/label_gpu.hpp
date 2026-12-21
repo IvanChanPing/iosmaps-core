@@ -18,18 +18,27 @@
 #include <unordered_map>
 #include <map>
 #include <set>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <memory>
 namespace iosmaps::core {
 class VkLabels {
 public:
     // globe: set while the globe is drawn (slice S4, owner 2026-12-17 "continent + ocean labels"): anchors are projected
     // through the globe view (tile point -> latitude/longitude -> WGS84 at height 0, GLOBE_SPEC L239) instead of transform.
     struct Tile { const MeshStyle* style;std::array<float,4> quant,transform,clip;TileKey family,source;std::uint64_t revision=0;float opacity=1;
-                  const globe::View* globe=nullptr; };
+                  const globe::View* globe=nullptr;
+                  // Item 7: owner keeps the MeshStyle alive while the layout worker reads it; text is the render thread's
+                  // MeshStyle::text pointer copied when the layout job is made (the worker never reads MeshStyle::text).
+                  std::shared_ptr<const MeshStyle> owner; std::shared_ptr<const LabelData> text; };
     struct Stats { std::size_t roads=0,places=0,pois=0,shields=0,pending=0,quads=0,atlasBytes=0,gpuBytes=0,uploadedBytes=0,
         glyphs=0,evictions=0,rasters=0,glyphBytes=0,drawCalls=0,submittedQuads=0,descriptorBinds=0,pushes=0,commandsSkipped=0,
         alternates=0; // POI names placed on an iOS alternate spot (not the default PID224 spot) this layout
+        double layoutWorkerMs=0; // item 7: worker time of the layout committed this frame (0 = none committed)
         bool retry=false; };
-    VkLabels(VkPhysicalDevice physical,VkDevice device,VkRenderPass pass):physical_(physical),device_(device),pass_(pass),lastRasterCount_(glyphRasterCount()){}
+    VkLabels(VkPhysicalDevice physical,VkDevice device,VkRenderPass pass):physical_(physical),device_(device),pass_(pass),lastRasterCount_(glyphRasterCount()){
+        layoutThread_=std::thread([this]{layoutLoop();});}   // item 7: label layout worker, joined in the destructor
     ~VkLabels();
     bool init(std::string&);
     bool prepare(VkCommandBuffer,unsigned,std::uint64_t,const std::vector<Tile>&,const CameraState&,FrameClock&,FadeTotals&,bool,Stats&,std::string&);
@@ -84,8 +93,25 @@ private:
     CameraState camera_;
     bool globeOn_=false;globe::View globeView_{};
     std::vector<Elevation> elevation_;float elevationLift_=0;
-    float groundLiftPx(const Tile& t,LabelPoint p)const;   // logical px a point label rises by (0 = no raster / flat)
-    float groundMetres(const Tile& t,LabelPoint p)const;   // ground metres under a label point (0 = no raster)
+    // Item 7 (owner 2026-12-21 "label setup on the drawing thread"; phone: VkLabels::prepare >4 ms in 60-70% of seconds,
+    // worst 22 ms): layout runs on layoutThread_ from a LayoutJob snapshot; prepare() only submits jobs and commits results.
+    struct LayoutQuad { float x[4],y[4],u0,u1,v0,v1;const Word* image;float edge; };
+    struct PlannedUnit { std::string identity;unsigned kind=0;std::uint32_t fill=0,halo=0;TileKey family;std::uint64_t revision=0;float opacity=1;
+        float anchorX=0,anchorY=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::vector<LayoutQuad> quads;
+        std::shared_ptr<const LabelData> text; };
+    struct LayoutJob { std::uint64_t frame=0,generation=0;std::vector<Tile> tiles;CameraState camera;bool globeOn=false;globe::View globeView{};
+        std::vector<Elevation> elevation;float elevationLift=0; };
+    struct LayoutResult { std::uint64_t generation=0;CameraState camera;std::vector<PlannedUnit> units;
+        std::vector<std::shared_ptr<GlyphCell>> held;std::size_t pending=0,alternates=0;double ms=0; };
+    void layout(LayoutJob& job,LayoutResult& out);   // worker thread only
+    bool commit(VkCommandBuffer,unsigned,std::uint64_t,LayoutResult&,FrameClock&,FadeTotals&,Stats&,std::string&);   // render thread
+    void layoutLoop();
+    std::thread layoutThread_;mutable std::mutex layoutMutex_;std::condition_variable layoutWake_;
+    std::unique_ptr<LayoutJob> nextJob_;std::unique_ptr<LayoutResult> doneLayout_;bool layoutBusy_=false,layoutStop_=false;
+    std::uint64_t layoutGeneration_=0,candidateGeneration_=~std::uint64_t{0};   // candidate order below is worker-owned
+    mutable std::mutex glyphMutex_;   // glyphs_ is used by the worker (layout) and this thread (touch/finishFrame/trim)
+    float groundLiftPx(const Tile& t,LabelPoint p,const LayoutJob& job)const;   // logical px a point label rises by (0 = no raster / flat)
+    float groundMetres(const Tile& t,LabelPoint p,const std::vector<Elevation>& elevation)const;   // ground metres under a label point (0 = no raster)
     FrameClock* clock_=nullptr;FadeTotals* totals_=nullptr;
     std::uint32_t memoryType(std::uint32_t,VkMemoryPropertyFlags);
     bool makeBuffer(Buffer&,VkDeviceSize,VkBufferUsageFlags,const void*,std::string&);

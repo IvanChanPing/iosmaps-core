@@ -1257,7 +1257,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // The tile key must be set before the globe branch: label_gpu turns tile points into latitude/longitude with
             // source z/x/y. Owner build-12 screenshot 2026-12-17: without it every globe label used tile 0/0/0, which put
             // North Atlantic/Pacific Ocean on Antarctica (74S/79S) and Europe in the southern ocean (57S).
-            text.family=item.family;text.source=item.id.key;text.revision=item.id.revision;
+            text.family=item.family;text.source=item.id.key;text.revision=item.id.revision;text.owner=t.style;   // item 7: keeps the style alive for the layout worker
             if(globeOn_){text.globe=&globeView_;textTiles_.push_back(text);continue;}   // full-screen clip, sphere anchors
             if(item.clip){std::copy(item.rect,item.rect+4,text.clip.begin());text.clip[1]=(text.clip[1]-logical_.height/2.f)*camera_.groundCos()+logical_.height/2.f;
                 text.clip[3]=(text.clip[3]-logical_.height/2.f)*camera_.groundCos()+logical_.height/2.f;}textTiles_.push_back(text);}}

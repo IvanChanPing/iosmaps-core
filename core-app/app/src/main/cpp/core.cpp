@@ -2262,8 +2262,8 @@ void renderLoop() {
                       secondVkStages[0], secondVkStages[1], secondVkStages[2], secondVkStages[3], secondVkStages[4]);
             // Existing bounded upload/cadence, no extra timer or per-frame logging; counts prove submitted labels.
             // Actual command/quad counts expose batching through the existing bounded auto-uploader.
-            diag::log("labels draw roads=%zu places=%zu pois=%zu shields=%zu quads=%zu pending=%zu atlas MB=%.2f uploadedBytes=%zu drawCalls=%zu submittedQuads=%zu alternates=%zu",stats.labels.roads,
-                      stats.labels.places,stats.labels.pois,stats.labels.shields,stats.labels.quads,stats.labels.pending,stats.labels.atlasBytes/1048576.0,stats.labels.uploadedBytes,stats.labels.drawCalls,stats.labels.submittedQuads,stats.labels.alternates);
+            diag::log("labels draw roads=%zu places=%zu pois=%zu shields=%zu quads=%zu pending=%zu atlas MB=%.2f uploadedBytes=%zu drawCalls=%zu submittedQuads=%zu alternates=%zu layoutWorkerMs=%.2f",stats.labels.roads,
+                      stats.labels.places,stats.labels.pois,stats.labels.shields,stats.labels.quads,stats.labels.pending,stats.labels.atlasBytes/1048576.0,stats.labels.uploadedBytes,stats.labels.drawCalls,stats.labels.submittedQuads,stats.labels.alternates,stats.labels.layoutWorkerMs);
             diag::log("footprints draw parts=%zu",stats.footprints);
             diag::log("buildings presented oblique=%d triangles=%zu",cam.oblique?1:0,stats.solidTriangles);
             diag::log("frames n=%zu cpu ms p50=%.2f max=%.2f zoom=%.2f data z=%d wanted base=%zu roads=%zu drawn=%zu fallback=%zu "

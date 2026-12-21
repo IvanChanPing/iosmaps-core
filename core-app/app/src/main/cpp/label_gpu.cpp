@@ -8,6 +8,7 @@
 #include <limits>
 #include <set>
 #include <tuple>
+#include <chrono>
 namespace iosmaps::core {
 namespace {
 const std::uint32_t vertexCode[] =
@@ -39,6 +40,7 @@ bool VkLabels::makeBuffer(Buffer& b,VkDeviceSize bytes,VkBufferUsageFlags usage,
     return true;
 }
 VkLabels::~VkLabels(){
+    {std::lock_guard<std::mutex> lock(layoutMutex_);layoutStop_=true;}layoutWake_.notify_all();if(layoutThread_.joinable())layoutThread_.join();
     for(auto& b:staging_)release(b);
     for(auto& b:vertices_)release(b);release(indices_);
     if(pipeline_)vkDestroyPipeline(device_,pipeline_,nullptr);if(layout_)vkDestroyPipelineLayout(device_,layout_,nullptr);
@@ -106,10 +108,11 @@ void VkLabels::releasePage(Page& p){
     p.free={{0,0,1024,1024}};
 }
 VkLabels::TrimStats VkLabels::trim(){
-    TrimStats out;out.glyphs=glyphs_.size();
-    glyphs_.clear();regions_.clear();retired_.clear();units_.clear();
+    TrimStats out;
+    {std::lock_guard<std::mutex> lock(glyphMutex_);out.glyphs=glyphs_.size();glyphs_.clear();}
+    regions_.clear();retired_.clear();units_.clear();
     for(auto& q:quads_){q.used=false;q.dirty=3;}
-    candidates_.clear();candidateSources_.clear();candidateTexts_.clear();
+    {std::lock_guard<std::mutex> lock(layoutMutex_);++layoutGeneration_;nextJob_.reset();doneLayout_.reset();}   // worker drops its order on the new generation
     for(auto& b:staging_)release(b);stagingUsed_[0]=stagingUsed_[1]=0;
     for(auto& p:pages_)if(p.image){out.bytes+=p.bytes;++out.pages;releasePage(p);}
     return out;
@@ -194,10 +197,11 @@ bool VkLabels::upload(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,cons
 // Verification: Actions production glyph/coverage/platform fixtures and actual tour screenshots/counters.
 bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,const std::vector<Tile>& tiles,const CameraState& camera,FrameClock& clock,FadeTotals& totals,bool layoutChanged,Stats& stats,std::string& error){
     // zoomShift: on the globe the distance-equivalent zoom (camera.hpp), so label zoom cut-offs do not change mid-pan.
-    const float cameraZoom=float(camera.zoom+camera.zoomShift),density=camera.density;
+    const float cameraZoom=float(camera.zoom+camera.zoomShift);
     const auto width=unsigned(camera.widthPx),height=unsigned(camera.heightPx);
     camera_=camera;clock_=&clock;totals_=&totals;completedShowMs_=completedHideMs_=-1;
     stagingUsed_[slot]=0;receipts_.clear();retirementPending_=false;
+    auto touchGlyph=[&](const std::string& key){std::lock_guard<std::mutex> lock(glyphMutex_);return glyphs_.touch(key,frame);};
     // Purpose: tick retained units without layout/raster/buffer work on animation-only frames.
     // Invocation: the same acquired-frame clock as tiles. Contract: one unit alpha, source zoom cutoff,
     // active glyph/page references stamped before LRU retirement. Verification: presented fade receipts/CI.
@@ -210,11 +214,9 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
             duration=std::max(duration,(clock.now-unit.fade.started)*1000);
         }
         if(unit.fade.state==LabelFade::State::Hidden){for(auto q:unit.quads)quads_[q].used=false;it=units_.erase(it);continue;}
-        if(layoutChanged)unit.wanted=false;
-        for(const auto& key:unit.images){if(key.rfind("glyph:",0)==0&&!glyphs_.touch(key,frame))layoutChanged=true;auto region=regions_.find(key);if(region==regions_.end())layoutChanged=true;else pages_[region->second.page].last=frame;}
+                for(const auto& key:unit.images){if(key.rfind("glyph:",0)==0&&!touchGlyph(key))layoutChanged=true;auto region=regions_.find(key);if(region==regions_.end())layoutChanged=true;else pages_[region->second.page].last=frame;}
         ++it;
     }
-    if(layoutChanged)for(auto& [key,unit]:units_)unit.wanted=false;
     bool releasedSlots=false;
     for(auto it=retired_.begin();it!=retired_.end();)if(it->frame+2<frame){
         const auto r=it->region;pages_[r.page].free.push_back({r.x-1,r.y-1,r.w+2,r.h+2});it=retired_.erase(it);
@@ -230,33 +232,77 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
             p.free[i]=a;p.free.erase(p.free.begin()+j);merged=true;break;
         }}}
     if(!width||!height)return true;
-    if(layoutChanged){
-    // Purpose: remove repeated4096-slot scans from the measured label-preparation hotspot.
-    // Invocation: after expired fades release their quads, once per actual layout.
-    // Contract: same lowest free slot and capacity decisions; shrinking units return slots immediately.
-    // Verification: production FreeLabelSlots parity/exhaustion tests; phone timing measures total effect.
-    freeSlots_.reset([&](unsigned index){return quads_[index].used;});
+    if(!width||!height)return true;
+    // Item 7 (owner 2026-12-21 "label setup on the drawing thread"): the layout (rank order, projection, road letters,
+    // collision, glyph requests) runs on layoutThread_ from a snapshot; this thread only commits finished results (atlas
+    // uploads, quad slots, fades). Placed names keep their own layout camera, so draw() moves them with the map meanwhile.
+    if(layoutChanged){auto job=std::make_unique<LayoutJob>();job->frame=frame;job->tiles=tiles;job->camera=camera;
+        job->globeOn=globeOn_;job->globeView=globeView_;job->elevation=elevation_;job->elevationLift=elevationLift_;
+        // MeshStyle.text is replaced on this thread when new text arrives; the worker reads this frame's pointers only.
+        for(auto& t:job->tiles){t.text=t.style->text;if(t.globe)t.globe=&job->globeView;}
+        {std::lock_guard<std::mutex> lock(layoutMutex_);job->generation=layoutGeneration_;nextJob_=std::move(job);}
+        layoutWake_.notify_one();}
+    std::unique_ptr<LayoutResult> done;
+    {std::lock_guard<std::mutex> lock(layoutMutex_);if(doneLayout_&&doneLayout_->generation==layoutGeneration_)done=std::move(doneLayout_);else doneLayout_.reset();}
+    if(done&&!commit(cmd,slot,frame,*done,clock,totals,stats,error))return false;
+    stats.roads=stats.places=stats.pois=stats.shields=stats.quads=0;
+    for(const auto& [key,unit]:units_){if(unit.kind==3)++stats.shields;else if(unit.kind==2)++stats.pois;else if(unit.kind==1)++stats.places;else ++stats.roads;
+        stats.quads+=unit.quads.size();}
+    for(unsigned i=0;i<quads_.size();++i){auto& q=quads_[i];if(q.used&&(q.dirty&(1u<<slot))){
+        std::memcpy(static_cast<Vertex*>(vertices_[slot].mapped)+4*i,q.vertices.data(),sizeof(q.vertices));q.dirty&=~(1u<<slot);}}
+    std::unique_lock<std::mutex> glyphLock(glyphMutex_);
+    stats.evictions=glyphs_.finishFrame(frame,[&](const auto& key,const auto&){auto found=regions_.find(key);
+        if(found!=regions_.end()){retired_.push_back({found->second,frame});regions_.erase(found);}});
+    stats.glyphs=glyphs_.size();
+    glyphs_.each([&](const auto&,const auto& cell){if(cell->state.load(std::memory_order_acquire)==1)stats.glyphBytes+=cell->image.pixels.size();});
+    glyphLock.unlock();
+    const auto rasters=glyphRasterCount();stats.rasters=rasters-lastRasterCount_;lastRasterCount_=rasters;
+    if(stats.evictions||stats.rasters)diag::log("glyph frame=%llu size=%zu evictions=%zu rasters=%zu bytes=%zu",static_cast<unsigned long long>(frame),stats.glyphs,stats.evictions,stats.rasters,stats.glyphBytes);
+    // Memory list item 4 (2026-12-14): free every atlas page that holds no live or retiring region and that no in-flight
+    // frame can sample (last use > 2 frames ago). Pages were previously never freed (phone sat at 16.5 MB of text memory).
+    {std::vector<std::size_t> live(pages_.size(),0);
+        for(const auto& [key,r]:regions_)++live[r.page];
+        for(const auto& r:retired_)++live[r.region.page];
+        std::size_t freedPages=0,freedBytes=0;
+        for(std::size_t i=0;i<pages_.size();++i){auto& p=pages_[i];
+            if(p.image&&!live[i]&&p.last+2<frame){freedBytes+=p.bytes;++freedPages;releasePage(p);}}
+        if(freedPages)diag::log("label atlas pages released=%zu MB=%.2f",freedPages,freedBytes/1048576.0);}
+    if(retirementPending_&&std::any_of(pages_.begin(),pages_.end(),[&](const auto& p){return p.last<frame;}))stats.retry=true;
+    uploadedTotal_+=stats.uploadedBytes;stats.uploadedBytes=uploadedTotal_;
+    for(auto& p:pages_)stats.atlasBytes+=p.bytes;stats.gpuBytes=stats.atlasBytes+indices_.bytes;
+    for(const auto& b:vertices_)stats.gpuBytes+=b.bytes;for(const auto& b:staging_)stats.gpuBytes+=b.bytes;
+    return true;
+}
+// Item 7: worker-thread layout. Invocation: layoutLoop only. Contract: reads the job snapshot (tiles hold their MeshStyle and
+// LabelData), the worker-owned candidate order and the glyph cache under glyphMutex_; writes only `out`. No Vulkan calls.
+void VkLabels::layout(LayoutJob& job,LayoutResult& out){
+    const auto& tiles=job.tiles;const auto& camera=job.camera;const auto frame=job.frame;
+    const float cameraZoom=float(camera.zoom+camera.zoomShift),density=camera.density;
+    const auto width=unsigned(camera.widthPx),height=unsigned(camera.heightPx);
+    out.generation=job.generation;out.camera=camera;
+    if(!width||!height)return;
+    if(job.generation!=candidateGeneration_){candidateGeneration_=job.generation;candidates_.clear();candidateSources_.clear();candidateTexts_.clear();}
+    auto useGlyph=[&](const std::string& key,const Word& run,const PositionedGlyph& glyph,int bucket){
+        std::lock_guard<std::mutex> lock(glyphMutex_);return glyphs_.use(key,frame,[&]{return requestGlyph(run,glyph,bucket);});};
+    std::size_t plannedQuads=0;
     const float boundedZoom=std::clamp(cameraZoom,0.f,23.f);
     const int zoom=int(std::floor(boundedZoom));const float zoomFraction=boundedZoom-zoom;
     bool sameSources=candidateSources_.size()==tiles.size();
     for(std::size_t i=0;sameSources&&i<tiles.size();++i)sameSources=candidateSources_[i]==tiles[i].style&&
-        candidateTexts_[i].lock().get()==tiles[i].style->text.get();
+        candidateTexts_[i].lock().get()==tiles[i].text.get();
     if(!sameSources){candidateSources_.clear();candidateTexts_.clear();candidates_.clear();
-        for(std::size_t t=0;t<tiles.size();++t){candidateSources_.push_back(tiles[t].style);candidateTexts_.push_back(tiles[t].style->text);
+        for(std::size_t t=0;t<tiles.size();++t){candidateSources_.push_back(tiles[t].style);candidateTexts_.push_back(tiles[t].text);
             for(std::size_t i=0;i<tiles[t].style->labels.size();++i)candidates_.push_back({t,i});}
         sortedZoom_=-1;}
     // iOS LabelCollider::collideItems places labels in LabelCollisionItem::outranksItem order (0x1b689e744): style priority
     // (PID157, lower first, none = last), then min zoom, then PID158, then a stable source order.
     if(sortedZoom_!=zoom){sortedZoom_=zoom;
-        auto key=[&](const Candidate& c){const auto* text=tiles[c.tile].style->text.get();
+        auto key=[&](const Candidate& c){const auto* text=tiles[c.tile].text.get();
             const PreparedLabel* r=text&&c.index<text->labels.size()?&text->labels[c.index]:nullptr;
             return std::make_tuple(r&&r->ranks?r->ranks->priority[zoom]:0xffffffffu,r?r->minZoom:252.f,r&&r->ranks?r->ranks->tie[zoom]:0.f,c.tile,c.index);};
         std::sort(candidates_.begin(),candidates_.end(),[&](const Candidate& a,const Candidate& b){return key(a)<key(b);});}
     LabelCollision collision;collision.reset(12*density,int(width),int(height));
-    struct Quad { float x[4],y[4],u0,u1,v0,v1;const Word* image;float edge; };
-    auto vertex=[&](float x,float y,float u,float v){
-        return Vertex{std::int16_t(std::lround(std::clamp(x/width-.5f,-1.f,1.f)*32767)),std::int16_t(std::lround(std::clamp(y/height-.5f,-1.f,1.f)*32767)),
-            std::uint16_t(std::lround(u/1024*65535)),std::uint16_t(std::lround(v/1024*65535))};};
+    using Quad=LayoutQuad;
     auto rect=[](float x,float y,float w,float h,const Word* image,float edge){return Quad{{x,x+w,x+w,x},{y,y,y+h,y+h},0,float(image->width),0,float(image->height),image,edge};};
     std::set<std::string> seen;
     // Purpose: reuse candidate scratch storage instead of allocating it for every label during gestures.
@@ -268,18 +314,17 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
     std::vector<Letter> letters;
     std::vector<Quad> quads;
     std::vector<std::shared_ptr<GlyphCell>> held;
-    std::vector<Region> regions;
     Word tracked; // reuse interpolation vector capacity across candidates in this layout
-    for(const auto& candidate:candidates_){const auto& t=tiles[candidate.tile];if(!t.style->text)continue;
-        const auto& source=t.style->labels[candidate.index];const auto& ready=t.style->text->labels[candidate.index];
+    for(const auto& candidate:candidates_){const auto& t=tiles[candidate.tile];if(!t.text)continue;
+        const auto& source=t.style->labels[candidate.index];const auto& ready=t.text->labels[candidate.index];
         tracked.cuts.clear();tracked.glyphs.clear();
-        path.clear();letters.clear();quads.clear();held.clear();regions.clear();
+        path.clear();letters.clear();quads.clear();held.clear();
         if(float(zoom)<std::max(float(source.minZoom),ready.minZoom)||float(zoom)>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;
         path.reserve(source.path.count);
         bool hidden=false;double firstLat=0,firstLon=0;
         // Terrain-on in the 3D-button view (globe-near, owner 2026-12-21): a point label / pin is projected at its ground
         // metres * G (elevationLift_ = G there) above WGS84, like the raised street ground under it.
-        const double groundH=source.point&&t.globe&&elevationLift_>0?double(groundMetres(t,t.style->labelPoints[source.path.start]))*elevationLift_:0.0;
+        const double groundH=source.point&&t.globe&&job.elevationLift>0?double(groundMetres(t,t.style->labelPoints[source.path.start],job.elevation))*job.elevationLift:0.0;
         for(unsigned j=0;j<source.path.count;++j){const auto p=t.style->labelPoints[source.path.start+j];
             if(t.globe){
                 // Globe (GLOBE_SPEC L239, VectorKit 0x1b70ca0e4): tile point (tile units, y up = north) -> Mercator ->
@@ -299,7 +344,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
         if(hidden||path.empty())continue;
         // Terrain-on step 3: a point label / pin rises with the ground under it (groundLiftPx); the tile clip still tests
         // the ground anchor, so a raised label stays owned by its own tile.
-        const float lift=source.point&&!t.globe&&elevationLift_>0?groundLiftPx(t,t.style->labelPoints[source.path.start]):0.f;
+        const float lift=source.point&&!t.globe&&job.elevationLift>0?groundLiftPx(t,t.style->labelPoints[source.path.start],job):0.f;
         if(lift!=0)for(auto& q:path)q[1]-=lift;
         TextLook look;std::shared_ptr<const Word> lowerRun,upperRun;const Word* run=nullptr;
         if(ready.looks){look=(*ready.looks)[zoom];look.height+=((*ready.looks)[std::min(23,zoom+1)].height-look.height)*zoomFraction;
@@ -383,7 +428,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
                     originX=anchor[0]==1?anchorX-radius-gap-textWidth:anchor[0]==2?anchorX+radius+gap:anchorX-textWidth/2;
                     baselineY=anchor[1]==8?anchorY-radius-gap-descent:anchor[1]==5?anchorY+radius+gap+ascent:
                         anchorY+(run->baseline-run->lineHeight*.5f)*scale;
-                    if(!collision.overlaps({originX,baselineY-ascent,originX+textWidth,baselineY+descent})){placed=true;if(s)++stats.alternates;}
+                    if(!collision.overlaps({originX,baselineY-ascent,originX+textWidth,baselineY+descent})){placed=true;if(s)++out.alternates;}
                 }
                 if(!placed)continue;
             }
@@ -398,8 +443,8 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
             const float haloPoints=ready.looks?ready.looks->haloWidth[zoom]:0;
             const float edge=std::max(1.f/255.f,.5f-(haloPoints*density/pixelScale)/(2*std::max(1,glyphPadding())));
             for(const auto& glyph:run->glyphs){const auto key=glyphKey(*run,glyph,bucket);
-                auto cell=glyphs_.use(key,frame,[&]{return requestGlyph(*run,glyph,bucket);});
-                if(!cell||cell->state.load(std::memory_order_acquire)==0){++stats.pending;pending=true;continue;}
+                auto cell=useGlyph(key,*run,glyph,bucket);
+                if(!cell||cell->state.load(std::memory_order_acquire)==0){++out.pending;pending=true;continue;}
                 if(cell->state.load(std::memory_order_acquire)!=1){pending=true;continue;}
                 held.push_back(cell);const auto& image=cell->image;
                 if(letters.empty())quads.push_back(rect(originX+glyph.x*scale+image.left*pixelScale,
@@ -416,7 +461,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
                 }
             }
         }
-        if(pending||quads.empty()||stats.quads+quads.size()>4096)continue;
+        if(pending||quads.empty()||plannedQuads+quads.size()>4096)continue;
         std::array<float,4> bounds={std::numeric_limits<float>::max(),std::numeric_limits<float>::max(),-std::numeric_limits<float>::max(),-std::numeric_limits<float>::max()};
         for(const auto& q:quads){
             const bool glyph=q.image->key.rfind("glyph:",0)==0;
@@ -429,30 +474,12 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
                 bounds[0]=std::min(bounds[0],x);bounds[1]=std::min(bounds[1],y);bounds[2]=std::max(bounds[2],x);bounds[3]=std::max(bounds[3],y);}}
         if(bounds[0]>bounds[2]||bounds[1]>bounds[3])continue;
         if(!collision.admit(bounds))continue;
-        const auto beforeBytes=stats.uploadedBytes;bool uploaded=true;
-        for(const auto& q:quads){Region region{};
-            if(!upload(cmd,slot,frame,*q.image,region,stats,error)){if(!error.empty())return false;uploaded=false;break;}regions.push_back(region);}
-        if(!uploaded)continue;
-        auto found=units_.find(identity);
-        if(freeSlots_.size()+(found==units_.end()?0:found->second.quads.size())<quads.size()){if(fading())stats.retry=true;continue;}
-        auto [unitIt,created]=units_.try_emplace(identity);auto& unit=unitIt->second;
-        if(created){++totals.shows;unit.fade.started=clock.now;unit.fade.advance(0,cameraZoom,totals);
-            unit.family=t.family;unit.revision=t.revision;unit.tileAlpha=t.opacity;unit.inheritTile=t.opacity<1;}
-        else {unit.fade.target(true,cameraZoom,clock.now,totals);
-            if(unit.inheritTile){unit.family=t.family;unit.revision=t.revision;unit.tileAlpha=std::max(unit.tileAlpha,t.opacity);if(unit.tileAlpha>=1)unit.inheritTile=false;}}
-        unit.wanted=true;unit.camera=camera;unit.anchorX=anchorX;unit.anchorY=anchorY;unit.images.clear();
-        unit.globe=t.globe!=nullptr;
-        if(unit.globe){unit.lat=firstLat;unit.lon=firstLon;unit.h=groundH;unit.offX=anchorX-path[0][0];unit.offY=anchorY-path[0][1];}
-        unit.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
-        while(unit.quads.size()>quads.size()){const auto i=unit.quads.back();quads_[i].used=false;freeSlots_.release(i);unit.quads.pop_back();}
-        while(unit.quads.size()<quads.size()){const auto i=freeSlots_.take();quads_[i].used=true;quads_[i].dirty=3;unit.quads.push_back(i);}
-        for(std::size_t i=0;i<quads.size();++i){const auto& q=quads[i];const auto& r=regions[i];const auto index=unit.quads[i];auto& dest=quads_[index];
-            std::array<Vertex,4> packed{};for(int j=0;j<4;++j)packed[j]=vertex(q.x[j],q.y[j],r.x+(j==1||j==2?q.u1:q.u0),r.y+(j>=2?q.v1:q.v0));
-            if(std::memcmp(dest.vertices.data(),packed.data(),sizeof(packed))){dest.vertices=packed;dest.dirty=3;}
-            // New/reused slots must update both fenced buffers even when their bytes equal a previous owner.
-            if(created)dest.dirty=3;
-            dest.batch={index*6,6,r.page,look.fill,look.halo,q.image->channels==4,q.edge};
-            unit.images.push_back(q.image->key);++stats.quads;}
+        PlannedUnit planned;planned.identity=identity;planned.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
+        planned.fill=look.fill;planned.halo=look.halo;planned.family=t.family;planned.revision=t.revision;planned.opacity=t.opacity;
+        planned.anchorX=anchorX;planned.anchorY=anchorY;planned.globe=t.globe!=nullptr;
+        if(planned.globe){planned.lat=firstLat;planned.lon=firstLon;planned.h=groundH;planned.offX=anchorX-path[0][0];planned.offY=anchorY-path[0][1];}
+        planned.quads.assign(quads.begin(),quads.end());planned.text=t.text;
+        out.held.insert(out.held.end(),held.begin(),held.end());plannedQuads+=quads.size();
         seen.insert(displayIdentity);
         // Purpose: expose the final point->pixel boundary by class through the existing auto-uploader.
         // Invocation: admitted label/new look, bounded by finite style/type/zoom identities. Contract: no
@@ -463,40 +490,65 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
             diag::log("label look class=%s type=%u style=%d z=%d pt=%.3f density=%.3f px=%.3f fill=%08x halo=%08x haloPt=%.3f font=%d width=%.3f iconPt=%.3f iconPx=%.3f trackingBucket=%d",
                 labelClass==3?"shield":labelClass==2?"poi":labelClass==1?"place":"road",source.type,ready.resolvedStyle,zoom,look.height,density,
                 scale*32,look.fill,look.halo,ready.looks?ready.looks->haloWidth[zoom]:0,look.font,look.stretch,artwork?artwork->advance/2:0,artwork?artwork->advance*density/2:0,source.isShield?12:std::clamp(int(std::floor(look.height)),7,23));
-        auto receipt=std::find_if(receipts_.begin(),receipts_.end(),[&](const auto& r){return r.text==t.style->text;});
-        if(receipt==receipts_.end())receipts_.push_back({t.style->text,stats.uploadedBytes-beforeBytes});else receipt->bytes+=stats.uploadedBytes-beforeBytes;
-        if(source.isShield)++stats.shields;else if(t.style->kind==4)++stats.pois;else if(source.point)++stats.places;else ++stats.roads;
+        out.units.push_back(std::move(planned));
+    }
+}
+// Item 7: render-thread commit of a worker layout. Same admission as the former single-thread pass: atlas upload,
+// free-slot check, unit create/refresh with the layout camera, then units the layout did not place fade out.
+bool VkLabels::commit(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,LayoutResult& result,FrameClock& clock,FadeTotals& totals,Stats& stats,std::string& error){
+    const float cameraZoom=float(camera_.zoom+camera_.zoomShift);
+    const float width=float(result.camera.widthPx),height=float(result.camera.heightPx);
+    auto vertex=[&](float x,float y,float u,float v){
+        return Vertex{std::int16_t(std::lround(std::clamp(x/width-.5f,-1.f,1.f)*32767)),std::int16_t(std::lround(std::clamp(y/height-.5f,-1.f,1.f)*32767)),
+            std::uint16_t(std::lround(u/1024*65535)),std::uint16_t(std::lround(v/1024*65535))};};
+    freeSlots_.reset([&](unsigned index){return quads_[index].used;});
+    for(auto& [key,unit]:units_)unit.wanted=false;
+    stats.pending+=result.pending;stats.alternates+=result.alternates;stats.layoutWorkerMs=result.ms;
+    std::vector<Region> regions;
+    for(const auto& planned:result.units){regions.clear();
+        const auto beforeBytes=stats.uploadedBytes;bool uploaded=true;
+        for(const auto& q:planned.quads){Region region{};
+            if(!upload(cmd,slot,frame,*q.image,region,stats,error)){if(!error.empty())return false;uploaded=false;break;}regions.push_back(region);}
+        if(!uploaded)continue;
+        auto found=units_.find(planned.identity);
+        if(freeSlots_.size()+(found==units_.end()?0:found->second.quads.size())<planned.quads.size()){if(fading())stats.retry=true;continue;}
+        auto [unitIt,created]=units_.try_emplace(planned.identity);auto& unit=unitIt->second;
+        if(created){++totals.shows;unit.fade.started=clock.now;unit.fade.advance(0,cameraZoom,totals);
+            unit.family=planned.family;unit.revision=planned.revision;unit.tileAlpha=planned.opacity;unit.inheritTile=planned.opacity<1;}
+        else {unit.fade.target(true,cameraZoom,clock.now,totals);
+            if(unit.inheritTile){unit.family=planned.family;unit.revision=planned.revision;unit.tileAlpha=std::max(unit.tileAlpha,planned.opacity);if(unit.tileAlpha>=1)unit.inheritTile=false;}}
+        unit.wanted=true;unit.camera=result.camera;unit.anchorX=planned.anchorX;unit.anchorY=planned.anchorY;unit.images.clear();
+        unit.globe=planned.globe;
+        if(unit.globe){unit.lat=planned.lat;unit.lon=planned.lon;unit.h=planned.h;unit.offX=planned.offX;unit.offY=planned.offY;}
+        unit.kind=planned.kind;
+        while(unit.quads.size()>planned.quads.size()){const auto i=unit.quads.back();quads_[i].used=false;freeSlots_.release(i);unit.quads.pop_back();}
+        while(unit.quads.size()<planned.quads.size()){const auto i=freeSlots_.take();quads_[i].used=true;quads_[i].dirty=3;unit.quads.push_back(i);}
+        for(std::size_t i=0;i<planned.quads.size();++i){const auto& q=planned.quads[i];const auto& r=regions[i];const auto index=unit.quads[i];auto& dest=quads_[index];
+            std::array<Vertex,4> packed{};for(int j=0;j<4;++j)packed[j]=vertex(q.x[j],q.y[j],r.x+(j==1||j==2?q.u1:q.u0),r.y+(j>=2?q.v1:q.v0));
+            if(std::memcmp(dest.vertices.data(),packed.data(),sizeof(packed))){dest.vertices=packed;dest.dirty=3;}
+            // New/reused slots must update both fenced buffers even when their bytes equal a previous owner.
+            if(created)dest.dirty=3;
+            dest.batch={index*6,6,r.page,planned.fill,planned.halo,q.image->channels==4,q.edge};
+            unit.images.push_back(q.image->key);}
+        auto receipt=std::find_if(receipts_.begin(),receipts_.end(),[&](const auto& x){return x.text==planned.text;});
+        if(receipt==receipts_.end())receipts_.push_back({planned.text,stats.uploadedBytes-beforeBytes});else receipt->bytes+=stats.uploadedBytes-beforeBytes;
     }
     for(auto it=units_.begin();it!=units_.end();){auto& unit=it->second;
         if(!unit.wanted){unit.fade.target(false,float(unit.camera.zoom+unit.camera.zoomShift),clock.now,totals);unit.fade.advance(0,cameraZoom,totals);}
         if(unit.fade.state==LabelFade::State::Hidden){for(auto q:unit.quads)quads_[q].used=false;it=units_.erase(it);}else ++it;
     }
-    } // Layout is event-driven; alpha-only frames never enter candidate placement.
-    stats.roads=stats.places=stats.pois=stats.shields=stats.quads=0;
-    for(const auto& [key,unit]:units_){if(unit.kind==3)++stats.shields;else if(unit.kind==2)++stats.pois;else if(unit.kind==1)++stats.places;else ++stats.roads;
-        stats.quads+=unit.quads.size();}
-    for(unsigned i=0;i<quads_.size();++i){auto& q=quads_[i];if(q.used&&(q.dirty&(1u<<slot))){
-        std::memcpy(static_cast<Vertex*>(vertices_[slot].mapped)+4*i,q.vertices.data(),sizeof(q.vertices));q.dirty&=~(1u<<slot);}}
-    stats.evictions=glyphs_.finishFrame(frame,[&](const auto& key,const auto&){auto found=regions_.find(key);
-        if(found!=regions_.end()){retired_.push_back({found->second,frame});regions_.erase(found);}});
-    stats.glyphs=glyphs_.size();
-    glyphs_.each([&](const auto&,const auto& cell){if(cell->state.load(std::memory_order_acquire)==1)stats.glyphBytes+=cell->image.pixels.size();});
-    const auto rasters=glyphRasterCount();stats.rasters=rasters-lastRasterCount_;lastRasterCount_=rasters;
-    if(stats.evictions||stats.rasters)diag::log("glyph frame=%llu size=%zu evictions=%zu rasters=%zu bytes=%zu",static_cast<unsigned long long>(frame),stats.glyphs,stats.evictions,stats.rasters,stats.glyphBytes);
-    // Memory list item 4 (2026-12-14): free every atlas page that holds no live or retiring region and that no in-flight
-    // frame can sample (last use > 2 frames ago). Pages were previously never freed (phone sat at 16.5 MB of text memory).
-    {std::vector<std::size_t> live(pages_.size(),0);
-        for(const auto& [key,r]:regions_)++live[r.page];
-        for(const auto& r:retired_)++live[r.region.page];
-        std::size_t freedPages=0,freedBytes=0;
-        for(std::size_t i=0;i<pages_.size();++i){auto& p=pages_[i];
-            if(p.image&&!live[i]&&p.last+2<frame){freedBytes+=p.bytes;++freedPages;releasePage(p);}}
-        if(freedPages)diag::log("label atlas pages released=%zu MB=%.2f",freedPages,freedBytes/1048576.0);}
-    if(retirementPending_&&std::any_of(pages_.begin(),pages_.end(),[&](const auto& p){return p.last<frame;}))stats.retry=true;
-    uploadedTotal_+=stats.uploadedBytes;stats.uploadedBytes=uploadedTotal_;
-    for(auto& p:pages_)stats.atlasBytes+=p.bytes;stats.gpuBytes=stats.atlasBytes+indices_.bytes;
-    for(const auto& b:vertices_)stats.gpuBytes+=b.bytes;for(const auto& b:staging_)stats.gpuBytes+=b.bytes;
     return true;
+}
+// Item 7: one worker; the newest job replaces a queued one; results of a trimmed/older generation are dropped.
+void VkLabels::layoutLoop(){
+    for(;;){std::unique_ptr<LayoutJob> job;
+        {std::unique_lock<std::mutex> lock(layoutMutex_);layoutWake_.wait(lock,[&]{return layoutStop_||nextJob_!=nullptr;});
+            if(layoutStop_)return;job=std::move(nextJob_);layoutBusy_=true;}
+        auto result=std::make_unique<LayoutResult>();const auto start=std::chrono::steady_clock::now();
+        try{layout(*job,*result);}catch(const std::exception& failure){diag::log("label layout failed: %s",failure.what());result->units.clear();}
+        result->ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        {std::lock_guard<std::mutex> lock(layoutMutex_);layoutBusy_=false;if(job->generation==layoutGeneration_)doneLayout_=std::move(result);}
+    }
 }
 // Purpose: submit retained quads with one premultiplied alpha per label unit.
 // Invocation: after geometry, same frame clock. Contract: no allocation or vertex rewrite; hidden labels
@@ -506,20 +558,20 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
 // effect in this depth-disabled pass and submits nothing. Verification: range equivalence/fade/tour image gates.
 // Terrain-on step 3 (see setElevation): label point -> Mercator X/Y -> finest elevation tile containing it -> bilinear
 // metres (iOS sampler 2) -> logical px = metres * G * sin(pitch) * px per metre at that latitude (map.vert's scale).
-float VkLabels::groundLiftPx(const Tile& t,LabelPoint p)const{
+float VkLabels::groundLiftPx(const Tile& t,LabelPoint p,const LayoutJob& job)const{
     const double pi=3.14159265358979323846,n=std::ldexp(1.0,t.source.z);
     const double v=p.y/32767.0*t.quant[1]+t.quant[3],Y=(t.source.y+1-v)/n;
-    const double pxPerMetre=camera_.pixelsPerWorld()*std::cosh(pi*(1-2*Y))/40075016.686;
-    return float(groundMetres(t,p)*elevationLift_*pxPerMetre);
+    const double pxPerMetre=job.camera.pixelsPerWorld()*std::cosh(pi*(1-2*Y))/40075016.686;
+    return float(groundMetres(t,p,job.elevation)*job.elevationLift*pxPerMetre);
 }
 // Ground metres under a label point (finest elevation raster containing it, bilinear); 0 without a raster. Shared by the
 // flat 3D-switch view (groundLiftPx) and the 3D-button view (globe::project height).
-float VkLabels::groundMetres(const Tile& t,LabelPoint p)const{
+float VkLabels::groundMetres(const Tile& t,LabelPoint p,const std::vector<Elevation>& elevation)const{
     const double n=std::ldexp(1.0,t.source.z);
     const double u=p.x/32767.0*t.quant[0]+t.quant[2],v=p.y/32767.0*t.quant[1]+t.quant[3];
     const double X=(t.source.x+u)/n,Y=(t.source.y+1-v)/n;
     const ElevationRaster* best=nullptr;int bestZ=-1;float bu=0,bv=0;
-    for(const auto& e:elevation_){if(!e.raster||e.key.z<=bestZ)continue;
+    for(const auto& e:elevation){if(!e.raster||e.key.z<=bestZ)continue;
         const double m=std::ldexp(1.0,e.key.z),lu=X*m-e.key.x,lv=e.key.y+1-Y*m;
         if(lu<0||lu>1||lv<0||lv>1)continue;
         best=e.raster.get();bestZ=e.key.z;bu=float(lu);bv=float(lv);}
@@ -528,7 +580,7 @@ float VkLabels::groundMetres(const Tile& t,LabelPoint p)const{
     return metres;
 }
 std::size_t VkLabels::activeCount()const{std::size_t count=0;for(const auto& [key,unit]:units_)if(unit.fade.active())++count;return count;}
-bool VkLabels::fading()const{return activeCount()!=0;}
+bool VkLabels::fading()const{{std::lock_guard<std::mutex> lock(layoutMutex_);if(nextJob_||layoutBusy_||doneLayout_)return true;}return activeCount()!=0;}   // item 7: a pending layout keeps frames coming
 void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],Stats& stats){
     stats.drawCalls=stats.submittedQuads=stats.descriptorBinds=stats.pushes=stats.commandsSkipped=0;
     if(units_.empty()||camera_.widthPx<=0||camera_.heightPx<=0)return;
