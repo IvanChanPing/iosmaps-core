@@ -1049,6 +1049,9 @@ std::vector<TileKey> sourceKeys(const apple::Tileset& set,std::uint8_t layer,con
 std::mutex dvemMutex;
 std::map<std::uint64_t, std::shared_ptr<const coverage61::Plane>> dvemPlanes;   // z7 tile -> bit1 plane (null = failed)
 std::set<std::uint64_t> dvemLoading;
+// Single flight (phone bf65d71: 7/37/48 fetched 4x, 0.75 MB each, when the async loader and several worker threads missed the
+// cache together): whoever inserts into dvemLoading loads; detailGround waits on dvemDone for a load already running.
+std::condition_variable dvemDone;
 std::shared_ptr<const coverage61::Plane> loadCoverage(const apple::Tileset& set, std::uint32_t tx, std::uint32_t ty) {
     char name[96]; std::snprintf(name, sizeof name, "/dvem-%s-7-%u-%u.vmp4", set.version.c_str(), tx, ty);
     const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
@@ -1092,6 +1095,7 @@ int detailCoverageBit(const apple::Manifest& svc, const TileKey& cell) {   // 1,
     std::thread([set, tx, ty, key] {
         const auto plane = loadCoverage(set, tx, ty);
         { std::lock_guard<std::mutex> l(dvemMutex); dvemPlanes[key] = plane; dvemLoading.erase(key); }
+        dvemDone.notify_all();
         { std::lock_guard<std::mutex> l(mutex); dirty = true; }   // replan: cells may switch to DaVinci roads now
         changed.notify_all();
     }).detach();
@@ -1106,12 +1110,20 @@ std::uint32_t detailGround(const apple::Manifest& svc, const TileKey& key) {
     const auto tx = std::uint32_t(wx * 128), ty = std::uint32_t(wy * 128);
     const std::uint64_t k = (std::uint64_t(tx) << 32) | ty;
     std::shared_ptr<const coverage61::Plane> plane;
-    bool known = false;
-    { std::lock_guard<std::mutex> l(dvemMutex); const auto it = dvemPlanes.find(k); if (it != dvemPlanes.end()) { plane = it->second; known = true; } }
-    if (!known) {
+    bool load = false;
+    {
+        std::unique_lock<std::mutex> l(dvemMutex);
+        dvemDone.wait(l, [&] { return dvemPlanes.count(k) || !dvemLoading.count(k); });   // a load already running: wait
+        const auto it = dvemPlanes.find(k);
+        if (it != dvemPlanes.end()) plane = it->second;
+        else { dvemLoading.insert(k); load = true; }
+    }
+    if (load) {
         plane = loadCoverage(set, tx, ty);
-        std::lock_guard<std::mutex> l(dvemMutex);
-        if (!dvemPlanes.count(k)) dvemPlanes[k] = plane;
+        { std::lock_guard<std::mutex> l(dvemMutex); dvemPlanes[k] = plane; dvemLoading.erase(k); }
+        dvemDone.notify_all();
+        { std::lock_guard<std::mutex> l(mutex); dirty = true; }   // replan: daVinciRoads reads the same plane
+        changed.notify_all();
     }
     if (!plane) return 0;
     std::uint32_t cx, cy; coverage61::cellOf(*plane, 7, tx, ty, wx, wy, cx, cy);
