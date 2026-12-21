@@ -59,7 +59,10 @@ struct Manifest {
     // Optional style 7 (Satellite imagery, scale 1, size 2: gspe11 /tile, JPEG 512 x 512 or 4-byte EMPTY), signed with the
     // CDN accessKey in the URL (old test app NativeTileClient.fetchSatellite + AppleFlyoverSource.Cdn.sign, phone-confirmed).
     Tileset satellite;
-    std::string token;          // manifest field 30 (asset access-key signing needs the raw value)
+    // Optional style 61 (DVem regional detail coverage, zoom 7 only, detail_coverage.hpp): bit1 decides DaVinci (3D city)
+    // mode like iOS (item 4, 2026-12-21). Absent = the older tile-presence rule in core.cpp daVinciRoads.
+    Tileset detailCoverage;
+    std::string token;         // manifest field 30 (asset access-key signing needs the raw value)
     std::size_t tokenBytes = 0;
     // Standard-map stylesheet (resource type 0, "default-<n>.styl", scale 1): <resource base>stylesheet/<name>, unsigned GET,
     // body must match the manifest SHA-1. Verified live 2026-12-10 (JOURNAL "SLICE 2 FACTS").

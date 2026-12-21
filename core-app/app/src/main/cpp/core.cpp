@@ -4,6 +4,7 @@
 #include "apple_tiles.hpp"
 #include "camera.hpp"
 #include "coverage_plan.hpp"
+#include "detail_coverage.hpp"
 #include "diag.hpp"
 #include "globe.hpp"
 #include "ground.hpp"
@@ -1036,8 +1037,63 @@ std::vector<TileKey> sourceKeys(const apple::Tileset& set,std::uint8_t layer,con
 // (Codex cx-roadlines2, resolveMode 0x1b65a2f68). Staging = the raised street ground's (OURS, step 1: detail present);
 // the globe keeps style 20 (G = 0 there). Layer 6 is then the REQUIRED road layer, so region admission keeps the
 // previous roads on screen until the style-66 tile is resident (no blank roads at the switch).
+// Item 4 (2026-12-21, missing Rehoboth bridge): tile presence alone switched rural areas (s58 detail with no road surfaces +
+// s66 tiles whose roads are hidden from style z16) into DaVinci roads, so every street vanished. iOS only desires DaVinci where
+// the style-61 coverage bit1 is set (detail_coverage.hpp); Rehoboth's cell is 0 and iOS shows the flat standard map there.
+// The z7 coverage tile loads on its own thread; until it is in, the cell counts as 0 (iOS: 0 = waiting -> normal map).
+// OURS: one detached loader per z7 tile, disk-cached as dvem-<version>-7-x-y.vmp4; a failure is logged and keeps the normal map.
+std::mutex dvemMutex;
+std::map<std::uint64_t, std::shared_ptr<const coverage61::Plane>> dvemPlanes;   // z7 tile -> bit1 plane (null = failed)
+std::set<std::uint64_t> dvemLoading;
+int detailCoverageBit(const apple::Manifest& svc, const TileKey& cell) {   // 1, 0, or -1 while loading/failed
+    const auto& set = svc.detailCoverage;
+    if (!set.covers(7)) return -1;
+    const double s = std::ldexp(1.0, cell.z), wx = (cell.x + 0.5) / s, wy = (cell.y + 0.5) / s;
+    const auto tx = std::uint32_t(wx * 128), ty = std::uint32_t(wy * 128);
+    const std::uint64_t key = (std::uint64_t(tx) << 32) | ty;
+    {
+        std::lock_guard<std::mutex> l(dvemMutex);
+        const auto it = dvemPlanes.find(key);
+        if (it != dvemPlanes.end()) {
+            if (!it->second) return -1;
+            std::uint32_t cx, cy; coverage61::cellOf(*it->second, 7, tx, ty, wx, wy, cx, cy);
+            return it->second->at(cx, cy) ? 1 : 0;
+        }
+        if (!dvemLoading.insert(key).second) return -1;
+    }
+    std::thread([set, tx, ty, key] {
+        std::shared_ptr<const coverage61::Plane> plane;
+        char name[96]; std::snprintf(name, sizeof name, "/dvem-%s-7-%u-%u.vmp4", set.version.c_str(), tx, ty);
+        const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
+        std::vector<std::uint8_t> bytes = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
+        const bool fromDisk = !bytes.empty();
+        try {
+            if (bytes.empty()) {
+                const auto request = apple::tileRequest(set, 7, int(tx), int(ty));
+                auto r = getWithRetry(request.url, request.headers, "dvem coverage", kTileRefusalsBeforeNewManifest);
+                if (r.status != 200) throw std::runtime_error("HTTP " + std::to_string(r.status) + " " + r.error);
+                bytes = std::move(r.body);
+            }
+            const auto ch = readTileChapter(bytes.data(), bytes.size(), 103);
+            auto p = std::make_shared<coverage61::Plane>(coverage61::decode(ch));
+            std::size_t on = 0; for (const auto b : p->bit1) on += std::size_t(__builtin_popcount(b));
+            diag::log("dvem coverage 7/%u/%u n=%u detailed cells=%zu bytes=%zu source=%s", tx, ty, p->n, on, bytes.size(),
+                      fromDisk ? "disk" : "net");
+            if (!fromDisk && !path.empty()) writeWholeFile(path, bytes);
+            plane = std::move(p);
+        } catch (const std::exception& ex) {
+            diag::log("dvem coverage 7/%u/%u failed: %s (normal map there)", tx, ty, ex.what());
+        }
+        { std::lock_guard<std::mutex> l(dvemMutex); dvemPlanes[key] = plane; dvemLoading.erase(key); }
+        { std::lock_guard<std::mutex> l(mutex); dirty = true; }   // replan: cells may switch to DaVinci roads now
+        changed.notify_all();
+    }).detach();
+    return -1;
+}
 bool daVinciRoads(const apple::Manifest& svc,const TileKey& cell,const CameraState& cam,bool globe){
-    return !globe&&!sourceKeys(svc.detail,2,cell,cam).empty()&&!sourceKeys(svc.geolines,6,cell,cam).empty();
+    if(globe||sourceKeys(svc.detail,2,cell,cam).empty()||sourceKeys(svc.geolines,6,cell,cam).empty())return false;
+    if(svc.detailCoverage.endpoint.empty())return true;   // manifest without style 61: older tile-presence rule
+    return detailCoverageBit(svc,cell)==1;
 }
 // Purpose: adapt native typed regional admission to the app's five resource bundles.
 // Invocation: demanded frame after uploads. Contract: ground/roads required, detail/buildings/POIs optional;
