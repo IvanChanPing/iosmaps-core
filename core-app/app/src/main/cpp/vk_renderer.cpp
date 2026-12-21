@@ -1031,6 +1031,7 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
     // (labels/text/styled batches); it reloads from the built-tile disk cache. Verification: "memory evict" receipts.
     constexpr double kFarHalfScreens = 3.0;              // centre > 1 screen beyond the view edge
     constexpr std::size_t kLayerFloorBytes = 4u << 20;   // never squeeze a layer below 4 MB
+    constexpr std::uint64_t kFarIdleFrames = 60;         // OURS: ~0.5-1 s unused before a far tile is dropped
     const double ppw = camera_.pixelsPerWorld();
     const double halfW = ppw > 0 ? camera_.widthPx / ppw / 2 : 0, halfH = ppw > 0 ? camera_.groundHeight() / ppw / 2 : 0;
     // Zoom staleness is judged against the levels this layer currently needs (its pinned tiles), not the camera's data
@@ -1059,7 +1060,10 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
     for (const auto& [id, t] : tiles_)
         if (!pinned_.count(id) && !tileFades_.retains(id) && t.lastFrame + 2 <= frameNumber_) {
             const double d = distance(id);
-            order.push_back({d > kFarHalfScreens || levelFar(id), d, id});
+            // Item 19 hysteresis (phone 8d2d437: coarse prefetch tiles uploaded then evicted "far" 19-26 ms later and
+            // reloaded, 10/301/385 x9, 1281 far evictions in ~40 s of zooming): far only after kFarIdleFrames unused;
+            // over-budget eviction still takes them sooner (WebRender bug 1676909 / MapLibre out-of-view LRU).
+            order.push_back({(d > kFarHalfScreens || levelFar(id)) && t.lastFrame + kFarIdleFrames <= frameNumber_, d, id});
         }
     if (order.empty()) return out;
     std::sort(order.begin(), order.end(), [](const Candidate& a, const Candidate& b) {
