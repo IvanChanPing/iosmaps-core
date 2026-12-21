@@ -21,6 +21,11 @@ internal class FirstMapDraw(private val root: View) {
         val draw=released||root.visibility!=View.VISIBLE||root.windowVisibility!=View.VISIBLE
         if(!draw&&!blockedLogged){blockedLogged=true;NativeCore.log("window first map draw held")}
         if(!draw){heldFrames++;if(heldFrames==60||heldFrames==300||heldFrames==1200)NativeCore.log("DBG/firstmap held frames=$heldFrames")}
+        // Compose lays out a node added inside an already-sized parent only from dispatchDraw (AndroidComposeView
+        // scheduleMeasureAndLayout -> invalidate()), and a cancelled draw never reaches it: the map AndroidView stayed 0x0,
+        // its Surface was never created and this hold never released (emu run 50879934082). onLayout also runs Compose's
+        // measureAndLayout, so keep layout going while drawing is held (OnPreDrawListener docs allow a new layout here).
+        if(!draw)root.requestLayout()
         draw
     }
     init { root.viewTreeObserver.addOnPreDrawListener(listener) }
