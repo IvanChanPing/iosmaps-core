@@ -757,6 +757,79 @@ void netWorker() {
 }
 
 // Local worker (kLocalThreads): disk loads, the one build per tile (decode + mesh + write the built file), and restyles.
+std::vector<std::uint8_t> readWholeFile(const std::string& path);
+void writeWholeFile(const std::string& path, const std::vector<std::uint8_t>& bytes);
+
+// ---- 3D building colour (item 17, owner 2026-12-21 "colour should match iOS") -----------------------------------------
+// APPLE (on-box evidence, JOURNAL 2026-12-21 item 17): every style-73 ch142 building names one DvMt (style-60) material
+// (BuildingTopology::buildingMaterials, kept per run in SolidMesh::runs). The iOS simulator NYC 3D frames show two building
+// tones per mode, and they are the colours of the two main materials there: light roofs #eaeae8 / #f1e7d1 against
+// 110200000000010c -> #ebebe8 (z<16) / #e8e8e6 and 1102000000001772 -> #f1e4ce; dark frames blue #40536c.. / purple #585879..
+// = the key-1 = 1 variants of the same materials. The tile's own per-building RGB is NOT what iOS shows.
+// INFERRED (fit to the light capture, getter not traced): client {MapMode 0, light 1 = 0, 69 = 0, GroundMode 81 = 0};
+// the globe client (69 = 2, 81 = 1) gives #f7f7f5 / #fff8e8, 13+ levels brighter than iOS.
+// OURS (labelled): the colour is resolved at the tile's data zoom and baked into the vertices after every load/build (the
+// disk mesh keeps the tile RGB, so a later material change needs no cache bump); a material that cannot be read keeps
+// the old colour (tile RGB, else style fill). DvMt files are shared with the ground/landmark workers' disk cache.
+const ground::Client kBuildingClient = {{0, 0}, {1, 0}, {69, 0}, {81, 0}};
+std::mutex buildingColourMutex;
+std::map<std::pair<std::uint64_t, int>, std::uint32_t> buildingColours;   // (material, zoom) -> 0xRRGGBB, 0xffffffff = none
+std::set<std::uint64_t> buildingColourFailed;                              // fetch failed this run: no retry per tile
+
+void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
+    auto& solid = mesh.solid;
+    if (solid.runs.empty() || svc.materials.endpoint.empty()) return;
+    std::map<std::uint64_t, std::uint32_t> colour;
+    for (const auto& run : solid.runs) if (run.material) colour.emplace(run.material, 0xffffffffu);
+    for (auto& [id, out] : colour) {
+        {
+            std::lock_guard<std::mutex> l(buildingColourMutex);
+            const auto it = buildingColours.find({id, zoom});
+            if (it != buildingColours.end()) { out = it->second; continue; }
+            if (buildingColourFailed.count(id)) continue;
+        }
+        char name[160];
+        std::snprintf(name, sizeof name, "/dvmt-%s-%016llx.bin", svc.materials.version.c_str(), static_cast<unsigned long long>(id));
+        const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
+        std::vector<std::uint8_t> bytes = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
+        if (bytes.empty()) {
+            const auto request = apple::materialRequest(svc, id);
+            char what[64]; std::snprintf(what, sizeof what, "building dvmt %016llx", static_cast<unsigned long long>(id));
+            auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest);
+            if (r.status == 200) bytes = ground::gunzipIfNeeded(std::move(r.body));
+            if (bytes.size() < 4 || std::memcmp(bytes.data(), "DvMt", 4) != 0) {
+                diag::log("building dvmt %016llx HTTP %ld %s (%zu bytes): keeps tile colour", static_cast<unsigned long long>(id),
+                          r.status, r.error.c_str(), bytes.size());
+                std::lock_guard<std::mutex> l(buildingColourMutex);
+                buildingColourFailed.insert(id);
+                continue;
+            }
+            writeWholeFile(path, bytes);
+        }
+        std::uint32_t c = 0xffffffffu;
+        try {
+            const auto m = ground::resolve(bytes.data(), bytes.size(), kBuildingClient, zoom);
+            const auto b = [&](int i) { return std::uint32_t(std::lround(ground::srgbFromLinear(m.rgb[std::size_t(i)]) * 255.f)); };
+            c = (b(0) << 16) | (b(1) << 8) | b(2);
+        } catch (const std::exception& ex) {
+            diag::log("building dvmt %016llx unreadable: %s", static_cast<unsigned long long>(id), ex.what());
+        }
+        diag::log("building dvmt %016llx z%d colour %06x", static_cast<unsigned long long>(id), zoom, c & 0xffffffu);
+        std::lock_guard<std::mutex> l(buildingColourMutex);
+        buildingColours[{id, zoom}] = c;
+        out = c;
+    }
+    for (const auto& run : solid.runs) {
+        const auto it = colour.find(run.material);
+        if (it == colour.end() || it->second == 0xffffffffu) continue;
+        const auto c = it->second;
+        for (std::uint32_t i = run.first; i < run.first + run.count && i < solid.indices.size(); ++i) {
+            auto& v = solid.vertices[solid.indices[i]];
+            v.r = std::uint8_t(c >> 16); v.g = std::uint8_t(c >> 8); v.b = std::uint8_t(c); v.a = 255;
+        }
+    }
+}
+
 // Never waits on the network, so built tiles reach the screen while downloads are slow.
 // Purpose: keep required mesh/cache work independent of potentially long optional font preparation.
 // Invocation: existing local-worker pair, one geometry role and one label role; total thread count unchanged.
@@ -825,6 +898,7 @@ void localWorker(bool textOnly) {
                     continue;
                 }
                 utimensat(AT_FDCWD, path.c_str(), nullptr, 0);   // least-recently-used order: this file was just used
+                colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: material colours (not stored in the disk mesh)
                 StyledTile styled = styleMesh(*mesh->style, zoom);
                 {
                     std::lock_guard<std::mutex> l(mutex);
@@ -849,6 +923,7 @@ void localWorker(bool textOnly) {
                 saved = writeMesh(path, *mesh, why);
                 if (!saved) diag::log("disk cache write failed %s: %s", tileName(job.id).c_str(), why.c_str());
             }
+            colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: after the save, so the disk mesh keeps the tile colours
             bool trim = false;
             {
                 std::lock_guard<std::mutex> l(mutex);

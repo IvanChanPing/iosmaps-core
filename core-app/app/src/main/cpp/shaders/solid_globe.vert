@@ -56,7 +56,7 @@ void main() {
     if (footprint.x > 0.5) elevation = max(elevation, G * elevationBase.x);
     vec4 clip = r.mvp * vec4(P, 1.0) + pc.stripe * elevation;
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
-    float shade = dot(normal, normal) < 0.001 ? 1.08 : 0.62 + 0.22 * abs(normal.y) - 0.08 * normal.x;
+    float shade = dot(normal, normal) < 0.001 ? 1.0 : 0.62 + 0.22 * abs(normal.y) - 0.08 * normal.x;
     // Turned flat map (pc.extra.z = 1): the flat footprint colour as-is, like the unturned flat map's stencil/cover fill.
     if (pc.extra.z > 0.5) faceColor = vec4(pc.color.rgb, pc.color.a * pc.line.w);
     else faceColor = vec4(clamp((rgb.a > 0.5 ? rgb.rgb : pc.color.rgb) * shade, 0.0, 1.0), pc.color.a * pc.line.w);
