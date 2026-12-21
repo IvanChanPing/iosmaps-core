@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 13:20 — Map tiles that two map layers both need are downloaded once again, now matched by the exact tile (position, style and version), so each piece of the map always gets its own data.
 - 2026-12-21 13:14 — Undone: the "download each tile once" change. It gave many map pieces the same data, so zooming in showed a different place and roads went missing. Tiles saved while it was in place are thrown away and loaded again.
 - 2026-12-21 13:08 — Flyover works again: when the phone cleared the app's cache while the map was open, Flyover stopped loading and map tiles stopped saving; both now recreate their folders and keep going.
 - 2026-12-21 13:05 — Fix for the faster place icons: the icon sheet now stays unpacked instead of being unpacked again every few seconds.
