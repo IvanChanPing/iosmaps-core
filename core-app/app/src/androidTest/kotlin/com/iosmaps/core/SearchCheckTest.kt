@@ -84,8 +84,13 @@ class SearchCheckTest {
         SystemClock.sleep(5_000)
         shot("RESULTS")
 
-        val first = res.first()
-        checkNotNull(device.wait(Until.findObject(By.text(first.name).pkg(context.packageName)), 10_000)) { "result row ${first.name} missing" }.click()
+        // Tap the first result row actually on screen (run 50872543090: list showed "Roberta's" on top while results[0] was
+        // "Rosie Pizza Bar", which was not visible), then expect that same place to be selected.
+        var rowObj: androidx.test.uiautomator.UiObject2? = null
+        val first = res.firstOrNull { r -> device.findObject(By.text(r.name).pkg(context.packageName))?.also { rowObj = it } != null }
+        checkNotNull(first) { "no result row on screen (names ${res.take(5).map { it.name }})" }
+        Log.i("coreci", "SEARCH_CHECK tap row ${first.name}")
+        rowObj!!.click()
         val sel = waitFor(10_000, { PlaceSearch.selectedId }) { it == first.id }
         Log.i("coreci", "SEARCH_CHECK select ${sel == first.id} id=$sel")
         check(sel == first.id) { "result tap did not select ${first.id}" }
