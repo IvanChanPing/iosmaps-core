@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-22 01:30 — Fixed the app sometimes staying on a blank screen at start-up: the map could wait forever for a first frame it was itself holding back. Now the map always appears.
 - 2026-12-21 22:10 — Search now uses Apple Maps search, like iPhone: suggestions as you type, results as pins with the map zoomed to fit, and tapping a result or a suggested place opens its place card. Each place gets the same category icon iPhone shows for it.
 - 2026-12-21 21:05 — The 3D button now only shows where iPhone shows it (cities Apple maps in 3D, like New York or Amsterdam); in places like Rehoboth Beach it stays hidden, as on iPhone. While 3D is on it stays so you can turn it off.
 - 2026-12-21 20:50 — The map no longer downloads the same 3D-city coverage file up to four times at once when you open a city.
