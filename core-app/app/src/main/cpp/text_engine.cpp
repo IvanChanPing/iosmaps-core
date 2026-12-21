@@ -343,9 +343,12 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             const int rankStyle=matched>=0?matched:source.style;
             std::string rankKey=std::to_string(rankStyle);for(auto [k,v]:rankAttrs)rankKey+=":"+std::to_string(k)+"="+std::to_string(v);
             bool made=false;dest.ranks=labelRanks.get(rankKey,[&](){auto r=std::make_shared<LabelRanks>();
-                for(int z=0;z<24;++z){r->priority[z]=0x7fffffffu;r->tie[z]=0;if(rankStyle<0)continue;
+                for(int z=0;z<24;++z){r->priority[z]=0x7fffffffu;r->tie[z]=0;r->position[z]=9;r->allowed[z]=0x8000;if(rankStyle<0)continue;
                     const auto v=mesh.sheet->resolve(rankStyle,rankAttrs,z);const auto p=v.integer(157);r->priority[z]=p?p:0x7fffffffu;
-                    float tie=0;v.number(158,tie);r->tie[z]=std::isfinite(tie)?tie:0;}
+                    float tie=0;v.number(158,tie);r->tie[z]=std::isfinite(tie)?tie:0;
+                    const auto mask=v.integer(224)&0xffffu;   // 1,2,4..0x100 -> 0..8 (0x1b68fbee0 switch), else 9
+                    for(std::uint8_t b=0;b<9;++b)if(mask==(1u<<b)){r->position[z]=b;break;}
+                    if(v.has(225))r->allowed[z]=std::uint16_t(v.integer(225));}
                 return r;},made);}
         if(source.isShield){
             const auto recipe=shieldRecipe(e,std::to_string(source.shield)+"\n"+source.text);

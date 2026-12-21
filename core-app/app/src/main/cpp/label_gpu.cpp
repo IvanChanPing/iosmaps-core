@@ -1,5 +1,6 @@
 #include "label_gpu.hpp"
 #include "label_layout.hpp"
+#include "caption_policy.hpp"
 #include "diag.hpp"
 #include <algorithm>
 #include <cmath>
@@ -357,7 +358,35 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
             // Contract: convert that diameter to a screen radius once, retaining the existing3-point gap and full image.
             // Visual: names sit close to their icons; shield captions and text-only anchors keep their own placement.
             // Verification: actual365-row asset metrics and source parse checks; phone pixels require the next build.
-            else if(artwork)originX=anchorX+artwork->advance*density/4+3*density;
+            // Owner 2026-12-21 "D" / "Do now": iOS alternate caption spots. CaptionedIconLabelPart::tryAlternatePlacements
+            // 0x1b68a2120 tries the style's default spot (PID224) then the allowed ones (PID225) in
+            // horizontalPositionsInPreferredOrder (caption_policy.hpp, initAlternatePlacements 0x1b69493a4) and keeps the
+            // first that LabelCollider accepts; ours dropped the name when the right-hand spot was taken.
+            // Spot geometry = iconLabelAnchors 0x1b772fc58 (icon edge per spot, read from the binary) + text side from
+            // textOriginOffsetForPosition 0x1b67bda88: 0 right, 1 up-right, 2 above, 3 up-left, 4 left, 5 down-left,
+            // 6 below, 7 down-right, 8 on the icon (VectorKit y is up: its +y edge "8" with bottomAlignInset = our top).
+            // OURS: the 3-point gap on every side (iOS's vertical gap/insets were not recoverable from the decompile).
+            else if(artwork){
+                constexpr std::array<std::array<std::uint8_t,2>,9> iconAnchors={{{2,3},{2,8},{3,8},{1,8},{1,3},{1,5},{3,5},{2,5},{3,3}}};
+                const float radius=artwork->advance*density/4,gap=3*density,textWidth=run->advance*scale;
+                const float ascent=run->baseline*scale,descent=(run->lineHeight*float(std::max(1u,run->lines))-run->baseline)*scale;
+                std::array<std::uint8_t,10> spots{};std::size_t spotCount=0;
+                const std::uint8_t primary=ready.ranks?ready.ranks->position[zoom]:9;
+                if(primary>8)spots[spotCount++]=0;   // no PID224 default: the former right-of-icon spot only
+                else{spots[spotCount++]=primary;
+                    CaptionPolicy policy;policy.hasIcon=true;policy.current={1,1,primary};policy.primaryPosition=primary;
+                    policy.allowed=ready.ranks->allowed[zoom];
+                    const auto alternates=captionAlternates(policy);
+                    for(std::size_t a=0;a<alternates.count&&spotCount<spots.size();++a)spots[spotCount++]=alternates.values[a].position;}
+                bool placed=false;
+                for(std::size_t s=0;s<spotCount&&!placed;++s){const auto& anchor=iconAnchors[std::min<std::size_t>(spots[s],8)];
+                    originX=anchor[0]==1?anchorX-radius-gap-textWidth:anchor[0]==2?anchorX+radius+gap:anchorX-textWidth/2;
+                    baselineY=anchor[1]==8?anchorY-radius-gap-descent:anchor[1]==5?anchorY+radius+gap+ascent:
+                        anchorY+(run->baseline-run->lineHeight*.5f)*scale;
+                    if(!collision.overlaps({originX,baselineY-ascent,originX+textWidth,baselineY+descent})){placed=true;if(s)++stats.alternates;}
+                }
+                if(!placed)continue;
+            }
             // Metadata bounds reject blocked runs before asking for bitmap work; actual ink+halo bounds
             // still own final admission below. Transparent SDF padding is never collision geometry.
             std::array<float,4> rough={originX,baselineY-run->baseline*scale,

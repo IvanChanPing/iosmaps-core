@@ -71,6 +71,9 @@ class BridgeCheckTest {
         step("SHIELDS_Z10", 30_000)
         fly(11.1, 0.0, 0.0, 0.29425, 0.3760277)
         step("SHIELDS_Z11", 30_000)
+        // Owner 2026-12-21 "Do now" (alternate name spots): iOS sim N_midtown_z18 camera (40.7580,-73.9855, iOS z18).
+        fly(18.1, 0.0, 0.0, 0.2944847, 0.3758151)
+        step("POI_Z18", 30_000)
         fly(18.4, 0.0, 0.0)
         step("FLAT2", 20_000)
         // The real round glass button: content description "3D mode" while flat (MapChrome pitchAccessibility).

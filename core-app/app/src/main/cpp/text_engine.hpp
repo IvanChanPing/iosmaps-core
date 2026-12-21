@@ -47,7 +47,12 @@ struct TextVariant { int font;float stretch;std::shared_ptr<const Word> word;int
 // Owner 2026-12-21 "Fix": iOS label rank per zoom (VectorKit LabelCoreStyleGroup::update 0x1b68fbee0 -> LabelStyle+0xbc/+0xc0 ->
 // LabelStyle::getLabelKnobs 0x1b67c805c -> LabelCollisionItem::outranksItem 0x1b689e744): priority = PID157 (0x9d), lower is
 // placed first, 0 / absent = 0x7fffffff (last); tie = PID158 (0x9e), lower first. Resolved on the label's text-style query.
-struct LabelRanks { std::array<std::uint32_t,24> priority{}; std::array<float,24> tie{}; };
+// position/allowed (owner 2026-12-21 "Do now", alternate caption spots): LabelCoreStyleGroup::update 0x1b68fbee0 reads
+// PID224 (one-bit mask 1<<p -> default caption position p 0..8, anything else 9 = none) into group+0x69 and PID225
+// (allowed-position bitmask, absent -> 0x8000 = iOS default mask rule) into group+0x6a = LabelStyle+0xfe, which
+// CaptionedIconLabelPart::initAlternatePlacements 0x1b69493a4 turns into the ordered list (caption_policy.hpp).
+struct LabelRanks { std::array<std::uint32_t,24> priority{}; std::array<float,24> tie{};
+    std::array<std::uint8_t,24> position{}; std::array<std::uint16_t,24> allowed{}; };
 struct PreparedLabel {
     std::shared_ptr<const TextLooks> looks;
     std::shared_ptr<const LabelRanks> ranks;
