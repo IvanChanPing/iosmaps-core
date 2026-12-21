@@ -4,7 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
-- Map tiles that two map layers both need are now downloaded once instead of twice, so tiles show up sooner and use less data.
+- 2026-12-21 18:45 — Map tiles load faster: up to 6 tiles now download at the same time instead of 3, the same as iPhone apps get by default.
+- 2026-12-21 18:20 — Map tiles that two map layers both need are now downloaded once instead of twice, so tiles show up sooner and use less data.
 - 2026-12-21 18:05 — Place icons and highway signs appear faster: each icon sheet is now unpacked once instead of once per icon (the phone was spending several seconds per session on this).
 - 2026-12-21 17:55 — Behind the scenes: every frame that arrives late now records where the time went, so stutters while moving the map can be tracked down.
 - 2026-12-21 17:40 — Smoother panning and zooming: working out where map names go now happens in the background instead of on the drawing step, so moving the map no longer waits for it.

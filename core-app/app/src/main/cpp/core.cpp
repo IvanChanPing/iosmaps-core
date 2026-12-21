@@ -58,9 +58,13 @@ const char* MANIFEST_URL = "https://gspe35-ssl.ls.apple.com/geo_manifest/dynamic
 // are z14 shown at 512 points each (SLICE 3 FACTS). The CI checks name this tile.
 constexpr int START_Z = 14, START_X = 4823, START_Y = 6158;
 constexpr double START_ZOOM = 15.0;
-// OURS (labelled, no iOS source for these counts): 3 fetch threads; raw-byte store bound 512 tiles (charter rule 1 keeps raw
+// Fetch threads (item 7 of the 2026-12-21 list): iOS GeoServices 24B156 key GeoServicesConfig_MaxConcurrentTileRequests (id 214,
+// metadata 0x1eb62d8c0 set up by 0x19200fe20) defaults to a GEOConfig.Value holding 0 = no app-level cap, so the URL session
+// decides: developer.apple.com URLSessionConfiguration.httpMaximumConnectionsPerHost "The default value is 6" for HTTP/1.1
+// (HTTP/2 multiplexes and ignores it). Our curl is HTTP/1.1 only (USE_NGHTTP2 OFF), so 6 parallel downloads, one per thread.
+// OURS (labelled, no iOS source for this count): raw-byte store bound 512 tiles (charter rule 1 keeps raw
 // bytes, ~10-50 KB each). GPU keep count IS iOS-sourced: World::purge keep ~ (9 + w/512) * (9 + h/512), per layer.
-constexpr int kFetchThreads = 3;
+constexpr int kFetchThreads = 6;
 constexpr std::size_t kRawStoreLimit = 512;
 // Build-once counts are OURS: two local workers, one for geometry/cache/restyling and one for optional text;
 // drawable geometry never waits behind font work or network downloads. 256 MB built-tile disk cache (least recently used removed);
