@@ -160,7 +160,8 @@ TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const sty
 // Verification: Actions real source13/cache fixture and actual POI submission counters/screenshots.
 TileMesh buildPointMesh(const VectorTile& points,std::shared_ptr<const style::Sheet> sheet);
 TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std::shared_ptr<const style::Sheet> sheet,
-                         int orderZoom, double tileMetres, std::shared_ptr<const ElevationRaster> elevation = nullptr);
+                         int orderZoom, double tileMetres, std::shared_ptr<const ElevationRaster> elevation = nullptr,
+                         std::uint32_t ground = 0);   // client GroundMode 65617: 1 inside DaVinci coverage (item 16)
 // Purpose: project existing Apple building topology into compact roof fills/courtyard-aware outlines, once per tile.
 // Invocation: style73 worker/host checks. Contract: source rings,8-byte vertices/UInt16 chunks; source4023 standard
 // footprint appearance, no expanded Java/terrain32 mesh. Verification: Actions real/synthetic footprint fixture.

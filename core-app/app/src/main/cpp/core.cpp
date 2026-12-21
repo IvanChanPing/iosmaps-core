@@ -402,6 +402,8 @@ bool refreshService(std::array<std::uint8_t, SHA_DIGEST_LENGTH>& sheetDigest) {
     return true;
 }
 
+// Item 16: 1 when the tile lies in style-61 DaVinci coverage (bit1), else 0; blocks the calling worker until known.
+std::uint32_t detailGround(const apple::Manifest& svc, const TileKey& key);
 // ---- disk cache of built tiles -------------------------------------------------------------------------------------
 std::uint64_t fnv1a(const std::string& s) {
     std::uint64_t h = 1469598103934665603ull;
@@ -423,6 +425,7 @@ std::string meshPath(const TileId& id, const apple::Manifest& svc) {
     // Invocation: both base/road disk identities; detail caches and immutable GPU geometry format stay unchanged.
     if (id.layer < 2) key += ":labels-v3-shields";
     if (id.layer == 2) key += ":flat-detail-v1";
+    if (id.layer == 2 && detailGround(svc, id.key)) key += ":gm1";   // item 16: DaVinci-area detail matched with GroundMode 1
     // v4 (2026-12-14): zero-height real buildings are kept (buildingSliver), so cached v3 tiles that dropped them rebuild.
     if (id.layer == 3) key += ":buildings-v5-landmarks";   // v5 (2026-12-18): LDMK extension (ch147 landmarks)
     if (id.layer == 4) key += ":poi-points-v1";
@@ -474,7 +477,8 @@ void trimDisk() {
 // the tile name on every line (several workers log at the same time; core_style_check.py groups by that name), then the
 // "tile scene" line with the compact sizes.
 std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uint8_t>& raw,
-                                    const std::shared_ptr<const style::Sheet>& styles, int zoom, StyledTile& styled, double& ms) {
+                                    const std::shared_ptr<const style::Sheet>& styles, int zoom, StyledTile& styled, double& ms,
+                                    std::uint32_t ground = 0) {
     const std::string name = tileName(id);
     const auto d0 = Clock::now();
     if(id.layer==4){
@@ -519,7 +523,7 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
             if (decodeElevationChapter(ch101.data(), ch101.size(), *e)) elevation = std::move(e);
             else diag::log("ERROR elevation [%s] chapter 101 bytes=%zu not decodable", name.c_str(), ch101.size());
         }
-        auto mesh = std::make_shared<TileMesh>(buildDetailMesh(surfaces, styles, id.key.z, metres, elevation));
+        auto mesh = std::make_shared<TileMesh>(buildDetailMesh(surfaces, styles, id.key.z, metres, elevation, ground));
         if (elevation) diag::log("elevation [%s] %ux%u scale=%.4f offset=%.1f", name.c_str(), elevation->width, elevation->height,
                                  elevation->scale, elevation->offset);
         mesh->landmarks = std::move(trees.instances);   // drawn by VkRenderer's tree pass (instanced, step 5)
@@ -922,7 +926,7 @@ void localWorker(bool textOnly) {
             if (!raw) { std::lock_guard<std::mutex> l(mutex); store[job.id].work = Work::None; continue; }
             StyledTile styled;
             double ms = 0;
-            auto mesh = buildMesh(job.id, *raw, styles, zoom, styled, ms);
+            auto mesh = buildMesh(job.id, *raw, styles, zoom, styled, ms, job.id.layer == 2 ? detailGround(*svc, job.id.key) : 0);
             bool saved = false;
             const std::string path = meshPath(job.id, *svc);
             if (!path.empty()) {
@@ -1045,6 +1049,30 @@ std::vector<TileKey> sourceKeys(const apple::Tileset& set,std::uint8_t layer,con
 std::mutex dvemMutex;
 std::map<std::uint64_t, std::shared_ptr<const coverage61::Plane>> dvemPlanes;   // z7 tile -> bit1 plane (null = failed)
 std::set<std::uint64_t> dvemLoading;
+std::shared_ptr<const coverage61::Plane> loadCoverage(const apple::Tileset& set, std::uint32_t tx, std::uint32_t ty) {
+    char name[96]; std::snprintf(name, sizeof name, "/dvem-%s-7-%u-%u.vmp4", set.version.c_str(), tx, ty);
+    const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
+    std::vector<std::uint8_t> bytes = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
+    const bool fromDisk = !bytes.empty();
+    try {
+        if (bytes.empty()) {
+            const auto request = apple::tileRequest(set, 7, int(tx), int(ty));
+            auto r = getWithRetry(request.url, request.headers, "dvem coverage", kTileRefusalsBeforeNewManifest);
+            if (r.status != 200) throw std::runtime_error("HTTP " + std::to_string(r.status) + " " + r.error);
+            bytes = std::move(r.body);
+        }
+        const auto ch = readTileChapter(bytes.data(), bytes.size(), 103);
+        auto p = std::make_shared<coverage61::Plane>(coverage61::decode(ch));
+        std::size_t on = 0; for (const auto b : p->bit1) on += std::size_t(__builtin_popcount(b));
+        diag::log("dvem coverage 7/%u/%u n=%u detailed cells=%zu bytes=%zu source=%s", tx, ty, p->n, on, bytes.size(),
+                  fromDisk ? "disk" : "net");
+        if (!fromDisk && !path.empty()) writeWholeFile(path, bytes);
+        return p;
+    } catch (const std::exception& ex) {
+        diag::log("dvem coverage 7/%u/%u failed: %s (normal map there)", tx, ty, ex.what());
+        return nullptr;
+    }
+}
 int detailCoverageBit(const apple::Manifest& svc, const TileKey& cell) {   // 1, 0, or -1 while loading/failed
     const auto& set = svc.detailCoverage;
     if (!set.covers(7)) return -1;
@@ -1062,33 +1090,32 @@ int detailCoverageBit(const apple::Manifest& svc, const TileKey& cell) {   // 1,
         if (!dvemLoading.insert(key).second) return -1;
     }
     std::thread([set, tx, ty, key] {
-        std::shared_ptr<const coverage61::Plane> plane;
-        char name[96]; std::snprintf(name, sizeof name, "/dvem-%s-7-%u-%u.vmp4", set.version.c_str(), tx, ty);
-        const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
-        std::vector<std::uint8_t> bytes = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
-        const bool fromDisk = !bytes.empty();
-        try {
-            if (bytes.empty()) {
-                const auto request = apple::tileRequest(set, 7, int(tx), int(ty));
-                auto r = getWithRetry(request.url, request.headers, "dvem coverage", kTileRefusalsBeforeNewManifest);
-                if (r.status != 200) throw std::runtime_error("HTTP " + std::to_string(r.status) + " " + r.error);
-                bytes = std::move(r.body);
-            }
-            const auto ch = readTileChapter(bytes.data(), bytes.size(), 103);
-            auto p = std::make_shared<coverage61::Plane>(coverage61::decode(ch));
-            std::size_t on = 0; for (const auto b : p->bit1) on += std::size_t(__builtin_popcount(b));
-            diag::log("dvem coverage 7/%u/%u n=%u detailed cells=%zu bytes=%zu source=%s", tx, ty, p->n, on, bytes.size(),
-                      fromDisk ? "disk" : "net");
-            if (!fromDisk && !path.empty()) writeWholeFile(path, bytes);
-            plane = std::move(p);
-        } catch (const std::exception& ex) {
-            diag::log("dvem coverage 7/%u/%u failed: %s (normal map there)", tx, ty, ex.what());
-        }
+        const auto plane = loadCoverage(set, tx, ty);
         { std::lock_guard<std::mutex> l(dvemMutex); dvemPlanes[key] = plane; dvemLoading.erase(key); }
         { std::lock_guard<std::mutex> l(mutex); dirty = true; }   // replan: cells may switch to DaVinci roads now
         changed.notify_all();
     }).detach();
     return -1;
+}
+// Item 16 (worker threads only: may fetch the z7 coverage tile synchronously). Same cell rule as daVinciRoads; no style 61 in
+// the manifest keeps GroundMode 0 (the pre-item-16 look). A failed load counts as 0 (normal map, like iOS 'unavailable').
+std::uint32_t detailGround(const apple::Manifest& svc, const TileKey& key) {
+    const auto& set = svc.detailCoverage;
+    if (!set.covers(7)) return 0;
+    const double s = std::ldexp(1.0, key.z), wx = (key.x + 0.5) / s, wy = (key.y + 0.5) / s;
+    const auto tx = std::uint32_t(wx * 128), ty = std::uint32_t(wy * 128);
+    const std::uint64_t k = (std::uint64_t(tx) << 32) | ty;
+    std::shared_ptr<const coverage61::Plane> plane;
+    bool known = false;
+    { std::lock_guard<std::mutex> l(dvemMutex); const auto it = dvemPlanes.find(k); if (it != dvemPlanes.end()) { plane = it->second; known = true; } }
+    if (!known) {
+        plane = loadCoverage(set, tx, ty);
+        std::lock_guard<std::mutex> l(dvemMutex);
+        if (!dvemPlanes.count(k)) dvemPlanes[k] = plane;
+    }
+    if (!plane) return 0;
+    std::uint32_t cx, cy; coverage61::cellOf(*plane, 7, tx, ty, wx, wy, cx, cy);
+    return plane->at(cx, cy) ? 1u : 0u;
 }
 bool daVinciRoads(const apple::Manifest& svc,const TileKey& cell,const CameraState& cam,bool globe){
     if(globe||sourceKeys(svc.detail,2,cell,cam).empty()||sourceKeys(svc.geolines,6,cell,cam).empty())return false;

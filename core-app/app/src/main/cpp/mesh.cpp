@@ -560,7 +560,8 @@ TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const sty
 // keeps two vertices per lane point. Source stripe mappings and ground-metre widths survive disk reload/restyling.
 // Verification: Actions synthetic/real detail checks; tour content counts and screenshots cover the rendering path.
 TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std::shared_ptr<const style::Sheet> sheet,
-                         int orderZoom, double tileMetres, std::shared_ptr<const ElevationRaster> elevation) {
+                         int orderZoom, double tileMetres, std::shared_ptr<const ElevationRaster> elevation,
+                         std::uint32_t ground) {
     if (!std::isfinite(tileMetres) || tileMetres <= 0) throw style::StyleError("detail: invalid metre scale");
     TileMesh m;
     auto st = newStyle(2, sheet);
@@ -609,7 +610,9 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         }
         if (s.triangles.empty()) continue;
         ++m.featuresIn;
-        auto client = withClient(attrs);
+        // Item 16: iOS DaVinciBaseMapEngineMode::didBecomeActive 0x1b6a6b5f4 sets GroundMode 1 for every style query
+        // (StyleLogic::setGroundMode 0x1b675cacc); e.g. Vondelpark park land cover GM0 style 7741 #bce2a1 -> GM1 7751 #9cdb6e.
+        auto client = withClient(attrs, ground);
         const int matched = sheet->match(client);
         if (matched < 0 && !crosswalk) { ++m.unmatched; m.unmatchedAttrs.push_back(attrText(attrs)); continue; }
         MeshFeature f;
