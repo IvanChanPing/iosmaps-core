@@ -491,8 +491,10 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
         // is stored with the immutable mesh for lane widths. Native source Z stays the decoder's 3D contract, not this pass.
         // Verification: real-tile detail host check, packed bytes and content counts in the automatically uploaded log.
         const auto chapter = readTileChapter(raw.data(), raw.size(), 100);
+        // Terrain-on step 5: the same chapter's tail places iOS's 3D trees (generic DVas library models, dv3d TreeResult).
+        iosmaps::TreeResult trees;
         const auto surfaces = chapter.empty() ? std::vector<iosmaps::SurfaceMesh>() :
-            iosmaps::read_surface_meshes(chapter.data(), chapter.size());
+            iosmaps::read_surface_meshes(chapter.data(), chapter.size(), &trees);
         const double n = std::ldexp(1.0, id.key.z);
         const double metres = 40075016.686 / n / std::cosh(3.14159265358979323846 * (1 - 2 * (id.key.y + 0.5) / n));
         // Terrain-on step 3: the tile's chapter-101 terrain elevation raster (iOS DaVinciElevationRasterLayerDataSource,
@@ -506,6 +508,10 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
         auto mesh = std::make_shared<TileMesh>(buildDetailMesh(surfaces, styles, id.key.z, metres, elevation));
         if (elevation) diag::log("elevation [%s] %ux%u scale=%.4f offset=%.1f", name.c_str(), elevation->width, elevation->height,
                                  elevation->scale, elevation->offset);
+        mesh->landmarks = std::move(trees.instances);   // drawn by VkRenderer's tree pass (instanced, step 5)
+        if (!mesh->landmarks.empty() || !trees.error.empty())
+            diag::log("trees [%s] instances=%zu renderables=%u error=%s", name.c_str(), mesh->landmarks.size(), trees.renderables,
+                      trees.error.empty() ? "none" : trees.error.c_str());
         styled = styleMesh(*mesh->style, zoom);
         ms = msSince(d0);
         std::size_t crosswalks = 0, lanes = 0, areas = 0;
@@ -1134,7 +1140,8 @@ void landmarkWorker() {
             const auto modelBytes = asset(true, key.first);
             if (modelBytes.empty()) { std::lock_guard<std::mutex> l(mutex); landmarkBusy.erase(key); continue; }
             const auto model = iosmaps::decode_dvas(modelBytes.data(), modelBytes.size());
-            const auto ids = landmark::modelMaterials(model, key.second);
+            const auto mapId = landmark::mapOf(key.second);   // trees carry their level of detail in the key (landmark.hpp)
+            const auto ids = landmark::modelMaterials(model, mapId);
             std::vector<std::uint32_t> argb;
             std::vector<std::vector<std::uint8_t>> textures;
             bool cancelled = false;
@@ -1147,7 +1154,8 @@ void landmarkWorker() {
                 textures.push_back(std::move(tex));
             }
             if (cancelled) { std::lock_guard<std::mutex> l(mutex); landmarkBusy.erase(key); continue; }
-            auto built = std::make_shared<landmark::Model>(landmark::buildModel(model, key.second, ids, argb, std::move(textures)));
+            auto built = std::make_shared<landmark::Model>(landmark::buildModel(model, mapId, ids, argb, std::move(textures),
+                                                                                   landmark::lodOf(key.second)));
             diag::log("landmark built %016llx/%016llx parts=%zu textured=%zu verts=%zu atlas=%dx%d gpuBytes=%zu fetched=%zu ms=%.0f",
                       static_cast<unsigned long long>(key.first), static_cast<unsigned long long>(key.second), built->parts, built->textured,
                       built->vertices.size(), built->atlasW, built->atlasH, built->gpuBytes(), fetched, msSince(t0));

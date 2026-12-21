@@ -38,6 +38,12 @@ struct Model {
 };
 // materialIds[i] / argb[i] / textures[i] (ASTC file or empty) for each id of modelMaterials. Throws on a model that binds
 // nothing for `map`.
+// lod: DVas level of detail (0 = most detailed, clamped to the model's last level). Trees use 0..2 (step 5).
 Model buildModel(const iosmaps::DvasModel&, std::uint64_t map, const std::vector<std::uint64_t>& materialIds,
-                 const std::vector<std::uint32_t>& argb, std::vector<std::vector<std::uint8_t>> textures);
+                 const std::vector<std::uint32_t>& argb, std::vector<std::vector<std::uint8_t>> textures, int lod = 0);
+// Terrain-on step 5 (trees): the model key's material-map half carries the level of detail in its top two bits (map ids are
+// 0x1104..., so bits 62-63 are always 0). Landmarks use level 0, so their keys are unchanged.
+inline std::uint64_t lodMap(std::uint64_t map, int lod) { return map | (std::uint64_t(lod & 3) << 62); }
+inline std::uint64_t mapOf(std::uint64_t key) { return key & ((std::uint64_t(1) << 62) - 1); }
+inline int lodOf(std::uint64_t key) { return int(key >> 62); }
 }  // namespace iosmaps::core::landmark

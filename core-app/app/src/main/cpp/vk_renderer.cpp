@@ -90,6 +90,9 @@ const std::uint32_t kFlyoverSplatFragmentShader[] =
 const std::uint32_t kLandmarkFragmentShader[] =
 #include "landmark.frag.inc"
 ;
+const std::uint32_t kLandmarkInstVertexShader[] =   // instanced trees (terrain-on step 5)
+#include "landmark_inst.vert.inc"
+;
 const std::uint32_t kGroundEcefVertexShader[] =
 #include "ground_ecef.vert.inc"
 ;
@@ -322,7 +325,7 @@ bool VkRenderer::init(std::string& error) {
     if(!labels_->init(error))return false;
     landmarks_ = std::make_unique<VkLandmarks>(device_, physical_, queue_, queueFamily_, astc_);
     if (!landmarks_->init(renderPass_, kLandmarkVertexShader, sizeof kLandmarkVertexShader, kLandmarkFragmentShader,
-                          sizeof kLandmarkFragmentShader, error)) return false;
+                          sizeof kLandmarkFragmentShader, kLandmarkInstVertexShader, sizeof kLandmarkInstVertexShader, error)) return false;
     satellite_ = std::make_unique<VkSatellite>(device_, physical_, queue_, queueFamily_);
     if (!satellite_->init(renderPass_, globeSetLayout_, kSatVertexShader, sizeof kSatVertexShader, kSatFragmentShader,
                           sizeof kSatFragmentShader, error)) return false;
@@ -1390,6 +1393,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Globe ground (item 5): one record per resident ground tile, after the map records (ground_gpu.hpp).
         groundDraw_.clear();
         landmarkMissing_.clear();   // item 13: rebuilt by this frame's landmark pass
+        if (landmarks_) landmarks_->beginFrame(frame_);   // step 5: this frame's tree instance arena
         if (globeOn_ && ground_) for (const auto& k : groundKeys_) {
             if (!ground_->has(k)) continue;
             const std::size_t index = live.size() + groundDraw_.size();
@@ -1702,6 +1706,46 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Purpose: draw whole border buildings once per retained source, after streets and before billboard names.
         // Invocation:3D frame. Contract: one existing tile buffer, depth-tested roofs/walls, no upload/style/tessellation;
         // source physical heights use this latitude's ground metre scale. Verification: actual presented triangle log/tour.
+        // Terrain-on step 5: iOS 3D trees = style-58 chapter-100 instances of generic DVas library models on the street-detail
+        // tile (dv3d TreeResult, core.cpp layer 2). Port of the old test app's tree pass (iosmaps-native-test 9984198
+        // VulkanMapPlanner.tileTrees): one instanced draw per (model, material map, level of detail) per tile; level from the
+        // group's mean projected tree height in device px (>= 60 LOD 0, >= 20 LOD 1, else LOD 2, < 1.5 skipped; OURS old-app
+        // thresholds, iOS has 3 LODs too), light 0.62 ambient + 0.38 sun for the generic trees (0x11080000...), 0.83/0.51 for
+        // other library models. mvpOf(tree, n, tileMetres, mvp[16]) supplies the camera (flat 3D button or tilted globe).
+        const auto drawTrees=[&](const Live& l,const auto& mvpOf){
+            const auto& trees=l.tile->landmarks;
+            if(trees.empty()||l.item->id.layer!=2||!landmarks_)return;
+            const auto& key=l.item->id.key;const double n=std::exp2(key.z);
+            const double tileMetres=40075016.686/n/std::cosh(3.141592653589793*(1-2*(key.y+0.5)/n));
+            const double devicePxPerMetre=camera_.pixelsPerWorld()/n/tileMetres*density_;
+            treeKeys_.clear();
+            for(const auto& t:trees){const std::pair<std::uint64_t,std::uint64_t> k{t.assetKey,t.materialMapKey};
+                if(std::find(treeKeys_.begin(),treeKeys_.end(),k)==treeKeys_.end())treeKeys_.push_back(k);}
+            for(const auto& k:treeKeys_){
+                double sum=0;std::uint32_t count=0;
+                for(const auto& t:trees)if(t.assetKey==k.first&&t.materialMapKey==k.second){sum+=t.sz;++count;}
+                const double px=sum/count*tileMetres*devicePxPerMetre;
+                if(px<1.5)continue;
+                const int lod=px>=60?0:px>=20?1:2;
+                const VkLandmarks::Key mk{k.first,landmark::lodMap(k.second,lod)};
+                if(!landmarks_->has(mk)){
+                    if(std::find(landmarkMissing_.begin(),landmarkMissing_.end(),mk)==landmarkMissing_.end())landmarkMissing_.push_back(mk);
+                    continue;
+                }
+                const bool generic=(k.first>>32)==0x11080000ull;
+                treeInst_.clear();
+                for(const auto& t:trees)if(t.assetKey==k.first&&t.materialMapKey==k.second){
+                    float m[16];mvpOf(t,n,tileMetres,m);
+                    treeInst_.insert(treeInst_.end(),m,m+16);
+                    const float light[4]={std::cos(t.yaw),std::sin(t.yaw),generic?0.62f:0.83f,generic?0.38f:0.51f};
+                    treeInst_.insert(treeInst_.end(),light,light+4);
+                }
+                setScissor(full);
+                treesDrawn_+=landmarks_->drawInstanced(f.cmd,mk,treeInst_.data(),count,push.rotation,frameNumber_);
+                ++stats.batches;
+            }
+            bound=VK_NULL_HANDLE;havePush=false;   // VkLandmarks bound its own pipeline/layout/push block
+        };
         if(camera_.oblique&&!globeOn_) {
             auto& drawn=solidDrawn_;drawn.clear();const double depthRange=stageDepthRange;   // computed at stage start
             const auto pixelsPerMetre=[&](const TileId& id){const double n=std::exp2(id.key.z);
@@ -1722,6 +1766,20 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 else{vkCmdPushConstants(f.cmd,layout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
                 for(const auto& c:l.tile->solidChunks){vkCmdDrawIndexed(f.cmd,c.count,1,c.first,static_cast<std::int32_t>(c.vertexOffset),0);++stats.batches;stats.vertices+=c.count;stats.solidTriangles+=c.count/3;}
             }
+            // Trees (step 5) under the flat 3D-button camera: solid.vert's projection as one affine model->clip matrix per tree
+            // (screen y = ground y * cos - height px * sin, depth = 0.5 + (-ground y * sin - height px * cos) / depth range), so
+            // trees, buildings and the raised ground share one depth. Model: x/y turned by yaw and scaled (tile units, y north),
+            // z up = sz tile units; base = source z (tile units) raised by G like the street ground.
+            const double sinP=0.7071067811865475,cosP=camera_.groundCos(),ly=2.0/h,dw=1.0/depthRange;
+            for(const auto& l:live)if(l.item->paintStage==paintStage)drawTrees(l,[&](const iosmaps::TreeInstance& t,double n,double tileMetres,float* m){
+                const float* T=l.item->transform;
+                const double c=std::cos(t.yaw),s=std::sin(t.yaw),ppm=camera_.pixelsPerWorld()/n/tileMetres;
+                const double up=t.sz*tileMetres*ppm,base=double(t.z)*tileMetres*terrainG_*ppm,yg=t.y*T[1]+T[3];
+                m[0]=float(c*t.sx*T[0]);m[1]=float(s*t.sx*T[1]*cosP);m[2]=float(-(s*t.sx*T[1])/ly*sinP*dw);m[3]=0.f;
+                m[4]=float(-s*t.sy*T[0]);m[5]=float(c*t.sy*T[1]*cosP);m[6]=float(-(c*t.sy*T[1])/ly*sinP*dw);m[7]=0.f;
+                m[8]=0.f;m[9]=float(-up*ly*sinP);m[10]=float(-up*cosP*dw);m[11]=0.f;
+                m[12]=float(t.x*T[0]+T[2]);m[13]=float(yg*cosP-base*ly*sinP);m[14]=float(0.5+(-yg/ly*sinP-base*cosP)*dw);m[15]=1.f;
+            });
         } else if(globeNearDraw&&solidGlobePipe_) {
             // Items 11-13: 3D buildings under the TILTED camera. Only rotated (pitch 0) = flat like the flat map: this path is
             // the only one that draws buildings on the rotated globe (the footprint pass above skips globeOn_), so walls are
@@ -1785,6 +1843,26 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                         ++stats.batches;
                     }
                 }
+                // Trees (step 5) under the tilted globe camera: the landmark placement above (ECEF anchor at height 0 + ENU
+                // axes turned by yaw, metres per tile unit at the tree's latitude), instanced.
+                for(const auto& l:live)if(l.item->paintStage==paintStage)drawTrees(l,[&](const iosmaps::TreeInstance& t,double n,double,float* mvp){
+                    const auto& key=l.item->id.key;
+                    const double wx=(key.x+double(t.x))/n,wy=(key.y+1.0-double(t.y))/n;
+                    const double lat=std::atan(std::sinh(pi*(1-2*wy))),lon=2*pi*wx-pi;
+                    const double tm=40075016.686*std::cos(lat)/n;
+                    double anchor[3];globe::ecefFromLatLon(lat,lon,0,anchor);
+                    const double E[3]={-std::sin(lon),std::cos(lon),0};
+                    const double N[3]={-std::sin(lat)*std::cos(lon),-std::sin(lat)*std::sin(lon),std::cos(lat)};
+                    const double U[3]={std::cos(lat)*std::cos(lon),std::cos(lat)*std::sin(lon),std::sin(lat)};
+                    const double c=std::cos(t.yaw),s=std::sin(t.yaw);
+                    double M[4][3];
+                    for(int k=0;k<3;++k){M[0][k]=(E[k]*c+N[k]*s)*t.sx*tm;M[1][k]=(-E[k]*s+N[k]*c)*t.sy*tm;M[2][k]=U[k]*t.sz*tm;M[3][k]=anchor[k];}
+                    const double* vp=globeView_.viewProj;
+                    for(int col=0;col<4;++col)for(int row=0;row<4;++row){
+                        double v=col==3?vp[12+row]:0.0;
+                        for(int k=0;k<3;++k)v+=vp[4*k+row]*M[col][k];
+                        mvp[4*col+row]=float(v);}
+                });
                 bound=VK_NULL_HANDLE;havePush=false;   // VkLandmarks bound its own pipeline/layout/push block
             }
         }

@@ -143,7 +143,7 @@ std::vector<std::uint64_t> modelMaterials(const iosmaps::DvasModel& m, std::uint
 }
 
 Model buildModel(const iosmaps::DvasModel& m, std::uint64_t map, const std::vector<std::uint64_t>& ids,
-                 const std::vector<std::uint32_t>& argb, std::vector<std::vector<std::uint8_t>> textures) {
+                 const std::vector<std::uint32_t>& argb, std::vector<std::vector<std::uint8_t>> textures, int lod) {
     Model out;
     int mi = -1;
     for (std::size_t i = 0; i < m.mapIds.size(); ++i) if (m.mapIds[i] == map) mi = int(i);
@@ -186,7 +186,7 @@ Model buildModel(const iosmaps::DvasModel& m, std::uint64_t map, const std::vect
         out.atlasW = width; out.atlasH = height;
     }
     // native_jni.cpp buildMesh, LOD 0: parts bound to this map; atlas uv = rect.xy + clamp(uv, 0, 1) * rect.zw.
-    for (const auto& p : m.lods.front().parts) {
+    for (const auto& p : m.lods[std::size_t(std::clamp(lod, 0, int(m.lods.size()) - 1))].parts) {
         int mat = -1;
         for (const auto& b : p.materials) if (b.first == mi) mat = b.second;
         if (mat < 0) continue;

@@ -20,8 +20,16 @@ public:
     ~VkLandmarks();
     VkLandmarks(const VkLandmarks&) = delete;
     VkLandmarks& operator=(const VkLandmarks&) = delete;
+    // ivs: landmark_inst.vert (instanced trees, step 5); its pipeline reads 80-byte instances (MVP + light) from binding 1.
     bool init(VkRenderPass renderPass, const std::uint32_t* vs, std::size_t vsBytes, const std::uint32_t* fs, std::size_t fsBytes,
-              std::string& error);
+              const std::uint32_t* ivs, std::size_t ivsBytes, std::string& error);
+    // Instanced trees (terrain-on step 5): beginFrame(slot) once per frame (slot = the renderer's frame-in-flight index) resets
+    // that slot's instance arena; drawInstanced copies `count` instances (20 floats each: MVP column-major + light) into it
+    // and draws them in one call. Returns how many were drawn (the arena holds kMaxInstances per frame; extra are skipped).
+    void beginFrame(unsigned slot);
+    std::uint32_t drawInstanced(VkCommandBuffer cmd, const Key& key, const float* instances, std::uint32_t count,
+                                const float rotation[4], std::uint64_t frame);
+    static constexpr std::uint32_t kMaxInstances = 16384;   // OURS: per frame (80 B each -> 1.3 MB per slot)
     bool upload(const Key& key, const landmark::Model& model, std::uint64_t frame, std::string& error);
     bool has(const Key& key) const { return models_.count(key) != 0; }
     // push: mvp (16 floats, column-major), light (cos yaw, sin yaw, ambient, sun), rotation (4).
@@ -50,6 +58,10 @@ private:
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipe_ = VK_NULL_HANDLE;
+    VkPipeline instPipe_ = VK_NULL_HANDLE;   // instanced trees (landmark_inst.vert)
+    struct Arena { VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; void* mapped = nullptr; std::uint32_t used = 0; };
+    Arena arenas_[2];   // one per frame in flight (VkRenderer frames_[2])
+    unsigned slot_ = 0;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkCommandPool uploadPool_ = VK_NULL_HANDLE;

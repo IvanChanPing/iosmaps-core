@@ -286,6 +286,9 @@ private:
     std::vector<SatPlan> satellitePlan_;
     bool satelliteOn_ = false;
     std::vector<VkLandmarks::Key> landmarkMissing_;   // keys placed this frame without a resident model
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> treeKeys_;   // step 5: (model, map) groups of one tile, reused
+    std::vector<float> treeInst_;                                    // step 5: one group's instances (20 floats each), reused
+    std::uint64_t treesDrawn_ = 0;                                   // step 5: tree instances drawn (logged with the frame stats)
     bool astc_ = false;                               // device samples VK_FORMAT_ASTC_8x8_UNORM_BLOCK
     std::vector<TileKey> groundKeys_;
     std::vector<std::pair<TileKey, std::uint32_t>> groundDraw_;   // this frame's (key, globe record index)

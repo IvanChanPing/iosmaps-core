@@ -919,7 +919,9 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // Version 6 (2026-12-21, terrain-on step 3): kind-2 files end their detail extension with the chapter-101 elevation raster
 // (u8 present, then u32 width, u32 height, f32 scale, f32 offset, u16 samples). Version-5 kind-2 files are refused (rebuilt);
 // version-5 files of every other kind are unchanged and still read.
-constexpr std::uint32_t kVersion = 6;
+// Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
+// kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
+constexpr std::uint32_t kVersion = 7;
 struct Header {
     char magic[4];
     std::uint32_t version, kind;
@@ -997,6 +999,12 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
             w.u32(e.width); w.u32(e.height); w.put(&e.scale, 4); w.put(&e.offset, 4);
             w.put(e.samples.data(), e.samples.size() * 2);
         }
+        // Version 7 (step 5): chapter-100 tree instances, same LDMK layout as the building tile's landmarks.
+        w.u32(0x4b4d444c); w.u32(static_cast<std::uint32_t>(mesh.landmarks.size()));
+        for (const auto& t : mesh.landmarks) {
+            w.put(&t.assetKey, 8); w.put(&t.materialMapKey, 8);
+            const float f[7] = {t.x, t.y, t.z, t.yaw, t.sx, t.sy, t.sz}; w.put(f, sizeof f);
+        }
     }
     // Purpose: persist per-building raster bounds in the same existing durable transaction as geometry.
     // Invocation: footprint producer v2. Contract: kind3 only, one finite XY box per feature; no extra GPU data.
@@ -1069,7 +1077,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 5 && h.kind != 2) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !((h.version == 5 || h.version == 6) && h.kind != 2) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
     const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + (kind == 2 || kind == 6 ? 4 + std::uint64_t{h.vertices} * 4 : 0) +
@@ -1151,6 +1159,16 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
             r.get(e->samples.data(), e->samples.size() * 2);
             if (!e->valid()) { error = "invalid elevation raster"; return false; }
             st->elevation = std::move(e);
+        }
+        std::uint32_t treeMagic = 0, treeCount = 0;   // version 7 trees (LDMK)
+        if (!r.u32(treeMagic) || treeMagic != 0x4b4d444c || !r.u32(treeCount) || std::uint64_t{treeCount} * 44 > r.left) {
+            error = "invalid tree extension"; return false;
+        }
+        out.landmarks.resize(treeCount);
+        for (auto& t : out.landmarks) {
+            float f[7]; r.get(&t.assetKey, 8); r.get(&t.materialMapKey, 8); r.get(f, sizeof f);
+            for (float v : f) if (!std::isfinite(v)) { error = "nonfinite tree"; return false; }
+            t.x = f[0]; t.y = f[1]; t.z = f[2]; t.yaw = f[3]; t.sx = f[4]; t.sy = f[5]; t.sz = f[6];
         }
     }
     if(kind==3){

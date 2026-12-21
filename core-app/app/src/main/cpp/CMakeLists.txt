@@ -102,6 +102,14 @@ foreach(program map label solid globe_base sky_atmo sky_stars ground landmark sa
   list(APPEND IOSMAPS_SHADERS "${output}")
  endforeach()
 endforeach()
+# Instanced tree variant of the landmark vertex stage (terrain-on step 5; shares landmark.frag).
+set(output "${IOSMAPS_SHADER_OUT}/landmark_inst.vert.inc")
+add_custom_command(OUTPUT "${output}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${IOSMAPS_SHADER_OUT}"
+    COMMAND "${IOSMAPS_GLSLC}" --target-env=vulkan1.1 -Werror -O -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/landmark_inst.vert" -o "${output}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/landmark_inst.vert"
+    VERBATIM)
+list(APPEND IOSMAPS_SHADERS "${output}")
 # Globe variant of the map vertex stage (bends tiles onto the WGS84 globe; shares map.frag).
 set(output "${IOSMAPS_SHADER_OUT}/map_globe.vert.inc")
 add_custom_command(OUTPUT "${output}"

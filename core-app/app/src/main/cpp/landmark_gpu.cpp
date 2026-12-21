@@ -25,6 +25,12 @@ VkLandmarks::~VkLandmarks() {
     if (pool_) vkDestroyDescriptorPool(device_, pool_, nullptr);
     if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
     if (pipe_) vkDestroyPipeline(device_, pipe_, nullptr);
+    if (instPipe_) vkDestroyPipeline(device_, instPipe_, nullptr);
+    for (auto& a : arenas_) {
+        if (a.mapped) vkUnmapMemory(device_, a.memory);
+        if (a.buffer) vkDestroyBuffer(device_, a.buffer, nullptr);
+        if (a.memory) vkFreeMemory(device_, a.memory, nullptr);
+    }
     if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
     if (setLayout_) vkDestroyDescriptorSetLayout(device_, setLayout_, nullptr);
 }
@@ -38,7 +44,7 @@ std::uint32_t VkLandmarks::memoryType(std::uint32_t bits, VkMemoryPropertyFlags 
 }
 
 bool VkLandmarks::init(VkRenderPass renderPass, const std::uint32_t* vs, std::size_t vsBytes, const std::uint32_t* fs,
-                       std::size_t fsBytes, std::string& error) {
+                       std::size_t fsBytes, const std::uint32_t* ivs, std::size_t ivsBytes, std::string& error) {
     VkResult r;
     VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; si.bindingCount = 1; si.pBindings = &b;
@@ -47,7 +53,7 @@ bool VkLandmarks::init(VkRenderPass renderPass, const std::uint32_t* vs, std::si
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     li.setLayoutCount = 1; li.pSetLayouts = &setLayout_; li.pushConstantRangeCount = 1; li.pPushConstantRanges = &range;
     if ((r = vkCreatePipelineLayout(device_, &li, nullptr, &layout_)) != VK_SUCCESS) { error = vkFail("landmark pipeline layout", r); return false; }
-    struct Modules { VkDevice d; VkShaderModule m[2]{}; ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(d, x, nullptr); } } modules{device_};
+    struct Modules { VkDevice d; VkShaderModule m[3]{}; ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(d, x, nullptr); } } modules{device_};
     const std::uint32_t* code[2] = {vs, fs}; const std::size_t sizes[2] = {vsBytes, fsBytes};
     VkPipelineShaderStageCreateInfo stages[2]{};
     for (int i = 0; i < 2; ++i) {
@@ -80,6 +86,35 @@ bool VkLandmarks::init(VkRenderPass renderPass, const std::uint32_t* vs, std::si
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pDepthStencilState = &dss; pi.pColorBlendState = &cb;
     pi.pDynamicState = &ds; pi.layout = layout_; pi.renderPass = renderPass; pi.subpass = 0;
     if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &pipe_)) != VK_SUCCESS) { error = vkFail("landmark pipeline", r); return false; }
+    // Instanced trees (step 5): same state, landmark_inst.vert, binding 1 = 80-byte instances (MVP columns + light).
+    {
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; mi.codeSize = ivsBytes; mi.pCode = ivs;
+        if ((r = vkCreateShaderModule(device_, &mi, nullptr, &modules.m[2])) != VK_SUCCESS) { error = vkFail("tree shader", r); return false; }
+        VkPipelineShaderStageCreateInfo instStages[2] = {stages[0], stages[1]};
+        instStages[0].module = modules.m[2];
+        const VkVertexInputBindingDescription instBindings[2] = {binding, {1, 80, VK_VERTEX_INPUT_RATE_INSTANCE}};
+        const VkVertexInputAttributeDescription instAttrs[9] = {attrs[0], attrs[1], attrs[2], attrs[3],
+            {4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0}, {5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
+            {6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 32}, {7, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 48},
+            {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 64}};
+        VkPipelineVertexInputStateCreateInfo ivin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        ivin.vertexBindingDescriptionCount = 2; ivin.pVertexBindingDescriptions = instBindings;
+        ivin.vertexAttributeDescriptionCount = 9; ivin.pVertexAttributeDescriptions = instAttrs;
+        VkGraphicsPipelineCreateInfo ipi = pi; ipi.pStages = instStages; ipi.pVertexInputState = &ivin;
+        if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &ipi, nullptr, &instPipe_)) != VK_SUCCESS) { error = vkFail("tree pipeline", r); return false; }
+        for (auto& a : arenas_) {
+            VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = VkDeviceSize(kMaxInstances) * 80;
+            bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            if ((r = vkCreateBuffer(device_, &bi, nullptr, &a.buffer)) != VK_SUCCESS) { error = vkFail("tree instance buffer", r); return false; }
+            VkMemoryRequirements req; vkGetBufferMemoryRequirements(device_, a.buffer, &req);
+            const auto type = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            if (type == UINT32_MAX) { error = "trees: no host-visible memory"; return false; }
+            VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = req.size; ai.memoryTypeIndex = type;
+            if ((r = vkAllocateMemory(device_, &ai, nullptr, &a.memory)) != VK_SUCCESS ||
+                (r = vkBindBufferMemory(device_, a.buffer, a.memory, 0)) != VK_SUCCESS ||
+                (r = vkMapMemory(device_, a.memory, 0, VK_WHOLE_SIZE, 0, &a.mapped)) != VK_SUCCESS) { error = vkFail("tree instance memory", r); return false; }
+        }
+    }
     VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sc.magFilter = sc.minFilter = VK_FILTER_LINEAR; sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; sc.maxLod = 0.f;
@@ -230,6 +265,34 @@ void VkLandmarks::draw(VkCommandBuffer cmd, const Key& key, const float mvp[16],
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
     vkCmdDraw(cmd, e.vertices, 1, 0, 0);
     e.lastFrame = frame;
+}
+
+void VkLandmarks::beginFrame(unsigned slot) {
+    slot_ = slot % 2;
+    arenas_[slot_].used = 0;
+}
+
+std::uint32_t VkLandmarks::drawInstanced(VkCommandBuffer cmd, const Key& key, const float* instances, std::uint32_t count,
+                                         const float rotation[4], std::uint64_t frame) {
+    const auto it = models_.find(key);
+    Arena& a = arenas_[slot_];
+    if (it == models_.end() || !count || !a.mapped || a.used >= kMaxInstances) return 0;
+    const std::uint32_t n = std::min(count, kMaxInstances - a.used);
+    std::memcpy(static_cast<std::uint8_t*>(a.mapped) + std::size_t(a.used) * 80, instances, std::size_t(n) * 80);
+    Entry& e = it->second;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, instPipe_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &e.set, 0, nullptr);
+    const VkBuffer buffers[2] = {e.buffer, a.buffer};
+    const VkDeviceSize offsets[2] = {0, VkDeviceSize(a.used) * 80};
+    vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
+    LandmarkPush p{};
+    std::copy(rotation, rotation + 4, p.rotation);
+    p.misc[0] = e.textured ? 1.f : 0.f;
+    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
+    vkCmdDraw(cmd, e.vertices, n, 0, 0);
+    a.used += n;
+    e.lastFrame = frame;
+    return n;
 }
 
 void VkLandmarks::evict(std::size_t keep, std::size_t budget, std::uint64_t frame) {
