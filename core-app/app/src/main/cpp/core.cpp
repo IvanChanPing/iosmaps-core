@@ -3005,7 +3005,19 @@ std::vector<double> mapCamera() {
     const CameraState& c = v.cam;
     double lat = 0, lon = 0;
     latLonFromWorld(c.cx, c.cy, lat, lon);
-    return {double(v.id), lat, lon, c.zoom, c.bearing * 180 / kMapPi, c.pitch * 180 / kMapPi, c.widthPx, c.heightPx, c.density};
+    // [9] daVinciHere (item 4, owner 2026-12-21 "Do what iOS does"): iOS shows its 3D button only where the style-61 DVem
+    // bit1 ("regional detailed streets") is set at the view (sim: Rehoboth bit1 0 -> no 3D button at any zoom; NYC 1).
+    // Non-blocking (detailCoverageBit starts the loader; not loaded yet = 0). Manifest without style 61 = 1 (old behaviour).
+    double daVinciHere = 1;
+    std::shared_ptr<const apple::Manifest> svc;
+    { std::lock_guard<std::mutex> l(mutex); svc = service; }
+    if (svc && !svc->detailCoverage.endpoint.empty()) {
+        const int z = 16;
+        const double n = std::ldexp(1.0, z), wx = c.cx - std::floor(c.cx), wy = std::clamp(c.cy, 0.0, 1.0 - 1e-12);
+        daVinciHere = detailCoverageBit(*svc, TileKey{z, std::uint32_t(wx * n), std::uint32_t(wy * n)}) == 1 ? 1 : 0;
+    }
+    return {double(v.id), lat, lon, c.zoom, c.bearing * 180 / kMapPi, c.pitch * 180 / kMapPi, c.widthPx, c.heightPx, c.density,
+            daVinciHere};
 }
 
 void networkChanged() {

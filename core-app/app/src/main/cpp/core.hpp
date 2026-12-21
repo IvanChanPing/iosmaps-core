@@ -68,8 +68,9 @@ std::uint64_t project(const double* latLon, std::size_t count, float* xy);
 std::vector<float> projectLine(const double* ll, std::size_t count, float margin);
 // unproject: screen point -> lat/lon on the ground of the last presented frame; false off the ground or before any frame.
 bool unproject(float x, float y, double& lat, double& lon);
-// mapCamera: {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last
-// presented frame (frame id 0 = nothing presented yet).
+// mapCamera: {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density, daVinciHere} of
+// the last presented frame (frame id 0 = nothing presented yet). daVinciHere 1 = Apple marks the view centre as a detailed
+// city (style-61 bit1), so iOS would offer its 3D button there; 0 = no 3D there (or coverage not loaded yet).
 std::vector<double> mapCamera();
 // App pins / route lines, drawn by the map renderer in the same frame as the map (marks_gpu.hpp). UI thread; each call only
 // records the change and wakes the render thread. Ids are the caller's (one id space for pins and lines).

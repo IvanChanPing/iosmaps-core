@@ -106,6 +106,8 @@ object MapChromeState {
     var onBrowseVenue: () -> Unit = {}
     /** 3D buildings layer on/off — the 2D/3D button's job (user 2026-11-29). */
     var buildings by mutableStateOf(true)
+    /** True where Apple marks the view centre as a detailed (3D) city - iOS shows its 3D button only there. */
+    var daVinciHere by mutableStateOf(true)
 
     var onCompassTap: () -> Unit = {}
     var onPitchTap: () -> Unit = {}
@@ -145,8 +147,9 @@ internal object ChromeStrings {
 @Composable
 internal fun LeadingMapControls(buttonSize: androidx.compose.ui.unit.Dp, modifier: Modifier, pitchAllowed: Boolean = true, enabled: Boolean = true) {
     val showCompass by remember { derivedStateOf { kotlin.math.abs(normalizedBearing(MapChromeState.bearing)) > 0.5f } }
-    // 2D/3D button always shown (user 2026-11-29 "add back the 3d 2d button"); it switches 3D buildings.
-    val showPitch = pitchAllowed
+    // 2D/3D button (user 2026-11-29 "add back the 3d 2d button"; 2026-12-21 "Do what iOS does"): shown where Apple marks a
+    // detailed 3D city at the view (iOS sim: no 3D button at Rehoboth, bit1 0), and always while 3D is on so it can be undone.
+    val showPitch = pitchAllowed && (MapChromeState.daVinciHere || MapChromeState.buildings)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(ChromeProvisional.stackGap)) {
         AnimatedVisibility(showCompass, enter = fadeIn(tween(ChromeProvisional.fadeMs)), exit = fadeOut(tween(ChromeProvisional.fadeMs))) {
             CompassButton(buttonSize, enabled && showCompass)

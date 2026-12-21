@@ -644,6 +644,8 @@ abstract class ReaActivity : ComponentActivity() {
         val p = map.cameraPosition
         if (p.zoom != MapChromeState.zoom) MapChromeState.zoomTick++
         MapChromeState.bearing = p.bearing; MapChromeState.tilt = p.tilt; MapChromeState.zoom = p.zoom; MapChromeState.latitude = p.target.latitude; MapChromeState.longitude = p.target.longitude
+        // 3D button only where iOS has one (core mapCamera()[9], Apple style-61 detailed-city coverage at the view centre).
+        com.iosmaps.core.NativeCore.mapCamera().let { if (it.size > 9) MapChromeState.daVinciHere = it[9] > 0.5 }
     }
 
     private fun wireMapChrome(map: GoogleMap) {
