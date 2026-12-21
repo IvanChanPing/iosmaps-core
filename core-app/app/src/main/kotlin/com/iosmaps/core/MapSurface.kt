@@ -16,9 +16,11 @@ import android.view.ViewTreeObserver
 internal class FirstMapDraw(private val root: View) {
     private var released=false
     private var blockedLogged=false
+    private var heldFrames=0   // DBG/firstmap (startup hang, emu 50869962966): how long the first-draw hold lasts
     private val listener=ViewTreeObserver.OnPreDrawListener {
         val draw=released||root.visibility!=View.VISIBLE||root.windowVisibility!=View.VISIBLE
         if(!draw&&!blockedLogged){blockedLogged=true;NativeCore.log("window first map draw held")}
+        if(!draw){heldFrames++;if(heldFrames==60||heldFrames==300||heldFrames==1200)NativeCore.log("DBG/firstmap held frames=$heldFrames")}
         draw
     }
     init { root.viewTreeObserver.addOnPreDrawListener(listener) }
@@ -57,6 +59,12 @@ internal class MapSurface(context: Context,private val firstMapReady: () -> Unit
         super.onAttachedToWindow() // registers SurfaceView's surface-creation pre-draw before our draw gate
         frameReady = false
         observer = viewTreeObserver.also { it.addOnPreDrawListener(beforeWindowDraw) }
+        NativeCore.log("DBG/firstmap surface view attached ${width}x$height vis=$visibility winVis=$windowVisibility")
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        NativeCore.log("DBG/firstmap surface view size ${oldw}x$oldh -> ${w}x$h")
     }
 
     override fun onDetachedFromWindow() {
@@ -67,7 +75,7 @@ internal class MapSurface(context: Context,private val firstMapReady: () -> Unit
         super.onDetachedFromWindow()
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) { frameReady = false }
+    override fun surfaceCreated(holder: SurfaceHolder) { frameReady = false; NativeCore.log("DBG/firstmap surfaceCreated") }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         NativeCore.surface(holder.surface, width, height)

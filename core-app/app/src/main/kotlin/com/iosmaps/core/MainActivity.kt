@@ -250,6 +250,7 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         NativeCore.setSatellite(storedSatellite)
         satellite = storedSatellite
         preferences = stored.first
+        NativeCore.log("DBG/firstmap map preferences loaded; map view composes next")
     }
     Box(Modifier.fillMaxSize()) {
         // mapSurface — full-screen SurfaceView; native Vulkan draws into it (render thread in core.cpp). Its touch listener
