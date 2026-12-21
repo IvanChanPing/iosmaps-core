@@ -1,0 +1,77 @@
+#![dialect(Rust)]
+
+// Height audit join (owner 2026-12-21: "enumerate every instance where height of tiles or other things matter, rather than
+// doing them one at a time as we discover them"). Run with height_audit.py, which feeds one TSV row per evidence line:
+//   part<TAB>NAME<TAB>description       declares an engine part, in report order (before any evidence for it)
+//   ios<TAB>NAME<TAB>citation          VectorKit 24B156 function that feeds that part from ElevationContext / terrain height
+//   ours<TAB>NAME<TAB>file:line text   our code line that applies a height to that part
+//   na<TAB>NAME<TAB>reason             the part does not exist in our app (no row is a gap then)
+//   end<TAB>COUNT<TAB>complete         COUNT = number of rows before it
+// Output per part: HEIGHT_APPLIED (iOS and ours), GAP (iOS uses height, we apply none), OURS_ONLY (we apply a height iOS
+// evidence did not name), NOT_APPLICABLE, then its evidence lines. Exit 1 = gaps remain, 2 = invalid input.
+// A name match proves that iOS code exists for the part, not what it computes; GAP rows are the work list.
+use std::collections::{HashMap, HashSet};
+use std::io;
+
+fn main() -> u8 {
+    let mut order = Vec::<String>::new();
+    let mut about = HashMap::<String, String>::new();
+    let mut ios = HashMap::<String, Vec<String>>::new();
+    let mut ours = HashMap::<String, Vec<String>>::new();
+    let mut na = HashMap::<String, String>::new();
+    let mut seen = HashSet::<String>::new();
+    let mut rows = 0u64;
+    let mut ended = false;
+    for row in io::stdin().lines() {
+        let line = row.expect("audit input");
+        let f: Vec<&str> = line.split('\t').collect();
+        if ended || f.len() != 3 || f[1] == "" || f[2] == "" { return 2; }
+        let name = f[1].to_owned();
+        if f[0] == "end" {
+            if rows == 0 || rows != f[1].parse::<u64>().expect("row count") { return 2; }
+            ended = true;
+            continue;
+        }
+        if f[0] == "part" {
+            if !seen.insert(name.clone()) { return 2; }
+            order.push(name.clone());
+            about.insert(name, f[2].to_owned());
+        } else {
+            if !seen.contains(&name) { return 2; }
+            let text = f[2].to_owned();
+            match f[0] {
+                "ios" => ios.entry(name).or_insert_with(Vec::new).push(text),
+                "ours" => ours.entry(name).or_insert_with(Vec::new).push(text),
+                "na" => { if na.insert(name, text).is_some() { return 2; } }
+                _ => return 2,
+            }
+        }
+        rows += 1;
+    }
+    if !ended || order.is_empty() { return 2; }
+    let mut gaps = 0u64;
+    let mut applied = 0u64;
+    for name in &order {
+        let i = ios.get(name).map(|v| v.len()).unwrap_or(0);
+        let o = ours.get(name).map(|v| v.len()).unwrap_or(0);
+        let status = if let Some(_) = na.get(name) {
+            "NOT_APPLICABLE"
+        } else if i > 0 && o == 0 {
+            gaps += 1;
+            "GAP"
+        } else if i > 0 {
+            applied += 1;
+            "HEIGHT_APPLIED"
+        } else if o > 0 {
+            "OURS_ONLY"
+        } else {
+            return 2;
+        };
+        println!("{}\t{}\t{}\tios={} ours={}", status, name, about.get(name).expect("part"), i, o);
+        if let Some(reason) = na.get(name) { println!("  na\t{}", reason); }
+        if let Some(v) = ios.get(name) { for t in v { println!("  ios\t{}", t); } }
+        if let Some(v) = ours.get(name) { for t in v { println!("  ours\t{}", t); } }
+    }
+    println!("TOTAL\t{}\tparts={} applied={} gaps={}", rows, order.len(), applied, gaps);
+    if gaps > 0 { 1 } else { 0 }
+}
