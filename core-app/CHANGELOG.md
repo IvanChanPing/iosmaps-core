@@ -4,16 +4,16 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
-- 2026-12-21 19:55 — Fix for the faster place icons: the icon sheet now stays unpacked instead of being unpacked again every few seconds.
-- 2026-12-21 19:40 — Street names on the detailed (dark grey) streets now look like iPhone: white letters with a dark grey edge, instead of grey letters with a white edge.
-- 2026-12-21 19:05 — The ground on the zoomed-out globe fills in faster: ground pieces now download three at a time instead of one after another.
-- 2026-12-21 18:45 — Map tiles load faster: up to 6 tiles now download at the same time instead of 3, the same as iPhone apps get by default.
-- 2026-12-21 18:20 — Map tiles that two map layers both need are now downloaded once instead of twice, so tiles show up sooner and use less data.
-- 2026-12-21 18:05 — Place icons and highway signs appear faster: each icon sheet is now unpacked once instead of once per icon (the phone was spending several seconds per session on this).
-- 2026-12-21 17:55 — Behind the scenes: every frame that arrives late now records where the time went, so stutters while moving the map can be tracked down.
-- 2026-12-21 17:40 — Smoother panning and zooming: working out where map names go now happens in the background instead of on the drawing step, so moving the map no longer waits for it.
-- 2026-12-21 16:55 — Smoother map with lots of buildings: buildings are now drawn a few groups at a time instead of one by one (tens of thousands of separate drawing steps per second before).
-- 2026-12-21 16:20 — Business names find room the iOS way: when the spot next to a place's icon is taken, the name now tries the other spots Apple allows (below, left, above, corners) in Apple's order instead of disappearing.
+- 2026-12-21 13:05 — Fix for the faster place icons: the icon sheet now stays unpacked instead of being unpacked again every few seconds.
+- 2026-12-21 13:04 — Street names on the detailed (dark grey) streets now look like iPhone: white letters with a dark grey edge, instead of grey letters with a white edge.
+- 2026-12-21 12:54 — The ground on the zoomed-out globe fills in faster: ground pieces now download three at a time instead of one after another.
+- 2026-12-21 12:51 — Map tiles load faster: up to 6 tiles now download at the same time instead of 3, the same as iPhone apps get by default.
+- 2026-12-21 12:45 — Map tiles that two map layers both need are now downloaded once instead of twice, so tiles show up sooner and use less data.
+- 2026-12-21 12:39 — Place icons and highway signs appear faster: each icon sheet is now unpacked once instead of once per icon (the phone was spending several seconds per session on this).
+- 2026-12-21 12:36 — Behind the scenes: every frame that arrives late now records where the time went, so stutters while moving the map can be tracked down.
+- 2026-12-21 12:35 — Smoother panning and zooming: working out where map names go now happens in the background instead of on the drawing step, so moving the map no longer waits for it.
+- 2026-12-21 12:25 — Smoother map with lots of buildings: buildings are now drawn a few groups at a time instead of one by one (tens of thousands of separate drawing steps per second before).
+- 2026-12-21 12:06 — Business names find room the iOS way: when the spot next to a place's icon is taken, the name now tries the other spots Apple allows (below, left, above, corners) in Apple's order instead of disappearing.
 - 2026-12-21 15:40 — Highway shields now follow Apple's zoom rules: when zoomed out over a region, route numbers no longer cover the map — they appear only at the zoom levels where Apple Maps shows them.
 - 2026-12-21 14:10 — Map names now take turns the iOS way: when names compete for the same space, the one Apple marks as more important wins, and place names appear and disappear at the same zoom levels as on iOS.
 - 2026-12-21 11:30 — Fixed heavy lag when the flat map is turned with two fingers: buildings are drawn a few pieces at a time again (in their normal flat colour) instead of one draw per building, which took up to a tenth of a second per frame.
