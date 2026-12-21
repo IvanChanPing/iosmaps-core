@@ -1773,7 +1773,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             for(const auto& k:treeKeys_){
                 double sum=0;std::uint32_t count=0;
                 for(const auto& t:trees)if(t.assetKey==k.first&&t.materialMapKey==k.second){sum+=t.sz;++count;}
-                const double px=sum/count*(40075016.686/n)*devicePxPerMetre;   // model units are metres x sz equatorial tile metres (item 21)
+                const double px=sum/count*tileMetres*devicePxPerMetre;
                 if(px<1.5)continue;
                 const int lod=px>=60?0:px>=20?1:2;
                 const VkLandmarks::Key mk{k.first,landmark::lodMap(k.second,lod)};
@@ -1823,12 +1823,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             for(const auto& l:live)if(l.item->paintStage==paintStage)drawTrees(l,[&](const iosmaps::TreeInstance& t,double n,double tileMetres,float* m){
                 const float* T=l.item->transform;
                 const double c=std::cos(t.yaw),s=std::sin(t.yaw),ppm=camera_.pixelsPerWorld()/n/tileMetres;
-                // Item 21: sx/sy/sz are tile units per model METRE at the EQUATOR (CN Tower model 552 units = 553 m real,
-                // sz = 1/1222.99 at z15), so a true-size model needs 1/cos(lat) more Mercator tile units: k = equator/local.
-                const double k=40075016.686/n/tileMetres,sx=t.sx*k,sy=t.sy*k;
-                const double up=t.sz*(40075016.686/n)*ppm,base=double(t.z)*(40075016.686/n)*terrainG_*ppm,yg=t.y*T[1]+T[3];
-                m[0]=float(c*sx*T[0]);m[1]=float(s*sx*T[1]*cosP);m[2]=float(-(s*sx*T[1])/ly*sinP*dw);m[3]=0.f;
-                m[4]=float(-s*sy*T[0]);m[5]=float(c*sy*T[1]*cosP);m[6]=float(-(c*sy*T[1])/ly*sinP*dw);m[7]=0.f;
+                // Item 3 (2026-12-21): trees keep the cos(lat) tile-unit scale. The equatorial scale of 4616c06 (right for
+                // ch147 landmarks) made ch100 trees 1/cos(lat) too big: same camera 1.3x in NYC (emulator 50802634601 vs
+                // 50840381450 TREES), ~1.6-2x iOS at Vondelpark (sim 50827297810 vs emulator VONDEL_3D).
+                const double up=t.sz*tileMetres*ppm,base=double(t.z)*(40075016.686/n)*terrainG_*ppm,yg=t.y*T[1]+T[3];
+                m[0]=float(c*t.sx*T[0]);m[1]=float(s*t.sx*T[1]*cosP);m[2]=float(-(s*t.sx*T[1])/ly*sinP*dw);m[3]=0.f;
+                m[4]=float(-s*t.sy*T[0]);m[5]=float(c*t.sy*T[1]*cosP);m[6]=float(-(c*t.sy*T[1])/ly*sinP*dw);m[7]=0.f;
                 m[8]=0.f;m[9]=float(-up*ly*sinP);m[10]=float(-up*cosP*dw);m[11]=0.f;
                 m[12]=float(t.x*T[0]+T[2]);m[13]=float(yg*cosP-base*ly*sinP);m[14]=float(0.5+(-yg/ly*sinP-base*cosP)*dw);m[15]=1.f;
             });
@@ -1913,7 +1913,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     const auto& key=l.item->id.key;
                     const double wx=(key.x+double(t.x))/n,wy=(key.y+1.0-double(t.y))/n;
                     const double lat=std::atan(std::sinh(pi*(1-2*wy))),lon=2*pi*wx-pi;
-                    const double tm=40075016.686/n;   // item 21: equatorial metres per scaled model unit (see landmark pass)
+                    const double tm=40075016.686*std::cos(lat)/n;   // item 3: trees keep cos(lat) (see flat tree matrix)
                     // Base on the raised street ground: source z (tile units) * metres per tile unit * G, like the flat pass.
                     double anchor[3];globe::ecefFromLatLon(lat,lon,double(t.z)*(40075016.686/n)*terrainG_,anchor);
                     const double E[3]={-std::sin(lon),std::cos(lon),0};
