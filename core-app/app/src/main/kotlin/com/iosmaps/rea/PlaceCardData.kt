@@ -33,7 +33,9 @@ internal object PlaceCardData {
      *  details so the card is never empty. Rating stays null here (Google's rating is already in the header
      *  cells); reviews/about are credited to Google. Null when Google has nothing either. */
     private fun googleFallback(p: PlaceResult): Place? = try {
-        val o = PlaceSearch.fetchFallback(p.id)
+        // Apple search results (item 11) have no Google id: find the matching Google place by name + coordinates first.
+        val gid = if (AppleSearch.muidOf(p.id) != null) PlaceSearch.resolveGoogleId(p.name, p.lat, p.lon) else p.id
+        val o = gid?.let { PlaceSearch.fetchFallback(it) }
         if (o == null) { DiagLog.post("place google fallback: no details"); null } else {
             fun str(obj: org.json.JSONObject?, k: String) = obj?.optString(k)?.takeIf { it.isNotBlank() }
             val week = o.optJSONObject("regularOpeningHours")?.optJSONArray("weekdayDescriptions")

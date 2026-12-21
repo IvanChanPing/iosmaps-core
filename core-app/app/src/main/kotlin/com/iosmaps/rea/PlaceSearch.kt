@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.net.HttpURLConnection
 import java.net.URL
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -76,21 +75,12 @@ import org.json.JSONObject
  * Apple lookups for it (all checks go through this helper). */
 internal fun isMarkedId(id: String?): Boolean = id?.startsWith("marked:") == true
 
-data class PlaceResult(val id: String, val name: String, val address: String?, val type: String?, val lat: Double, val lon: Double)
+/** poiType = iOS POI type from Apple's place data (styleAttributes key 6, AppleSearch); picks the iOS badge in [placeGlyph].
+ * Null for Google/marked/saved records, which fall back to matching the [type] text. */
+data class PlaceResult(val id: String, val name: String, val address: String?, val type: String?, val lat: Double, val lon: Double, val poiType: Int? = null)
 
 /** mainMatches = character ranges of [main] that match what was typed (Places autocomplete "matches"; iOS shows them bold). */
 data class PlaceSuggestion(val placeId: String?, val main: String, val secondary: String?, val full: String, val mainMatches: List<IntRange> = emptyList())
-
-/** Places API (New) autocomplete "matches": [{startOffset?, endOffset}], startOffset omitted when 0 (curl contract read
- * 2026-12-05: "cof" -> mainText "Coffee Near Me", matches [{"endOffset":3}]). Clamped to the text; bad entries skipped. */
-internal fun parseMatches(fmt: JSONObject?, textLen: Int): List<IntRange> {
-    val arr = fmt?.optJSONArray("matches") ?: return emptyList()
-    return (0 until arr.length()).mapNotNull { i ->
-        val m = arr.optJSONObject(i) ?: return@mapNotNull null
-        val s = m.optInt("startOffset", 0).coerceIn(0, textLen); val e = m.optInt("endOffset", 0).coerceIn(0, textLen)
-        if (e > s) s until e else null
-    }
-}
 
 object PlaceSearch {
     private const val BASE = "https://places.googleapis.com/v1"
@@ -352,26 +342,20 @@ object PlaceSearch {
         if (q == lastSearchQuery) return
         val gen = ++generation
         if (q.isEmpty()) { suggestions.clear(); return }
-        val body = JSONObject().put("input", q).also { bias()?.let { b -> it.put("locationBias", b) } }
+        val vp = viewport()
         Thread {
-            val json = post("places:autocomplete", body, null)
-            val list = mutableListOf<PlaceSuggestion>()
-            val arr = json?.optJSONArray("suggestions") ?: JSONArray()
-            for (i in 0 until arr.length()) {
-                val s = arr.optJSONObject(i) ?: continue
-                val p = s.optJSONObject("placePrediction")
-                if (p != null) {
-                    val sf = p.optJSONObject("structuredFormat")
-                    val full = p.optJSONObject("text")?.optString("text").orEmpty()
-                    val mainText = sf?.optJSONObject("mainText")?.optString("text")?.takeIf { it.isNotEmpty() } ?: full
-                    val mainFmt = sf?.optJSONObject("mainText") ?: p.optJSONObject("text")
-                    list += PlaceSuggestion(p.optString("placeId").takeIf { it.isNotEmpty() }, mainText,
-                        sf?.optJSONObject("secondaryText")?.optString("text")?.takeIf { it.isNotEmpty() }, full, parseMatches(mainFmt, mainText.length))
-                } else s.optJSONObject("queryPrediction")?.optJSONObject("text")?.let { t -> t.optString("text").takeIf { it.isNotEmpty() }?.let {
-                    list += PlaceSuggestion(null, it, null, it, parseMatches(t, it.length))
-                } }
+            // Apple AUTOCOMPLETE (item 11): QUERY rows run a search for their completion, BUSINESS rows open the place
+            // (PLACE_LOOKUP by muid), ADDRESS rows search "line, extra" (their centre is only approximate, APPLE_SEARCH_SPEC).
+            val entries = AppleSearch.autocomplete(q, vp)
+            val list = entries.orEmpty().mapNotNull { e ->
+                when (e.type) {
+                    AppleSearch.EntryType.BUSINESS -> e.muid?.let { PlaceSuggestion("${AppleSearch.ID_PREFIX}${it.toULong()}", e.main, e.extra, listOfNotNull(e.main, e.extra).joinToString(", "), e.mainSpans) }
+                    AppleSearch.EntryType.QUERY -> PlaceSuggestion(null, e.main, e.extra, e.completion ?: e.main, e.mainSpans)
+                    AppleSearch.EntryType.ADDRESS -> PlaceSuggestion(null, e.main, e.extra, listOfNotNull(e.main, e.extra).joinToString(", "), e.mainSpans)
+                    AppleSearch.EntryType.OTHER -> null
+                }
             }
-            DiagLog.post("places autocomplete n=${list.size} ok=${json != null}")
+            DiagLog.post("places autocomplete apple n=${list.size} of ${entries?.size} ok=${entries != null}")
             main.post { if (gen == generation) { suggestions.clear(); suggestions.addAll(list) } }
         }.start()
     }
@@ -386,20 +370,16 @@ object PlaceSearch {
         lastSearchQuery = q
         MapChromeState.showSearchHere = false
         status = "Searching…"; selectedId = null; openedDirect = false
-        // here = "Search this area": restrict to the visible map rectangle (Places API (New) searchText locationRestriction.rectangle,
-        // curl-checked 2026-12-05: all 5 results inside the box); a normal search keeps the 5 km bias around the map centre.
+        // Apple SEARCH (item 11) with the visible map as the viewport, like iOS. here = "Search this area": results outside
+        // the visible rectangle are dropped (the old Google path restricted to it the same way).
         val area = if (here) areaProvider() else null
-        val body = JSONObject().put("textQuery", q).put("pageSize", 20).also { b ->
-            if (area != null) b.put("locationRestriction", JSONObject().put("rectangle", JSONObject()
-                .put("low", JSONObject().put("latitude", area[0]).put("longitude", area[1]))
-                .put("high", JSONObject().put("latitude", area[2]).put("longitude", area[3]))))
-            else bias()?.let { b.put("locationBias", it) }
-        }
+        val vp = viewport()
         Thread {
-            // searchText field masks need the "places." prefix (2026-11-29: bare mask → 400 "Cannot find matching fields for path 'id'").
-            val json = post("places:searchText", body, FIELDS.split(',').joinToString(",") { "places.$it" })
-            val list = json?.optJSONArray("places")?.let { arr -> (0 until arr.length()).mapNotNull { parsePlace(arr.optJSONObject(it)) } } ?: emptyList()
-            DiagLog.post("places searchText n=${list.size} ok=${json != null} here=$here area=${area != null}")
+            val reply = AppleSearch.search(q, vp)
+            val all = reply?.places.orEmpty()
+            val list = if (area == null) all else all.filter { it.lat in area[0]..area[2] && it.lon in area[1]..area[3] }
+            val json = reply
+            DiagLog.post("places search apple n=${list.size} of ${all.size} ok=${reply != null} here=$here area=${area != null} region=${reply?.region != null}")
             main.post {
                 if (gen != generation) return@post
                 suggestions.clear(); results.clear(); results.addAll(list)
@@ -437,8 +417,10 @@ object PlaceSearch {
         }
         val gen = ++generation
         status = "Searching…"
+        val muid = AppleSearch.muidOf(id)
         Thread {
-            val place = parsePlace(get("places/$id", FIELDS))
+            // Apple ids (search results, suggestions, places saved from them) -> PLACE_LOOKUP; older saved Google ids keep the Google lookup.
+            val place = if (muid != null) AppleSearch.lookup(muid) else parsePlace(get("places/$id", FIELDS))
             main.post {
                 if (gen != generation) return@post
                 suggestions.clear(); results.clear()
@@ -497,9 +479,9 @@ object PlaceSearch {
         onCleared()
     }
 
-    private fun bias(): JSONObject? = biasProvider()?.let { (lat, lon) ->
-        JSONObject().put("circle", JSONObject().put("center", JSONObject().put("latitude", lat).put("longitude", lon)).put("radius", 5000.0))
-    }
+    /** Apple viewport: the visible map area, else ±0.05° around the map centre, else none. */
+    private fun viewport(): AppleSearch.Region? = areaProvider()?.takeIf { it.size >= 4 }?.let { AppleSearch.Region(it[0], it[1], it[2], it[3]) }
+        ?: biasProvider()?.let { (lat, lon) -> AppleSearch.Region(lat - 0.05, lon - 0.05, lat + 0.05, lon + 0.05) }
 
     private fun parsePlace(o: JSONObject?): PlaceResult? {
         o ?: return null
@@ -567,7 +549,7 @@ internal fun SearchResultsList(state: androidx.compose.foundation.lazy.LazyListS
         // lists changed the two disagreed (1 row, 0 keys). Each row now carries its own key from the same snapshot.
         val rows by remember { derivedStateOf<List<SearchRow>> { if (PlaceSearch.results.isNotEmpty()) {
             PlaceSearch.results.map { p ->
-                SearchRow(placeGlyph(p.type), p.name to listOfNotNull(p.type, p.address).joinToString(" · ").ifEmpty { null }, { PlaceSearch.select(p) }, "place:${p.id}")
+                SearchRow(placeGlyph(p.type, p.poiType), p.name to listOfNotNull(p.type, p.address).joinToString(" · ").ifEmpty { null }, { PlaceSearch.select(p) }, "place:${p.id}")
             }
         } else {
             PlaceSearch.suggestions.mapIndexed { i, s -> SearchRow(R.drawable.sf_magnifyingglass, s.main to s.secondary, { PlaceSearch.pickSuggestion(s) }, "suggestion:${s.placeId ?: s.full}:$i") }
@@ -644,7 +626,10 @@ internal val Verified_secondaryGray = Color(0xFF8E8E93)
  * looking at the decoded badges: 24 train, 188 metro, 185 tram, 127 bus, 112 fuel, 20 food, 8 cafe, 11 hotel, 19 parking,
  * -1 iOS generic). Order matters: "Gas station"/"Bus station" must not fall into rail.
  */
-internal fun placeGlyph(type: String?): Int {
+internal fun placeGlyph(type: String?, poiType: Int? = null): Int {
+    // Apple results carry the iOS POI type itself (styleAttributes key 6 = the badge number, AppleSearch): use iOS's own
+    // pick when we have that badge; other types fall through to the category-name match below.
+    poiType?.let { PoiTypeBadge[it] }?.let { return it }
     val t = type?.lowercase() ?: return R.drawable.ios_poi_generic
     return when {
         GlyphFuel.any { it in t } -> R.drawable.ios_poi_fuel
@@ -662,6 +647,43 @@ internal fun placeGlyph(type: String?): Int {
         }
     }
 }
+
+/** iOS POI type -> our crop of that type's badge (91 types). Generated by tmp/badgematch-scripts/table.py: every type in the
+ * iosmaps-native-test 195b761 iOS atlas whose badge art is pixel-identical to one of our ios_poi_*.png files (many iOS types
+ * share one picture, e.g. 20/526/527/528 restaurant). Types with art we have no file for fall back to the name match. */
+private val PoiTypeBadge = mapOf(
+    6 to R.drawable.ios_poi_airport, 7 to R.drawable.ios_poi_amusement, 8 to R.drawable.ios_poi_cafe,
+    9 to R.drawable.ios_poi_golf, 10 to R.drawable.ios_poi_hospital, 11 to R.drawable.ios_poi_hotel,
+    13 to R.drawable.ios_poi_library, 15 to R.drawable.ios_poi_cinema, 16 to R.drawable.ios_poi_museum,
+    17 to R.drawable.ios_poi_bar, 18 to R.drawable.ios_poi_park, 19 to R.drawable.ios_poi_parking,
+    20 to R.drawable.ios_poi_restaurant, 22 to R.drawable.ios_poi_store, 23 to R.drawable.ios_poi_theater,
+    24 to R.drawable.ios_poi_rail, 25 to R.drawable.ios_poi_university, 103 to R.drawable.ios_poi_hardware,
+    104 to R.drawable.ios_poi_pub, 105 to R.drawable.ios_poi_casino, 108 to R.drawable.ios_poi_cityhall,
+    110 to R.drawable.ios_poi_courthouse, 111 to R.drawable.ios_poi_firestation, 112 to R.drawable.ios_poi_fuel,
+    113 to R.drawable.ios_poi_cityhall, 114 to R.drawable.ios_poi_clinic, 115 to R.drawable.ios_poi_landmark,
+    116 to R.drawable.ios_poi_marina, 118 to R.drawable.ios_poi_music, 119 to R.drawable.ios_poi_vet,
+    120 to R.drawable.ios_poi_pharmacy, 121 to R.drawable.ios_poi_stadium, 122 to R.drawable.ios_poi_police,
+    123 to R.drawable.ios_poi_postoffice, 127 to R.drawable.ios_poi_bus, 128 to R.drawable.ios_poi_winery,
+    129 to R.drawable.ios_poi_zoo, 132 to R.drawable.ios_poi_aquarium, 134 to R.drawable.ios_poi_beach,
+    135 to R.drawable.ios_poi_bowling, 136 to R.drawable.ios_poi_campground, 139 to R.drawable.ios_poi_dentist,
+    142 to R.drawable.ios_poi_forest, 145 to R.drawable.ios_poi_gym, 146 to R.drawable.ios_poi_forest,
+    153 to R.drawable.ios_poi_forest, 159 to R.drawable.ios_poi_grocery, 169 to R.drawable.ios_poi_university,
+    171 to R.drawable.ios_poi_store, 185 to R.drawable.ios_poi_tram, 188 to R.drawable.ios_poi_metro,
+    198 to R.drawable.ios_poi_rail, 199 to R.drawable.ios_poi_hotspring, 213 to R.drawable.ios_poi_university,
+    214 to R.drawable.ios_poi_university, 215 to R.drawable.ios_poi_university, 216 to R.drawable.ios_poi_bus,
+    219 to R.drawable.ios_poi_park, 226 to R.drawable.ios_poi_atm, 230 to R.drawable.ios_poi_electronics,
+    234 to R.drawable.ios_poi_store, 236 to R.drawable.ios_poi_karaoke, 243 to R.drawable.ios_poi_petstore,
+    247 to R.drawable.ios_poi_tea, 285 to R.drawable.ios_poi_icecream, 286 to R.drawable.ios_poi_store,
+    289 to R.drawable.ios_poi_pub, 292 to R.drawable.ios_poi_store, 296 to R.drawable.ios_poi_hotel,
+    314 to R.drawable.ios_poi_pizza, 318 to R.drawable.ios_poi_nightclub, 320 to R.drawable.ios_poi_clothing,
+    322 to R.drawable.ios_poi_liquor, 327 to R.drawable.ios_poi_spa, 328 to R.drawable.ios_poi_dessert,
+    336 to R.drawable.ios_poi_ramen, 343 to R.drawable.ios_poi_bakery, 367 to R.drawable.ios_poi_cosmetics,
+    368 to R.drawable.ios_poi_jewelry, 371 to R.drawable.ios_poi_optician, 374 to R.drawable.ios_poi_bookstore,
+    379 to R.drawable.ios_poi_taxi, 380 to R.drawable.ios_poi_postoffice, 401 to R.drawable.ios_poi_church,
+    402 to R.drawable.ios_poi_synagogue, 403 to R.drawable.ios_poi_hindutemple, 405 to R.drawable.ios_poi_mosque,
+    464 to R.drawable.ios_poi_music, 526 to R.drawable.ios_poi_restaurant, 527 to R.drawable.ios_poi_restaurant,
+    528 to R.drawable.ios_poi_restaurant,
+)
 
 /** First table entry with a whole-word hit, so "bar" never matches "barber" and "park" never "parking". */
 private fun glyphMatch(table: List<Pair<List<String>, Int>>, t: String): Int? =

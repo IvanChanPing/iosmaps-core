@@ -190,7 +190,7 @@ internal fun PlacesRow(onSearchFocused: () -> Unit, title: @Composable () -> Uni
             }
         }
         FavouritePlaces.items.forEach { p ->
-            androidx.compose.runtime.key(p.id) { Tile(badge = placeGlyph(p.type), label = p.name, sub = null) { open(p) } }
+            androidx.compose.runtime.key(p.id) { Tile(badge = placeGlyph(p.type, p.poiType), label = p.name, sub = null) { open(p) } }
         }
         Tile(vector = Icons.Filled.Add, label = "Add", sub = null) { arm("add") }
     }

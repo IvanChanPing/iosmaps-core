@@ -92,7 +92,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         wantedIds = snapshot.map { it.id }.toSet()
         val dp = LiveTune.resultMarkerDp
         val missing = snapshot.filterNot { isMarkedId(it.id) || it.id == PlaceSearch.selectedId }
-            .map { BadgeKey(placeGlyph(it.type), dp) }.distinct().filterNot { badgePixels.containsKey(it) }
+            .map { BadgeKey(placeGlyph(it.type, it.poiType), dp) }.distinct().filterNot { badgePixels.containsKey(it) }
         // Purpose/Invocation: search/selection/clear prepare pixels off main, then reconcile native pins in frame batches.
         // Contract: only this worker decodes; descriptors/markers/animations stay main. A newer show/close invalidates all
         // queued publication and completion callbacks. Visual: existing pin artwork/animation duration is unchanged.
@@ -160,7 +160,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             } else {
                 val small = id != PlaceSearch.selectedId && !isMarkedId(id)
                 val marker = map.addMarker(MarkerOptions().position(LatLng(place.lat, place.lon)).title(place.name)
-                    .icon(if (small) smallIcon(placeGlyph(place.type), badgeDp) else icon(0))
+                    .icon(if (small) smallIcon(placeGlyph(place.type, place.poiType), badgeDp) else icon(0))
                     .anchor(0.5f, if (small) 0.5f else TIP / SIZE).alpha(0f)) ?: continue
                 marker.tag = place
                 val entry = Entry(marker).also { entries[id] = it; it.small = small }
@@ -203,7 +203,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             if (closed) return@execute
             val started = System.nanoTime()
             val art = selectedArt(place)
-            DiagLog.post("selected pin art type=${place.type} glyph=${placeGlyph(place.type)} worker=${(System.nanoTime() - started) / 1e6}ms")
+            DiagLog.post("selected pin art type=${place.type} glyph=${placeGlyph(place.type, place.poiType)} worker=${(System.nanoTime() - started) / 1e6}ms")
             main.post {
                 if (closed || entry.generation != generation || entry.small || entry.retiring) return@post
                 entry.art = art; entry.frame = -1
@@ -242,7 +242,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         lastArt?.takeIf { it.key == key }?.let { return it }
         val marked = isMarkedId(place.id)
         val badge = if (marked) droppedPinBadge()
-            else BitmapFactory.decodeResource(res, placeGlyph(place.type), BitmapFactory.Options().apply { inScaled = false })
+            else BitmapFactory.decodeResource(res, placeGlyph(place.type, place.poiType), BitmapFactory.Options().apply { inScaled = false })
         val r = 59f / 2f
         val k = 2f * r * 0.87f / (IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT) // dp per badge pixel: badge circle = old inner disc
         val bw = badge.width * k; val bh = badge.height * k
@@ -334,7 +334,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         entry.small = true; entry.frame = -1; entry.art = null
         entry.marker.rotation = 0f; entry.marker.alpha = 1f
         entry.marker.setAnchor(0.5f, 0.5f)
-        entry.marker.setIcon(smallIcon(placeGlyph(place.type), badgeDp))
+        entry.marker.setIcon(smallIcon(placeGlyph(place.type, place.poiType), badgeDp))
     }
 
     /** Small marker = the iOS POI badge from placeGlyph (VectorKit style-11 artwork, 2 px per iOS point), scaled so a

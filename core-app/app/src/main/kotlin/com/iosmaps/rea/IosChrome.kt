@@ -588,7 +588,8 @@ object PlaceDetailsStore {
         worker.execute {
             if (g != gen) return@execute
             // airport-list places carry an Apple id: find the matching Google place first; no match = no Google details (not an error)
-            val airportRow = isAirportRowId(id)
+            // Apple search results (item 11) also carry no Google id: same name + coordinates match as airport rows.
+            val airportRow = isAirportRowId(id) || AppleSearch.muidOf(id) != null
             val googleId = if (airportRow) place?.let { PlaceSearch.resolveGoogleId(it.name, it.lat, it.lon) } else id
             val d = googleId?.let { PlaceSearch.fetchDetails(it) }?.let(::parse)
             DiagLog.post("place details ok=${d != null} phone=${d?.phone != null} web=${d?.website != null} open=${d?.openNow} photos=${d?.photoNames?.size}")

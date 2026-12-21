@@ -274,7 +274,7 @@ private fun DetailsPage(place: PlaceResult, type: String, editing: Boolean, onTy
                         onDone: () -> Unit, onRefine: () -> Unit, onUnpin: () -> Unit) {
     val glyph: @Composable (String) -> Unit = { t ->
         if (t == "home" || t == "work") HomeWorkGlyphCircle(t, 30f)
-        else Image(painterResource(placeGlyph(place.type)), null, Modifier.size(30.dp))
+        else Image(painterResource(placeGlyph(place.type, place.poiType)), null, Modifier.size(30.dp))
     }
     val text17 = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = MapsAppearance.foreground)
     Column(Modifier.fillMaxSize()) {
