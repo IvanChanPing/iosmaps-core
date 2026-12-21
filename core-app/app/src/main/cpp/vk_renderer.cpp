@@ -1689,7 +1689,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 const auto& b=(*l.batches)[index];
                 if(!buildingIntersects(b,view))return;
                 ++buildingWork[0];
-                if(b.pass==0){use(l);if(drawBatch(b)&&b.kind==DrawBatch::Kind::Cover)++stats.footprints;}
+                if(b.pass==0){use(l);if(drawBatch(b)&&b.kind==DrawBatch::Kind::Fill)++stats.footprints;}
             });
         }
         // Turned flat map (owner 2026-12-21 "Mak buildinw correc color in flat"): the camera is rotated but the buildings do
@@ -1786,7 +1786,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 push.stripe[0]=terrainG_;push.stripe[1]=push.stripe[2]=push.stripe[3]=0.f;   // solid.vert G
 
                 std::uint32_t color=0xffd8d5cfu;
-                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover){color=b.argb;break;}
+                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=b.argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
                 if(havePush&&std::memcmp(&push,&pushed,sizeof push)==0)++stats.commandsSkipped;
                 else{vkCmdPushConstants(f.cmd,layout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
@@ -1826,7 +1826,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 push.extra[1]=terrainG_;   // solid_globe.vert G (terrain-on in the 3D-button view; 0 = flat ground as before)
                 push.extra[2]=flatTurned?1.f:0.f;   // solid_globe.vert: 1 = flat footprint style colour, unshaded
                 std::uint32_t color=0xffd8d5cfu;
-                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover){color=b.argb;break;}
+                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=b.argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
                 if(havePush&&std::memcmp(&push,&pushed,sizeof push)==0)++stats.commandsSkipped;
                 else{vkCmdPushConstants(f.cmd,globeLayout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}

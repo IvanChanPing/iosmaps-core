@@ -698,18 +698,47 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
     setQuant(m,rings.xy);const float quad[]={0,0,1,0,1,1,0,1};
     for(unsigned i=0;i<4;++i)pushVertex(m,quad[i*2],quad[i*2+1],0,0);m.indices={0,1,2,0,2,3};
     st->attrs={withClient(rings.attrs[1])};st->roadClass={0};
-    for(const auto& part:parts){
+    // Smoothness item 6 (owner 2026-12-21): buildings were one stencil + one cover draw per building plus one outline draw
+    // (phone: 22,227 buildings visited, 238,303 GPU pushes in one second). iOS cuts footprints into triangles once
+    // (geo::Triangulator::earclipPolygon 0x1b6b666d8, see buildAreaMesh's note) and draws them directly. Here each part's
+    // rings are triangulated on this worker (convex single ring = fan; holes/concave = libtess2 NONZERO, the old stencil
+    // fill rule), and parts are grouped by the VectorKit 4x4 culling cell of their bounds centre (DrawCullingGrid), so a
+    // tile draws at most 16 fills + 16 outlines and off-screen cells are still skipped. Group bounds = union of its parts.
+    std::array<std::vector<std::size_t>,16> cellParts;std::vector<std::array<float,4>> partBounds(parts.size());
+    for(std::size_t k=0;k<parts.size();++k){auto& b=partBounds[k];b={1e30f,1e30f,-1e30f,-1e30f};
+        for(std::uint32_t r=parts[k].first;r<parts[k].first+parts[k].second;++r){const auto range=rings.shapes[r];if(range.count<3)continue;
+            for(std::uint32_t i=0;i<range.count;++i){const auto p=2*std::size_t{range.start+i};
+                b[0]=std::min(b[0],rings.xy[p]);b[1]=std::min(b[1],rings.xy[p+1]);b[2]=std::max(b[2],rings.xy[p]);b[3]=std::max(b[3],rings.xy[p+1]);}}
+        if(!(b[0]<=b[2]))continue;
+        const int cx=std::clamp(int(std::floor((b[0]+b[2])*2)),0,3),cy=std::clamp(int(std::floor((b[1]+b[3])*2)),0,3);
+        cellParts[cy*4+cx].push_back(k);}
+    std::vector<std::vector<float>> contours;std::vector<float> tessXY;std::vector<std::uint32_t> tessTri;
+    for(const auto& group:cellParts){if(group.empty())continue;
         std::array<float,4> bounds{1e30f,1e30f,-1e30f,-1e30f};
-        MeshFeature fill;fill.firstIndex=static_cast<std::uint32_t>(m.indices.size());fill.style=styleIndex;fill.attrs=0;fill.source=part.first;
-        for(std::uint32_t r=part.first;r<part.first+part.second;++r){const auto range=rings.shapes[r];if(range.count<3)continue;
-            const auto hub=static_cast<std::uint32_t>(m.vertices.size());
-            for(std::uint32_t i=0;i<range.count;++i){const auto p=2*std::size_t{range.start+i};pushVertex(m,rings.xy[p],rings.xy[p+1],0,0);
-                bounds[0]=std::min(bounds[0],rings.xy[p]);bounds[1]=std::min(bounds[1],rings.xy[p+1]);
-                bounds[2]=std::max(bounds[2],rings.xy[p]);bounds[3]=std::max(bounds[3],rings.xy[p+1]);}
-            for(std::uint32_t i=1;i+1<range.count;++i){m.indices.push_back(hub);m.indices.push_back(hub+i);m.indices.push_back(hub+i+1);}++fill.rings;
+        for(auto k:group){const auto& b=partBounds[k];bounds[0]=std::min(bounds[0],b[0]);bounds[1]=std::min(bounds[1],b[1]);bounds[2]=std::max(bounds[2],b[2]);bounds[3]=std::max(bounds[3],b[3]);}
+        MeshFeature fill;fill.firstIndex=static_cast<std::uint32_t>(m.indices.size());fill.style=styleIndex;fill.attrs=0;fill.source=parts[group.front()].first;
+        for(auto k:group){const auto& part=parts[k];unsigned valid=0;bool convex=true;
+            for(std::uint32_t r=part.first;r<part.first+part.second;++r){const auto range=rings.shapes[r];if(range.count<3)continue;++valid;
+                for(std::uint32_t i=0;i<range.count&&convex;++i){const auto a=2*std::size_t{range.start+i},b=2*std::size_t{range.start+(i+1)%range.count},c=2*std::size_t{range.start+(i+2)%range.count};
+                    if((double(rings.xy[b])-rings.xy[a])*(double(rings.xy[c+1])-rings.xy[b+1])-(double(rings.xy[b+1])-rings.xy[a+1])*(double(rings.xy[c])-rings.xy[b])<0)convex=false;}}
+            if(valid==1&&convex){   // one CCW ring (outer rings were turned CCW above) with no reflex corner: the fan is exact
+                for(std::uint32_t r=part.first;r<part.first+part.second;++r){const auto range=rings.shapes[r];if(range.count<3)continue;
+                    const auto hub=static_cast<std::uint32_t>(m.vertices.size());
+                    for(std::uint32_t i=0;i<range.count;++i){const auto p=2*std::size_t{range.start+i};pushVertex(m,rings.xy[p],rings.xy[p+1],0,0);}
+                    for(std::uint32_t i=1;i+1<range.count;++i){m.indices.push_back(hub);m.indices.push_back(hub+i);m.indices.push_back(hub+i+1);}++fill.rings;}
+            }else if(valid){
+                contours.clear();
+                for(std::uint32_t r=part.first;r<part.first+part.second;++r){const auto range=rings.shapes[r];if(range.count<3)continue;
+                    contours.emplace_back(rings.xy.begin()+2*std::size_t{range.start},rings.xy.begin()+2*std::size_t{range.start+range.count});++fill.rings;}
+                tessellateNonzero(contours,tessXY,tessTri);
+                const auto base=static_cast<std::uint32_t>(m.vertices.size());
+                for(std::size_t i=0;i+1<tessXY.size();i+=2)pushVertex(m,tessXY[i],tessXY[i+1],0,0);
+                for(auto i:tessTri)m.indices.push_back(base+i);
+            }
         }
         fill.indexCount=static_cast<std::uint32_t>(m.indices.size())-fill.firstIndex;if(fill.indexCount){st->features.push_back(fill);st->bounds.push_back(bounds);m.rings+=fill.rings;}
-        MeshFeature line;line.firstIndex=static_cast<std::uint32_t>(m.indices.size());line.style=styleIndex;line.source=part.first;
+        MeshFeature line;line.firstIndex=static_cast<std::uint32_t>(m.indices.size());line.style=styleIndex;line.source=parts[group.front()].first;
+        for(auto k:group){const auto& part=parts[k];
         for(std::uint32_t r=part.first;r<part.first+part.second;++r){const auto range=rings.shapes[r];if(range.count<3)continue;
             const auto first=static_cast<std::uint32_t>(m.vertices.size());
             for(std::uint32_t i=0;i<=range.count;++i){const auto a=range.start+(i+range.count-1)%range.count,b=range.start+i%range.count,c=range.start+(i+1)%range.count;
@@ -719,7 +748,7 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
                 pushVertex(m,rings.xy[b*2],rings.xy[b*2+1],nx,ny);pushVertex(m,rings.xy[b*2],rings.xy[b*2+1],-nx,-ny);
             }
             for(std::uint32_t i=0;i<range.count;++i){const auto a=first+i*2;for(auto v:{a,a+1,a+2,a+2,a+1,a+3})m.indices.push_back(v);++m.segments;}
-        }
+        }}
         line.indexCount=static_cast<std::uint32_t>(m.indices.size())-line.firstIndex;if(line.indexCount){st->features.push_back(line);st->bounds.push_back(bounds);}
     }
     m.style=std::move(st);partitionMesh(m);m.solid=buildSolidMesh(t,m.quant);return m;
@@ -745,7 +774,7 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
         if(mesh.bounds.size()!=mesh.features.size())throw DecodeError("footprint bounds count");
         for(std::size_t i=0;i<mesh.features.size();++i){const auto& f=mesh.features[i];const auto& v=resolve(f);std::uint32_t color=0;float width=0;
             const auto firstBatch=out.batches.size();
-            if(f.rings){v.colour(163,color);if(visible(color)){out.batches.push_back({DrawBatch::Kind::Stencil,f.firstIndex,f.indexCount,0,0,0,0});out.batches.push_back({DrawBatch::Kind::Cover,0,6,color,0,0,0});}}
+            if(f.rings){v.colour(163,color);if(visible(color))out.batches.push_back({DrawBatch::Kind::Fill,f.firstIndex,f.indexCount,color,0,0,0});}   // item 6: triangles, one direct draw
             else{v.colour(93,color);v.number(97,width);if(visible(color)&&width>0)out.batches.push_back({DrawBatch::Kind::Line,f.firstIndex,f.indexCount,color,width/2,0,0});}
             for(auto b=firstBatch;b<out.batches.size();++b){out.batches[b].bounds=mesh.bounds[i];out.batches[b].bounded=true;}
         }
@@ -921,7 +950,7 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 7;
+constexpr std::uint32_t kVersion = 8;   // 8 (2026-12-21): footprints are triangles grouped per culling cell; kind-3 caches < 8 hold stencil fans
 struct Header {
     char magic[4];
     std::uint32_t version, kind;
@@ -1077,7 +1106,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !((h.version == 5 || h.version == 6) && h.kind != 2) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 7 && h.kind != 3) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
     const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + (kind == 2 || kind == 6 ? 4 + std::uint64_t{h.vertices} * 4 : 0) +

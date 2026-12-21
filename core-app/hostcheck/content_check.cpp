@@ -177,7 +177,7 @@ int main(int argc,char** argv){try{
                    4,4096,4096,10,12288,4096,10,12288,12288,10,4096,12288,10};
     const auto mesh=buildFootprintMesh(source,sheet);
     require(mesh.rings==2&&mesh.segments==8&&mesh.style->features.size()==2,"courtyard rings or outline missing");
-    require(mesh.vertices.size()==32&&mesh.indices.size()==66,"footprint compact topology expanded");
+    require(mesh.vertices.size()==32&&mesh.indices.size()==78,"footprint compact topology expanded");   // courtyard: 8 triangles (libtess) instead of 2 fans
     require(!mesh.solid.indices.empty()&&std::abs(mesh.solid.heightScale-90)<0.001,"physical building height missing");
     double roofArea=0;
     for(const auto& chunk:mesh.solid.chunks)for(unsigned i=chunk.first;i<chunk.first+chunk.count;i+=3){
@@ -197,7 +197,7 @@ int main(int argc,char** argv){try{
     double area=0;const auto& roof=mesh.style->features.front();
     for(unsigned i=roof.firstIndex;i<roof.firstIndex+roof.indexCount;i+=3){double x[3],y[3];
         for(unsigned j=0;j<3;++j){const auto& v=mesh.vertices[mesh.indices[i+j]];x[j]=v.x/32767.0*mesh.quant[0]+mesh.quant[2];y[j]=v.y/32767.0*mesh.quant[1]+mesh.quant[3];}
-        area+=((x[1]-x[0])*(y[2]-y[0])-(x[2]-x[0])*(y[1]-y[0]))/2;}
+        area+=std::abs((x[1]-x[0])*(y[2]-y[0])-(x[2]-x[0])*(y[1]-y[0]))/2;}   // triangles cover the roof once; a filled courtyard gives 1.0
     require(std::abs(area-0.75)<0.0001,"courtyard winding lost");roundtrip(mesh,argv[3]);
     const auto raw=bytes(argv[2]);const auto chapter=readTileChapter(raw.data(),raw.size(),142);require(!chapter.empty(),"real building chapter missing");
     const auto topology=iosmaps::building_topology(chapter.data(),chapter.size());const auto real=buildFootprintMesh(topology,sheet);
