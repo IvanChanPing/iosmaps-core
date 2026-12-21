@@ -511,6 +511,13 @@ std::vector<float> projectLineDegrees(const View& v, const double* latLon, std::
     return projectLineDegrees(v, latLon, nullptr, count, margin, nullptr);
 }
 
+void project(const View& v, double lat, double lon, double h, float& px, float& py, bool& visible, float& depth) {
+    project(v, lat, lon, h, px, py, visible);
+    const V p = ecef(lat, lon, h);
+    const double w = rowDot(v.viewProj, 3, p)+v.viewProj[15];
+    depth = w > 0 ? float((rowDot(v.viewProj, 2, p)+v.viewProj[14])/w) : -1.f;
+}
+
 std::vector<float> projectLineDegrees(const View& v, const double* latLon, const float* heightM, std::size_t count, float margin,
                                       std::vector<float>* depth) {
     std::vector<float> xy;

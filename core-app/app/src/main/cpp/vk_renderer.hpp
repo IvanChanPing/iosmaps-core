@@ -81,6 +81,10 @@ public:
     void setMarks(MarkFrame frame) { marksFrame_ = std::move(frame); }
     // Terrain-on factor G of the last drawn frame (route lines rise by height * G like the raised roads; one frame behind).
     float terrainG() const { return terrainG_; }
+    // Ground metres at lat/lon (degrees) from the finest loaded street-detail elevation raster (the one point labels use),
+    // 0 without one. Render thread only. Pins / the location dot / draped lines follow the raised ground with it (height
+    // audit: iOS MercatorTerrainAnchor::followsTerrain, DrapingLogic).
+    float groundMetresAt(double lat, double lon) const;
     void markImage(int id, int width, int height, std::vector<std::uint8_t> rgba) { if (marks_) marks_->setImage(id, width, height, std::move(rgba)); }
     void markImageRelease(int id) { if (marks_) marks_->releaseImage(id); }
     std::size_t satelliteBytes() const { return satellite_ ? satellite_->bytes() : 0; }

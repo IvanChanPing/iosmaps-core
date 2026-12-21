@@ -2278,7 +2278,7 @@ void renderLoop() {
                 mf.depth = mf.ground.eye[3] > 0;
             }
             const float lineG = renderer->terrainG();   // item 22: route lines follow the raised roads
-            static std::vector<float> lineHeights;      // render thread only
+            static std::vector<float> lineHeights, drapeMetres;   // render thread only
             mf.lines.reserve(lineSnap.size());
             for (const auto& ln : lineSnap) {
                 MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = ln.argb;
@@ -2288,17 +2288,25 @@ void renderLoop() {
                 // Route heights (item 22): with terrain on (G > 0, last frame's) the line rises by height * G like the
                 // raised roads: the 3D-button view projects each point at that height above WGS84 (its own depth for the
                 // depth pass); the flat 3D view lifts it on screen like map.vert (metres * G * px per metre * sin 45).
-                if (lineG > 0 && ln.heights.size() == n && globeOn) {
+                // Lines without Apple point heights (Google routes, other overlays) drape on the raised ground at their
+                // points (height audit overlays-draping: iOS DrapingLogic drapes overlays onto the terrain).
+                const std::vector<float>* metres = &ln.heights;
+                if (lineG > 0 && ln.heights.size() != n) {
+                    drapeMetres.resize(n);
+                    for (std::size_t i = 0; i < n; ++i) drapeMetres[i] = renderer->groundMetresAt(ln.latLon[2 * i], ln.latLon[2 * i + 1]);
+                    metres = &drapeMetres;
+                }
+                if (lineG > 0 && metres->size() == n && globeOn) {
                     lineHeights.resize(n);
-                    for (std::size_t i = 0; i < n; ++i) lineHeights[i] = ln.heights[i] * lineG;
+                    for (std::size_t i = 0; i < n; ++i) lineHeights[i] = (*metres)[i] * lineG;
                     o.xy = globe::projectLineDegrees(globeView, ln.latLon.data(), lineHeights.data(), n, o.halfWidth + 2.f,
                                                      mf.depth ? &o.depth : nullptr);
                 } else {
                     o.xy = projectLineWith(cam, globeOn, globeView, ln.latLon.data(), n, o.halfWidth + 2.f);
-                    if (lineG > 0 && ln.heights.size() == n && cam.oblique && o.xy.size() == 2 * n)
+                    if (lineG > 0 && metres->size() == n && cam.oblique && o.xy.size() == 2 * n)
                         for (std::size_t i = 0; i < n; ++i) {
                             const double ppm = cam.pixelsPerWorld() / (40075016.686 * std::cos(ln.latLon[2 * i] * 3.141592653589793 / 180));
-                            if (!std::isnan(o.xy[2 * i + 1])) o.xy[2 * i + 1] -= float(ln.heights[i] * lineG * ppm * 0.7071067811865475);
+                            if (!std::isnan(o.xy[2 * i + 1])) o.xy[2 * i + 1] -= float((*metres)[i] * lineG * ppm * 0.7071067811865475);
                         }
                 }
                 mf.lines.push_back(std::move(o));
@@ -2312,7 +2320,19 @@ void renderLoop() {
                     o.squash = p.ground ? float(std::cos(cam.pitch)) : 1.f;
                     o.rotationDeg = std::isfinite(p.rot) ? p.rot - float(cam.bearing * 180 / 3.141592653589793) : 0.f;
                 }
-                projectWith(cam, globeOn, globeView, p.lat, p.lon, o.x, o.y);
+                // Pins and the location dot follow the raised ground (height audit pins/puck: iOS MercatorTerrainAnchor::
+                // followsTerrain): anchor at ground metres * G; the 3D-button view projects it there with its own depth,
+                // the flat 3D view lifts it on screen like map.vert. G = 0 (flat map, globe, terrain off): as before.
+                const float pinH = lineG > 0 ? renderer->groundMetresAt(p.lat, p.lon) * lineG : 0.f;
+                if (pinH != 0 && globeOn) {
+                    bool vis = false; float d = -1;
+                    globe::project(globeView, p.lat * 3.141592653589793 / 180, p.lon * 3.141592653589793 / 180, pinH, o.x, o.y, vis, d);
+                    if (!vis) { o.x = NAN; o.y = NAN; } else if (mf.depth) o.depth = d;
+                } else {
+                    projectWith(cam, globeOn, globeView, p.lat, p.lon, o.x, o.y);
+                    if (pinH != 0 && cam.oblique && !std::isnan(o.y))
+                        o.y -= float(pinH * cam.pixelsPerWorld() / (40075016.686 * std::cos(p.lat * 3.141592653589793 / 180)) * 0.7071067811865475);
+                }
                 if (!std::isnan(o.x) && !std::isnan(o.y)) mf.pins.push_back(o);
             }
             renderer->setMarks(std::move(mf));

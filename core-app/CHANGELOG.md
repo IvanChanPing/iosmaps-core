@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 14:04 — In the 3D views search pins and the location dot now stand on the raised ground, and other lines drawn on the map follow the ground too, like iPhone.
 - 2026-12-21 13:56 — In the 3D views the blue route line now sits on the raised roads and bridges instead of on the ground under them: each route point uses its own height from Apple's route, like iPhone.
 - 2026-12-21 13:20 — Map tiles that two map layers both need are downloaded once again, now matched by the exact tile (position, style and version), so each piece of the map always gets its own data.
 - 2026-12-21 13:14 — Undone: the "download each tile once" change. It gave many map pieces the same data, so zooming in showed a different place and roads went missing. Tiles saved while it was in place are thrown away and loaded again.

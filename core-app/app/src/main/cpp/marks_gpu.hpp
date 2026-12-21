@@ -33,6 +33,8 @@ struct MarkFrame {
         float anchorU = 0.5f, anchorV = 1.f, alpha = 1.f, rotationDeg = 0;
         int hiddenImage = 0;
         float hiddenAlpha = 1, squash = 1;
+        float depth = -1;   // Vulkan depth of an anchor raised onto the raised ground; < 0 = ground-ray depth
+
     };
     globe::GroundDepth ground{}; // Shared by visible and covered draws for this camera only.
     bool depth = false;

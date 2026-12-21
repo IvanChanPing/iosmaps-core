@@ -1129,6 +1129,22 @@ bool VkRenderer::physicalScissor(const float rect[4], VkRect2D& out) const {
     return out.extent.width > 0 && out.extent.height > 0;
 }
 
+// Same finest-raster rule as VkLabels::groundMetres (label_gpu.cpp), from lat/lon: Mercator X/Y (y from the north edge),
+// tile u/v with v up, bilinear metres.
+float VkRenderer::groundMetresAt(double lat, double lon) const {
+    const double pi = 3.141592653589793, s = std::sin(std::clamp(lat, -85.05, 85.05) * pi / 180);
+    const double X = (lon + 180.0) / 360.0, Y = 0.5 - std::log((1 + s) / (1 - s)) / (4 * pi);
+    const ElevationRaster* best = nullptr; int bestZ = -1; float bu = 0, bv = 0;
+    for (const auto& [id, t] : tiles_) {
+        if (id.layer != 2 || !t.style || !t.style->elevation || int(id.key.z) <= bestZ) continue;
+        const double m = std::ldexp(1.0, id.key.z), lu = X * m - id.key.x, lv = id.key.y + 1 - Y * m;
+        if (lu < 0 || lu > 1 || lv < 0 || lv > 1) continue;
+        best = t.style->elevation.get(); bestZ = int(id.key.z); bu = float(lu); bv = float(lv);
+    }
+    float metres = 0;
+    return best && best->metresAt(bu, bv, metres) ? metres : 0.f;
+}
+
 VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int styleZoom, std::uint32_t background,
                                          std::string& error, double& cpuMs, FrameStats& stats,bool sceneChanged) {
     const auto start = std::chrono::steady_clock::now();
