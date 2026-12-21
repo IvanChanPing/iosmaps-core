@@ -96,6 +96,31 @@ def nav(cap):
     return 1 if failed else 0
 
 
+def bridge(cap):
+    """CHECK=bridge: BridgeCheckTest (owner 2026-12-21): Queensboro Bridge at the owner's camera, real tap on the round 3D
+    button, screenshots f-BRIDGE_<step>.png."""
+    run("adb logcat -G 32M")
+    failed = True
+    with (cap / "logcat-live.txt").open("wb") as stream:
+        live = subprocess.Popen(["adb", "logcat", "-v", "threadtime"], stdout=stream, stderr=subprocess.STDOUT)
+        try:
+            code, out = run("adb shell am instrument -w -e class com.iosmaps.core.BridgeCheckTest "
+                            "com.iosmaps.core.test/androidx.test.runner.AndroidJUnitRunner", timeout=900)
+            (cap / "instrument.txt").write_bytes(out)
+            failed = code != 0 or b"FAILURES!!!" in out or b"OK (1 test)" not in out
+            for step in ("START", "FLAT", "3D", "3D_TURNED", "3D_Z17", "FAIL"):
+                run(f"adb pull /sdcard/Download/f-BRIDGE_{step}.png capture/f-BRIDGE_{step}.png")
+            code_xml, xml = run("adb exec-out run-as com.iosmaps.core cat files/f-FAIL.xml")
+            if code_xml == 0 and xml.startswith(b"<?xml"):
+                (cap / "f-FAIL.xml").write_bytes(xml)
+        finally:
+            live.terminate()
+            live.wait(timeout=15)
+    _, dump = run("adb logcat -d -v threadtime", timeout=60)
+    (cap / "logcat.txt").write_bytes(dump)
+    return 1 if failed else 0
+
+
 def record_zoom(cap):
     """Keep the live transition between the last satellite shot and the globe for road flash review."""
     code, marker = run("adb logcat -v brief -s coreci:I -e FEATURE_SATELLITE_FLYOVER_LATER -m 1", timeout=900)
@@ -124,6 +149,8 @@ def main():
         return lag(cap)
     if os.environ.get("CHECK", "feature") == "nav":
         return nav(cap)
+    if os.environ.get("CHECK", "feature") == "bridge":
+        return bridge(cap)
     run("adb logcat -G 32M")
     failed = True
     with (cap / "logcat-live.txt").open("wb") as stream:
