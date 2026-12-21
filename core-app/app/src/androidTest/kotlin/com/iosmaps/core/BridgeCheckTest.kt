@@ -72,6 +72,11 @@ class BridgeCheckTest {
         step("SHIELDS_Z10", 30_000)
         fly(10.0, 0.0, 0.0, 0.29425, 0.3760277)
         step("SHIELDS_Z11", 30_000)
+        // Item 13 (2026-12-21 18:05Z): same view as the hand-driven iOS sim "New York, NY" city card
+        // (sim-art/live-20261221/ios_nyc_city_shields.jpg, ~11 shields): Newark-JFK 217 pt of 402 pt -> our zoom 9.6,
+        // centre shifted south so the "New York" label sits where iOS puts it above the place card.
+        fly(9.6, 0.0, 0.0, 0.29443, 0.37636)
+        step("SHIELDS_NYC_CITY", 30_000)
         // Owner 2026-12-21 "Do now" (alternate name spots): iOS sim N_midtown_z18 camera (40.7580,-73.9855, iOS z18 = our 17.0).
         fly(17.0, 0.0, 0.0, 0.2944847, 0.3758151)
         step("POI_Z18", 30_000)
