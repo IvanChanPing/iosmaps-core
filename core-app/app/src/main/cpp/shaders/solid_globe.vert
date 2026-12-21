@@ -13,6 +13,8 @@ layout(push_constant) uniform Push {
     vec4 line;        // w = family opacity
     vec4 stripe;      // clip offset per unit of signed normalized elevation (height scale already applied)
     vec4 view;        // x = record index
+    vec4 lift;        // unused here (map_globe street-ground lift)
+    vec4 extra;       // y = G, iOS terrain-on factor (0 = flat ground)
 } pc;
 struct TileRecord {
     mat4 mvp;
@@ -47,10 +49,11 @@ void main() {
                    bv.z * r.controls[4 * i + 2].xyz + bv.w * r.controls[4 * i + 3].xyz;
         P += bu[i] * row;
     }
-    // Globe ground is not raised (terrain-on step 1 covers street-detail ground only): G = 0 here, i.e. Z - T with wall
-    // bottoms cut at the flat ground, the same placement as solid.vert at G = 0.
-    float elevation = elevationBase.x - elevationBase.y;
-    if (footprint.x > 0.5) elevation = max(elevation, 0.0);
+    // solid.vert's placement (iOS ground_base_vertex preserveHeight): Z - T*(1 - G), wall bottoms at or above the raised
+    // ground G*Z. G = pc.extra.y: > 0 only in the 3D-button view with terrain on (owner 2026-12-21), else 0 = Z - T as before.
+    float G = pc.extra.y;
+    float elevation = elevationBase.x - elevationBase.y * (1.0 - G);
+    if (footprint.x > 0.5) elevation = max(elevation, G * elevationBase.x);
     vec4 clip = r.mvp * vec4(P, 1.0) + pc.stripe * elevation;
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
     float shade = dot(normal, normal) < 0.001 ? 1.08 : 0.62 + 0.22 * abs(normal.y) - 0.08 * normal.x;

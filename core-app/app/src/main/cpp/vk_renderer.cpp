@@ -116,8 +116,11 @@ static_assert(sizeof(globe::TileRecord) == 384, "map_globe.vert std430 TileRecor
 // Purpose: share one96-byte orthographic view ABI across flat and solid pipelines, below Vulkan's128-byte floor.
 // Invocation: demanded frame only. Contract: view={cosPitch,sinPitch,heightPixelScale,inverseDepthRange}.
 // Verification: Actions shader compile, fixed vertex formats and actual 2D/3D capture phases.
-struct Push { float transform[4], rotation[4], color[4], line[4], stripe[4],view[4]; };
-static_assert(sizeof(Push) == 96, "push block layout within guaranteed 128 bytes");
+// Terrain-on in the 3D-button view (2026-12-21): + lift (map_globe.vert: clip offset per unit of street-ground height =
+// globe::upClip * heightMetres * G) + extra (x = 1: map_globe writes real perspective depth for globeGroundDepthPipe_;
+// y = G for solid_globe.vert). Flat shaders declare only the first six vec4s. 128 bytes = Vulkan's guaranteed floor.
+struct Push { float transform[4], rotation[4], color[4], line[4], stripe[4],view[4], lift[4], extra[4]; };
+static_assert(sizeof(Push) == 128, "push block layout within guaranteed 128 bytes");
 
 std::string vkError(const char* what, VkResult r) { return std::string(what) + " failed (VkResult " + std::to_string(r) + ")"; }
 
@@ -182,7 +185,7 @@ VkRenderer::~VkRenderer() {
         tiles_.clear();
         destroyRetired(true);   // after vkDeviceWaitIdle: nothing is in flight
         for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, groundDepthPipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,fadeSurfacePipe_,
-                             globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeBasePipe_,
+                             globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeGroundDepthPipe_, globeBasePipe_,
                              skyAtmoPipe_, skyStarsPipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
         if (skyLayout_) vkDestroyPipelineLayout(device_, skyLayout_, nullptr);
         if (skyBuffer_) vkDestroyBuffer(device_, skyBuffer_, nullptr);
@@ -613,6 +616,9 @@ bool VkRenderer::createPipelines(std::string& error) {
     if (r == VK_SUCCESS) r = make(1, &globeCoverPipe_);
     if (r == VK_SUCCESS) r = make(2, &globeLinePipe_);
     if (r == VK_SUCCESS) r = make(3, &globeLineMaskPipe_);
+    // Terrain-on step 4 in the 3D-button view: raised street ground written to depth (LessEqual + write) with real
+    // perspective z (map_globe.vert extra.x), so solid_globe buildings behind decks are hidden.
+    if (r == VK_SUCCESS) r = make(6, &globeGroundDepthPipe_);
     stages[0].module = modules.m[0]; pipeLayout = layout_;
     // Purpose: globe ground (F2, globe_base.vert/.frag): background colour where the view ray hits WGS84, black space
     // elsewhere. Invocation: drawTiles, globe mode, first draw of the pass. Contract: no vertex input, no stencil or depth,
@@ -1227,7 +1233,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         layoutCamera_.pitch!=camera_.pitch||layoutCamera_.bearing!=camera_.bearing;
     // Terrain-on step 3: point labels rise by G * sin(pitch) like the street ground (terrainG_ of the previous frame; a change,
     // e.g. during the 0.5 s street-detail fade, relays labels out so they follow the ground).
-    const float labelLift=globeOn_?0.f:terrainG_*(camera_.oblique?0.7071067811865475f:0.f);
+    // 3D-button view (globe-near): labelLift = G itself; label_gpu projects point labels at ground metres * G above WGS84.
+    const float labelLift=globeOn_?(globe::splined(globeView_)?0.f:terrainG_):terrainG_*(camera_.oblique?0.7071067811865475f:0.f);
     const bool layoutChanged=sceneChanged||selectionChanged||cameraChanged||labelRetry_||globeOn_!=layoutGlobe_||labelLift!=labelLift_;
     if(layoutChanged){
         std::vector<VkLabels::Elevation> elevation;
@@ -1286,7 +1293,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // iOS terrain-on factor G = e * g * f (Tile::Transform field 9; VectorKit ElevationLogic runBeforeLayout: g =
         // groundElevationScale at the iOS zoom, f = 1 unflattened). e: iOS animates it over 0.5 s; OURS staging = the
         // street-detail layer fade (0.5 s), so ground and buildings rise only where raised street ground draws. Globe: 0.
-        terrainG_ = globeOn_ ? 0.f : layerFades_[0].alpha *
+        // 3D-button view (owner 2026-12-21 "Not fingr tilt but 3d butto"): the round 3D button tilts the camera, which draws
+        // through the globe-near perspective path, so terrain-on applies there too — but only while buildings stand
+        // (buildings3d_ && tilted, the state solid_globe raises walls to full height in; else raised ground would bury the
+        // 1%-squashed buildings). The real globe (splined) stays flat.
+        terrainG_ = globeOn_ && (globe::splined(globeView_) || !(buildings3d_ && camera_.tilted())) ? 0.f : layerFades_[0].alpha *
             ground::groundElevationScale(globe::iosZoom(camera_.zoom + camera_.zoomShift, camera_.widthPx, camera_.density));
         // Globe ground (F2): the background colour on the ellipsoid before any tile draws, so land without a polygon is
         // not the black space clear (phone build 2). One full-screen triangle; the map draws below re-push their own state.
@@ -1478,6 +1489,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 push.view[3] = float(scale);
                 globeTileScale(globeView_, l.item->id.key, camera_.cx, camera_.cy,
                                static_cast<float>(camera_.pixelsPerWorld() / std::exp2(l.item->id.key.z)), globeTilePx, globeTileEastPx);
+                // Terrain-on in the 3D-button view: street ground (layer 2) and style-66 roads (layer 6) rise along this
+                // tile's geodetic up, like solid_globe's walls: clip += lift * height.x, lift = upClip * heightMetres * G.
+                std::fill(push.lift, push.lift + 4, 0.f);
+                if (l.tile->heightMetres > 0 && terrainG_ > 0) {
+                    double up[4]; globe::upClip(l.item->id.key, globeView_, up);
+                    for (int i = 0; i < 4; ++i) push.lift[i] = static_cast<float>(up[i] * l.tile->heightMetres * terrainG_);
+                }
                 return;
             }
             // Mesh positions are q in [-1, 1] per axis: tile = q * quant.xy + quant.zw, clip = tile * t.xy + t.zw.
@@ -1512,9 +1530,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             const VkPipeline direct[]={stencilPipe_,coverPipe_,linePipe_,lineMaskPipe_};
             const VkPipeline globeDirect[]={globeStencilPipe_,globeCoverPipe_,globeLinePipe_,globeLineMaskPipe_};
             // Opaque street-detail fills/lines write the raised ground's depth so buildings behind decks are hidden (step 4).
-            const VkPipeline pipe=globeOn_?globeDirect[mode]:claim?fadeSurfacePipe_:
-                mode==2&&groundDepthW>0&&current->item->id.layer==2?groundDepthPipe_:direct[mode];
+            // 3D-button view: the same rule through map_globe (globeGroundDepthPipe_, real perspective depth via extra.x).
+            const VkPipeline pipe=globeOn_?(mode==2&&globeNearDraw&&terrainG_>0&&current->item->id.layer==2?globeGroundDepthPipe_:globeDirect[mode]):
+                claim?fadeSurfacePipe_:mode==2&&groundDepthW>0&&current->item->id.layer==2?groundDepthPipe_:direct[mode];
             if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
+            push.extra[0] = pipe == globeGroundDepthPipe_ ? 1.f : 0.f;
             colorOf(b.argb, push.color);push.line[3]=current->item->opacity;
             const bool line = b.kind == DrawBatch::Kind::Line || b.kind == DrawBatch::Kind::LineMask || b.kind == DrawBatch::Kind::LineCover;
             // Purpose: reuse the flat shader for metre-width lane paint and source-mapped crosswalk stripes.
@@ -1797,6 +1817,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 vkCmdBindIndexBuffer(f.cmd,l.tile->buffer,l.tile->solidIndexOffset,VK_INDEX_TYPE_UINT16);
                 double up[4];globe::upClip(l.item->id.key,globeView_,up);
                 for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale*rise);
+                push.extra[1]=terrainG_;   // solid_globe.vert G (terrain-on in the 3D-button view; 0 = flat ground as before)
                 std::uint32_t color=0xffd8d5cfu;
                 for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover){color=b.argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
@@ -1850,7 +1871,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     const double wx=(key.x+double(t.x))/n,wy=(key.y+1.0-double(t.y))/n;
                     const double lat=std::atan(std::sinh(pi*(1-2*wy))),lon=2*pi*wx-pi;
                     const double tm=40075016.686*std::cos(lat)/n;
-                    double anchor[3];globe::ecefFromLatLon(lat,lon,0,anchor);
+                    // Base on the raised street ground: source z (tile units) * metres per tile unit * G, like the flat pass.
+                    double anchor[3];globe::ecefFromLatLon(lat,lon,double(t.z)*tm*terrainG_,anchor);
                     const double E[3]={-std::sin(lon),std::cos(lon),0};
                     const double N[3]={-std::sin(lat)*std::cos(lon),-std::sin(lat)*std::sin(lon),std::cos(lat)};
                     const double U[3]={std::cos(lat)*std::cos(lon),std::cos(lat)*std::sin(lon),std::sin(lat)};

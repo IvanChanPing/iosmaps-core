@@ -268,6 +268,9 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
         if(float(zoom)<std::max(float(source.minZoom),ready.minZoom)||float(zoom)>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;
         path.reserve(source.path.count);
         bool hidden=false;double firstLat=0,firstLon=0;
+        // Terrain-on in the 3D-button view (globe-near, owner 2026-12-21): a point label / pin is projected at its ground
+        // metres * G (elevationLift_ = G there) above WGS84, like the raised street ground under it.
+        const double groundH=source.point&&t.globe&&elevationLift_>0?double(groundMetres(t,t.style->labelPoints[source.path.start]))*elevationLift_:0.0;
         for(unsigned j=0;j<source.path.count;++j){const auto p=t.style->labelPoints[source.path.start+j];
             if(t.globe){
                 // Globe (GLOBE_SPEC L239, VectorKit 0x1b70ca0e4): tile point (tile units, y up = north) -> Mercator ->
@@ -279,7 +282,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
                 float px=0,py=0;bool visible=false;
                 const double lat=2*std::atan(std::exp(pi*(1-2*Y)))-pi/2,lon=2*pi*X-pi;
                 if(j==0){firstLat=lat;firstLon=lon;}
-                globe::project(*t.globe,lat,lon,0,px,py,visible);
+                globe::project(*t.globe,lat,lon,groundH,px,py,visible);
                 if(!visible){hidden=true;break;}
                 path.push_back({px,py});continue;}
             path.push_back({((p.x/32767.f*t.quant[0]+t.quant[2])*t.transform[0]+t.transform[2]+1)*width/2,
@@ -402,7 +405,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
             if(unit.inheritTile){unit.family=t.family;unit.revision=t.revision;unit.tileAlpha=std::max(unit.tileAlpha,t.opacity);if(unit.tileAlpha>=1)unit.inheritTile=false;}}
         unit.wanted=true;unit.camera=camera;unit.anchorX=anchorX;unit.anchorY=anchorY;unit.images.clear();
         unit.globe=t.globe!=nullptr;
-        if(unit.globe){unit.lat=firstLat;unit.lon=firstLon;unit.offX=anchorX-path[0][0];unit.offY=anchorY-path[0][1];}
+        if(unit.globe){unit.lat=firstLat;unit.lon=firstLon;unit.h=groundH;unit.offX=anchorX-path[0][0];unit.offY=anchorY-path[0][1];}
         unit.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
         while(unit.quads.size()>quads.size()){const auto i=unit.quads.back();quads_[i].used=false;freeSlots_.release(i);unit.quads.pop_back();}
         while(unit.quads.size()<quads.size()){const auto i=freeSlots_.take();quads_[i].used=true;quads_[i].dirty=3;unit.quads.push_back(i);}
@@ -468,6 +471,14 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
 // metres (iOS sampler 2) -> logical px = metres * G * sin(pitch) * px per metre at that latitude (map.vert's scale).
 float VkLabels::groundLiftPx(const Tile& t,LabelPoint p)const{
     const double pi=3.14159265358979323846,n=std::ldexp(1.0,t.source.z);
+    const double v=p.y/32767.0*t.quant[1]+t.quant[3],Y=(t.source.y+1-v)/n;
+    const double pxPerMetre=camera_.pixelsPerWorld()*std::cosh(pi*(1-2*Y))/40075016.686;
+    return float(groundMetres(t,p)*elevationLift_*pxPerMetre);
+}
+// Ground metres under a label point (finest elevation raster containing it, bilinear); 0 without a raster. Shared by the
+// flat 3D-switch view (groundLiftPx) and the 3D-button view (globe::project height).
+float VkLabels::groundMetres(const Tile& t,LabelPoint p)const{
+    const double n=std::ldexp(1.0,t.source.z);
     const double u=p.x/32767.0*t.quant[0]+t.quant[2],v=p.y/32767.0*t.quant[1]+t.quant[3];
     const double X=(t.source.x+u)/n,Y=(t.source.y+1-v)/n;
     const ElevationRaster* best=nullptr;int bestZ=-1;float bu=0,bv=0;
@@ -477,8 +488,7 @@ float VkLabels::groundLiftPx(const Tile& t,LabelPoint p)const{
         best=e.raster.get();bestZ=e.key.z;bu=float(lu);bv=float(lv);}
     float metres=0;
     if(!best||!best->metresAt(bu,bv,metres))return 0;
-    const double pxPerMetre=camera_.pixelsPerWorld()*std::cosh(pi*(1-2*Y))/40075016.686;
-    return float(metres*elevationLift_*pxPerMetre);
+    return metres;
 }
 std::size_t VkLabels::activeCount()const{std::size_t count=0;for(const auto& [key,unit]:units_)if(unit.fade.active())++count;return count;}
 bool VkLabels::fading()const{return activeCount()!=0;}
@@ -506,7 +516,7 @@ void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],St
             // Globe: re-project the label's own latitude/longitude through this frame's globe view (flat camera deltas
             // are wrong on a sphere); behind the horizon or after leaving the globe it is not drawn.
             if(!globeOn_)continue;
-            float px=0,py=0;bool visible=false;globe::project(globeView_,unit.lat,unit.lon,0,px,py,visible);
+            float px=0,py=0;bool visible=false;globe::project(globeView_,unit.lat,unit.lon,unit.h,px,py,visible);
             if(!visible)continue;
             anchorX=px+unit.offX;anchorY=py+unit.offY;
         } else {

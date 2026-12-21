@@ -874,11 +874,11 @@ bool daVinciRoads(const apple::Manifest& svc,const TileKey& cell,const CameraSta
 // Verification: captured-manifest/upload regression, stationary coverage and Actions UI tour.
 void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& renderer,const apple::Manifest& svc,
                    std::uint64_t revision,const std::vector<CoverageSource>& retained,std::vector<CoverageSource>& selected,
-                   std::vector<VkRenderer::DrawItem>& items,Coverage& cov,bool globe) {
+                   std::vector<VkRenderer::DrawItem>& items,Coverage& cov,bool globe,bool sphere) {
     std::array<std::vector<TileKey>,coverageLayers> wanted;
     // Layer 5 (globe latitude lines) is wanted only while the globe is drawn.
     // Layer 1 (style-20 roads) or layer 6 (style-66 DaVinci roads), never both, per daVinciRoads.
-    const bool dv=daVinciRoads(svc,key,cam,globe);
+    const bool dv=daVinciRoads(svc,key,cam,sphere);   // sphere = the real globe; the 3D-button view uses layer 6 too
     for(std::uint8_t layer=0;layer<kMeshLayers;++layer)if((layer!=5||globe)&&(layer==1?!dv:layer==6?dv:true))
         wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
     CoverageMask required;required.set(0);required.set(dv?6:1);
@@ -1953,7 +1953,8 @@ void renderLoop() {
         std::vector<TileKey> wanted[kMeshLayers];
         if (svc && !satelliteMode) {   // satellite mode draws no vector map: request none
             std::vector<bool> dvCells;   // per data cell: roads from layer 6 instead of layer 1 (daVinciRoads)
-            for (const auto& k : data) dvCells.push_back(daVinciRoads(*svc, k, cam, globeOn));
+            // 3D-button view (perspective, not the real globe) takes style-66 raised roads too (owner 2026-12-21).
+            for (const auto& k : data) dvCells.push_back(daVinciRoads(*svc, k, cam, globeOn && globeSplined));
             for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer) {
                 if (layer == 5 && !globeOn) continue;   // globe latitude lines: requested only while the globe is drawn
                 const apple::Tileset& set = tilesetFor(*svc, layer);
@@ -1970,7 +1971,7 @@ void renderLoop() {
         std::vector<CoverageSource> selectedPlaces;
         Coverage cov;
         std::map<TileId, Cover> nowCover;
-        if(svc)for(const auto& key:data)addPlaceItems(key,cam,*renderer,*svc,revision,committedPlaces,selectedPlaces,fallback,cov,globeOn);
+        if(svc)for(const auto& key:data)addPlaceItems(key,cam,*renderer,*svc,revision,committedPlaces,selectedPlaces,fallback,cov,globeOn,globeOn&&globeSplined);
         for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer)
             for (const auto& key : wanted[layer]){
                 const TileId id{layer,key,revision};const auto cover=tileCoverage(id,cam,fallback,globeOn);nowCover[id]=cover;

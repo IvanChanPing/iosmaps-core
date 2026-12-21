@@ -16,6 +16,8 @@ layout(push_constant) uniform Push {
     vec4 line;        // z = half line width in TILE units (0 for fills); w = family opacity (map.frag)
     vec4 stripe;      // crosswalk stripe mapping (map.frag), same as map.vert
     vec4 view;        // x = record index, yz = child column/row, w = child scale (0 for a whole tile)
+    vec4 lift;        // terrain-on (3D-button view): clip offset per unit of height.x = upClip * heightMetres * G; 0 = flat
+    vec4 extra;       // x = 1: write real perspective depth (globeGroundDepthPipe_), else the horizon z below
 } pc;
 struct TileRecord {
     mat4 mvp;                 // Tile::View.modelViewProjectionMatrix: normalized tile frame -> Vulkan clip
@@ -32,6 +34,7 @@ struct TileRecord {
 layout(std430, set = 0, binding = 0) readonly buffer Records { vec4 horizon; TileRecord records[]; };
 layout(location = 0) in vec2 position;
 layout(location = 1) in vec2 normal;
+layout(location = 2) in vec2 height;   // binding 1: x = street-ground metres / heightMetres (SNORM), as map.vert
 layout(location = 0) out float stripePhase;
 layout(location = 1) out vec2 regionUV;
 
@@ -57,7 +60,10 @@ void main() {
                    bv.z * r.controls[4 * i + 2].xyz + bv.w * r.controls[4 * i + 3].xyz;
         P += bu[i] * row;
     }
-    vec4 clip = r.mvp * vec4(P, 1.0);
-    clip.z = clip.w - dot(horizon, clip);
+    // iOS terrain-on street ground (DaVinci ground_base_vertex, z = localZ * T * G * W) under the perspective camera:
+    // raised along the tile's geodetic up, the same direction solid_globe.vert raises walls (owner 2026-12-21 3D button).
+    vec4 clip = r.mvp * vec4(P, 1.0) + pc.lift * height.x;
+    // The depth-writing raised ground keeps real perspective z so solid_globe buildings compare against it (step 4).
+    if (pc.extra.x < 0.5) clip.z = clip.w - dot(horizon, clip);
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
 }

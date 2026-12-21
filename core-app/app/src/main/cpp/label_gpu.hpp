@@ -65,7 +65,7 @@ private:
     // layout) instead of moving the label by flat-Mercator camera deltas, and skips it behind the horizon
     // (MapLibre projection.ts: anchors projected from tile units every frame; collision_index.ts: occluded = unplaceable).
     struct Unit { LabelFade fade;bool wanted=false,inheritTile=false;CameraState camera;TileKey family;std::uint64_t revision=0;float tileAlpha=1,anchorX=0,anchorY=0;std::vector<unsigned> quads;
-        std::vector<std::string> images;unsigned kind=0;bool globe=false;double lat=0,lon=0;float offX=0,offY=0; };
+        std::vector<std::string> images;unsigned kind=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0; };   // h: raised ground metres (3D-button view)
     std::array<QuadSlot,4096> quads_{};
     FreeLabelSlots<4096> freeSlots_; // rebuilt from quads_.used once per layout; preserves lowest-index allocation
     std::map<std::string,Unit> units_;
@@ -80,6 +80,7 @@ private:
     bool globeOn_=false;globe::View globeView_{};
     std::vector<Elevation> elevation_;float elevationLift_=0;
     float groundLiftPx(const Tile& t,LabelPoint p)const;   // logical px a point label rises by (0 = no raster / flat)
+    float groundMetres(const Tile& t,LabelPoint p)const;   // ground metres under a label point (0 = no raster)
     FrameClock* clock_=nullptr;FadeTotals* totals_=nullptr;
     std::uint32_t memoryType(std::uint32_t,VkMemoryPropertyFlags);
     bool makeBuffer(Buffer&,VkDeviceSize,VkBufferUsageFlags,const void*,std::string&);
