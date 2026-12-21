@@ -252,7 +252,9 @@ internal class LabelAppearanceBook(assets: AssetManager) {
                 if(match) sequence(conditionSequences[id])
             }
         }
-        if(!point) { for(z in 0..23) { if(luminance(fill[z]) > luminance(halo[z])) overlay(small,z) } }
+        // Light-on-dark road looks become the small-street look, except DaVinci-road labels (GroundMode 65617 = 1): there the
+        // light fill on a dark halo IS iOS (styles 10014/10215, sim z19/z20 shots), drawn on our dark DaVinci roads (item 15).
+        if(!point && attrs[65617] != 1) { for(z in 0..23) { if(luminance(fill[z]) > luminance(halo[z])) overlay(small,z) } }
         return ByteBuffer.allocateDirect(24 * 20).order(ByteOrder.LITTLE_ENDIAN).apply {
             for(z in 0..23) { val font = when(fonts[z]) { -1 -> defaultIds[0]; -2 -> defaultIds[1]; else -> fontIds[fonts[z]] }; putInt(font); putFloat(face(font).stretch); putFloat(heights[z]); putInt(fill[z]); putInt(halo[z]) }
             flip()

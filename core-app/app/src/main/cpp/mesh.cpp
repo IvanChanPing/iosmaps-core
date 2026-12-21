@@ -135,8 +135,9 @@ void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, con
 // Contract: source text/locales stay intact even without a matching style; no glyph work or zoom-specific pruning.
 // Paths use the tile quantization domain and 4 bytes per point, including source points beyond the tile boundary.
 // Verification: mesh_check checks source attrs, quantization, disk round trip and restyle identity on Actions.
+// ground: client GroundMode for the labels' style query (withClient); 1 on the DaVinci road layer, same as its lines.
 void appendLabels(TileMesh& m, MeshStyle& st, const ShapeLayer& layer,
-                  const std::vector<VectorTile::Label>& labels, bool points, Interner& interner) {
+                  const std::vector<VectorTile::Label>& labels, bool points, Interner& interner, std::uint32_t ground = 0) {
     // One source path per shape, shared by every language; same range owner used elsewhere in the compact tile.
     std::map<std::uint32_t, ShapeRange> paths;
     for (const auto& source : labels) {
@@ -165,7 +166,7 @@ void appendLabels(TileMesh& m, MeshStyle& st, const ShapeLayer& layer,
         label.point = points ? 1 : 0;
         label.type = points ? value(6, 0) : 0;
         label.rank = value(10, 99); label.minZoom = value(85, 0);
-        label.attrs = interner.of(withClient(attrs));
+        label.attrs = interner.of(withClient(attrs, ground));
         label.style = st.sheet->match(interner.list[label.attrs]);
         auto found = paths.find(best);
         if (found == paths.end()) {
@@ -543,7 +544,10 @@ TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const sty
     appendRoadGeometry(m, *st, roads.lines, *sheet, orderZoom, interner, m, 1, 0, 161);
     if (m.heights.empty()) m.heights.assign(2 * m.vertices.size(), 0);   // tile without a height tail: flat
     if (m.heights.size() != 2 * m.vertices.size()) throw style::StyleError("droads: height per vertex");
-    appendLabels(m, *st, roads.lines, roads.roadLabels, false, interner);
+    // Item 15 of the 2026-12-21 list (owner: street name colour): the labels use GroundMode 1 like the lines. With 0, FLUSHING AVE
+    // matched style 9988 (z18 #999793 on a white halo); with 1 it matches 10014 (z18 #f0f0f0 on #5c6466), the iOS z19/z20
+    // look (sim run 50787579888 parkslope_z20 "6TH AVE": fill ~#F7F6F5, halo ~#6A7072). Probe: tmp/streetname/probe.
+    appendLabels(m, *st, roads.lines, roads.roadLabels, false, interner, 1);
     finishMesh(m, std::move(st), interner);
     return m;
 }
@@ -950,7 +954,8 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 8;   // 8 (2026-12-21): footprints are triangles grouped per culling cell; kind-3 caches < 8 hold stencil fans
+constexpr std::uint32_t kVersion = 9;   // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
+                                         // 8 (2026-12-21): footprints are triangles grouped per culling cell; kind-3 caches < 8 hold stencil fans
 struct Header {
     char magic[4];
     std::uint32_t version, kind;
@@ -1106,7 +1111,8 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 7 && h.kind != 3) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (h.kind == 6 && h.version < 9) { error = "kind-6 cache before v9 (labels matched with GroundMode 0)"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
     const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + (kind == 2 || kind == 6 ? 4 + std::uint64_t{h.vertices} * 4 : 0) +
