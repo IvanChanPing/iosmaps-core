@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <deque>
 #include <thread>
+#include <pthread.h>
 #include <atomic>
 #include <codecvt>
 #include <cmath>
@@ -36,7 +37,11 @@ std::atomic<std::size_t> wordCount{0},artworkCount{0},lookCount{0},retainedBytes
 struct Environment {
     JNIEnv* env=nullptr;bool attached=false;
     Environment(){if(vm->GetEnv(reinterpret_cast<void**>(&env),JNI_VERSION_1_6)!=JNI_OK){
-        if(vm->AttachCurrentThread(&env,nullptr)!=JNI_OK)throw std::runtime_error("text JNI attach");attached=true;}}
+        // Item 18 (phone 8d2d437 13:30Z "threads cpu %": an unnamed Thread-16 at 65-70 %, core-label never listed): a NULL
+        // attach name makes ART rename the native thread "Thread-N"; keep the worker's own name so the CPU report shows it.
+        char name[16]={};pthread_getname_np(pthread_self(),name,sizeof name);
+        JavaVMAttachArgs args{JNI_VERSION_1_6,name[0]?name:nullptr,nullptr};
+        if(vm->AttachCurrentThread(&env,&args)!=JNI_OK)throw std::runtime_error("text JNI attach");attached=true;}}
     ~Environment(){if(attached)vm->DetachCurrentThread();}
 };
 // Purpose: avoid detaching the label worker between tiles while ART is sampling methods.
