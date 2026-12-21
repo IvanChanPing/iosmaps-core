@@ -1150,7 +1150,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if (vkGetQueryPoolResults(device_, timestamps_, frame_ * 2, 2, sizeof ticks, ticks, sizeof(std::uint64_t),
                                   VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             const double ms = static_cast<double>((ticks[1] - ticks[0]) & timestampMask_) * timestampMsPerTick_;
-            gpuMsMax_ = std::max(gpuMsMax_, ms); gpuMsSum_ += ms; ++gpuSamples_;
+            gpuMsMax_ = std::max(gpuMsMax_, ms); gpuMsSum_ += ms; ++gpuSamples_; lastGpuMs_ = ms;
         }
         timestampWritten_[frame_] = false;
     }
@@ -1929,6 +1929,19 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     cpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || suboptimal) return Result::Recreate;
     if (r != VK_SUCCESS) { error = vkError("vkQueuePresentKHR", r); return Result::Failed; }
+    // Item 8: per-hitch breakdown. gap = time since the previous successful present; outside = gap - this drawTiles call
+    // (core loop work, uploads or waiting for a wake-up); gpuPrev = GPU time of the last frame whose timestamps were read
+    // (two frames back). moving = the camera differs from the previous layout camera. Bounded: <= 10 lines per second.
+    {const auto presentedAt=std::chrono::steady_clock::now();
+        if(lastPresentAt_.time_since_epoch().count()){
+            const double gapMs=std::chrono::duration<double,std::milli>(presentedAt-lastPresentAt_).count();
+            if(presentedAt-hitchWindow_>=std::chrono::seconds(1)){hitchWindow_=presentedAt;hitchLogs_=0;}
+            if(gapMs>50&&hitchLogs_<10){++hitchLogs_;
+                diag::log("vk hitch gapMs=%.1f outsideMs=%.1f fence=%.2f acquire=%.2f record=%.2f submit=%.2f present=%.2f setup=%.2f labelPrepare=%.2f map=%.2f labelDraw=%.2f gpuPrevMs=%.2f moving=%d layout=%d scene=%d labelWorkerMs=%.2f",
+                    gapMs,gapMs-cpuMs,stats.wallStages[0],stats.wallStages[1],stats.wallStages[2],stats.wallStages[3],stats.wallStages[4],
+                    recordParts[0],recordParts[1],recordParts[2],recordParts[3],lastGpuMs_,cameraChanged?1:0,layoutChanged?1:0,sceneChanged?1:0,
+                    stats.labels.layoutWorkerMs);}}
+        lastPresentAt_=presentedAt;}
     // Purpose: automatically deliver a correlated slow-frame breakdown through the existing bounded uploader.
     // Invocation: successful presentation only, including the caller's fade-only early-continue path.
     // Contract: numeric timing data only; no new thread, timer, permission, endpoint or per-frame log.

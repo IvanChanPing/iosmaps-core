@@ -346,6 +346,10 @@ private:
     std::uint64_t timestampMask_ = 0;
     bool timestampWritten_[2]{};
     double gpuMsMax_ = 0, gpuMsSum_ = 0;
+    // Item 8 (owner 2026-12-21 "stutters while touching"): one log line per late frame (present gap > 50 ms), max 10 a
+    // second, so each hitch can be split into GPU time, render-thread record parts and time spent outside drawTiles.
+    std::chrono::steady_clock::time_point lastPresentAt_{};double lastGpuMs_ = 0;std::size_t hitchLogs_ = 0;
+    std::chrono::steady_clock::time_point hitchWindow_{};
     std::size_t gpuSamples_ = 0;
     // Road style consistency (owner 2026-12-18 road flicker): frames per second, and how many drew base/road tiles with
     // more than one style zoom; lastFrameZoom_ = the style zoom the last frame drew (core restyles tiles to it).
