@@ -865,7 +865,24 @@ void check() {
         }
         const auto turned = turn.snapshot();
         std::cout << "twist gesture bearing=" << turned.bearing*180/pi << " deg centre shift=" << std::hypot(turned.cx-cx, turned.cy-cy) << '\n';
-        require(std::abs(turned.bearing*180/pi + 30) < 0.5, "twist sets the heading");
+        // Item 15 (6db4ab1): iOS UIKit rotation hysteresis (_UIRotationGestureRecognizerDriver touchesMoved 0x184f8e4dc):
+        // theta = 5 + 5*sqrt(min(|spread/startSpread - 1|, 1)) deg; the start angle moves by theta once the twist passes it.
+        // Finger spread is constant here -> theta = 5 deg, so a 30 deg twist turns the map 25 deg (was 30 before the port).
+        require(std::abs(turned.bearing*180/pi + 25) < 0.5, "twist sets the heading");
+        // Below the 5 deg threshold the map must not turn at all.
+        Camera still(cx, cy, zoomAt(16));
+        still.setViewport(width, height, density);
+        float sx[2] = {width/2 - 300, width/2 + 300}, sy[2] = {height/2, height/2};
+        still.touch(0, 1, ids, sx, sy);
+        still.touch(5, 2, ids, sx, sy);
+        for (int i = 1; i <= 4; ++i) {
+            const double ang = i*pi/180;
+            sx[0] = float(width/2 - 300*std::cos(ang)); sy[0] = float(height/2 - 300*std::sin(ang));
+            sx[1] = float(width/2 + 300*std::cos(ang)); sy[1] = float(height/2 + 300*std::sin(ang));
+            still.touch(2, 2, ids, sx, sy);
+        }
+        std::cout << "small twist bearing=" << still.snapshot().bearing*180/pi << " deg\n";
+        require(std::abs(still.snapshot().bearing) < 1e-9, "small twist does not rotate");
         require(std::hypot(turned.cx-cx, turned.cy-cy) < 1e-7, "twist turns about the finger centre");
         // Zoomed out to where iOS does not rotate (zoom <= 6), the heading settles back to north.
         Camera globeTurn(cx, cy, zoomAt(5));

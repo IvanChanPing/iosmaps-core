@@ -57,6 +57,22 @@ jobs:
             -storepass android > "$RUNNER_TEMP/native-test-cert.der"
           echo "546d860da2ea86704965aedc65fdf95a2e5cdbf6c0ff8aa365a8cbd006910154  $RUNNER_TEMP/native-test-cert.der" | sha256sum --check -
 
+      # Same host checks as build.yml (owner 2026-12-21: an emulator pass must not hide a failing build). Copied verbatim.
+      - name: Globe maths and area fill host check
+        run: |
+          set -euo pipefail
+          c="$PWD/core-app/app/src/main/cpp"
+          obj=$(mktemp -d "$RUNNER_TEMP/tess.XXXXXXXX")
+          (cd "$obj" && gcc -O1 -I"$c/third_party/libtess2/Include" -c "$c"/third_party/libtess2/Source/*.c)
+          g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/globe_check.cpp \
+            "$c"/{globe,camera,mesh,solid_mesh,style,vmp4,vertex_pool}.cpp \
+            "$c"/third_party/meshoptimizer/{allocator,indexgenerator}.cpp "$obj"/*.o -lz -o "$RUNNER_TEMP/globe_check"
+          "$RUNNER_TEMP/globe_check"
+          g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/flyover_check.cpp \
+            "$c"/{flyover,globe,camera,mesh,solid_mesh,style,vmp4,vertex_pool}.cpp \
+            "$c"/third_party/meshoptimizer/{allocator,indexgenerator}.cpp "$obj"/*.o -lz -o "$RUNNER_TEMP/flyover_check"
+          "$RUNNER_TEMP/flyover_check"
+
       - name: Build the app and its test APK (x86_64 for the emulator)
         run: |
           set -euo pipefail
