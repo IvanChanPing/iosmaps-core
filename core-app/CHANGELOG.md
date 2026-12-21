@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 06:50 — 3D landmark models (like the steel river bridges) now stand on the raised ground in 3D instead of sinking under the shore.
 - 2026-12-21 06:20 — Flat map turned with two fingers: buildings now keep their normal flat building colour instead of a patchwork of different colours.
 - 2026-12-21 04:50 — The round 3D button now shows the raised ground too: with 3D on and zoomed in close, bridge decks and ramps (like the Queensboro Bridge) rise to their real height, roads come from the same raised road data, buildings stand on the raised ground and are hidden behind decks, and place names, pins and trees sit on the raised ground. Before, all of this only worked with the debug 3D switch.
 - 2026-12-21 03:20 — Trees: with the map tilted and zoomed in, the trees iOS places along streets and in parks now appear as 3D trees, standing on the raised ground. Far-away trees use simpler shapes, as on iOS, so many trees stay smooth to draw.

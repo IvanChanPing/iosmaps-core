@@ -1852,7 +1852,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                         const double wx=(key.x+double(t.x))/n,wy=(key.y+1.0-double(t.y))/n;
                         const double lat=std::atan(std::sinh(pi*(1-2*wy))),lon=2*pi*wx-pi;
                         const double tm=40075016.686*std::cos(lat)/n;
-                        double anchor[3];globe::ecefFromLatLon(lat,lon,0,anchor);
+                        // Base on the raised ground (owner 2026-12-21 "Stil height prob": the river bridge sat under the shore):
+                        // ch147 z = base height in tile units, same datum as the ground (CN Tower 0.0659 x 885 m = 58 m,
+                        // Liberty 0.0041 x 927 m = 3.8 m, tmp/landmarks/run/lm_probe), raised by G like trees and buildings.
+                        double anchor[3];globe::ecefFromLatLon(lat,lon,double(t.z)*tm*terrainG_,anchor);
                         const double E[3]={-std::sin(lon),std::cos(lon),0};
                         const double N[3]={-std::sin(lat)*std::cos(lon),-std::sin(lat)*std::sin(lon),std::cos(lat)};
                         const double U[3]={std::cos(lat)*std::cos(lon),std::cos(lat)*std::sin(lon),std::sin(lat)};

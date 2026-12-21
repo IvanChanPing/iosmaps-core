@@ -39,12 +39,14 @@ class BridgeCheckTest {
         if (s.isChecked != on) s.click()
     }
 
-    private fun fly(zoom: Double, bearing: Double, tilt: Double) {
-        // Owner's camera centre (Mercator world 0..1) -> degrees.
-        val lon = 0.2945564 * 360.0 - 180.0
-        val lat = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * 0.3758119))))
+    private fun fly(zoom: Double, bearing: Double, tilt: Double, wx: Double = 0.2945564, wy: Double = 0.3758119) {
+        // Camera centre (Mercator world 0..1) -> degrees. Default = owner's Queensboro camera.
+        val lon = wx * 360.0 - 180.0
+        val lat = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * wy))))
         instrumentation.runOnMainSync { NativeCore.flyTo(lat, lon, zoom, bearing, tilt, 0.0) }
     }
+    // Centre of tile z17 x/y in Mercator world units.
+    private fun tileCentre(x: Int, y: Int) = Pair((x + 0.5) / 131072.0, (y + 0.5) / 131072.0)
 
     private fun recordFailure() {
         runCatching { device.executeShellCommand("screencap -p /sdcard/Download/f-BRIDGE_FAIL.png") }
@@ -73,5 +75,13 @@ class BridgeCheckTest {
         step("3D_TURNED", 25_000)
         fly(17.4, Double.NaN, Double.NaN)
         step("3D_Z17", 25_000)
+        // Owner 2026-12-21 9:19 "Stil height prob" views (3D button still on): East River steel bridge landmark at tile
+        // 17/38601/49276 (zoom 19.97, north up), and the sidewalk trees at 17/38605/49258 (zoom 20.4).
+        val river = tileCentre(38601, 49276)
+        fly(19.97, 0.0, Double.NaN, river.first, river.second)
+        step("RIVER", 30_000)
+        val trees = tileCentre(38605, 49258)
+        fly(20.4, 330.0, Double.NaN, trees.first, trees.second)
+        step("TREES", 25_000)
     }
 }
