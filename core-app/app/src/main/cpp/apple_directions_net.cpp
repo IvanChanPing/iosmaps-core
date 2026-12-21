@@ -4,7 +4,9 @@
 // with iOS's User-Agent and the Content-Type the Python relay sent (urllib's default for a byte body), net.hpp (curl +
 // BoringSSL, peer verified). Logging: "directions ..." lines in the core log (auto-uploaded). Status: phone UNVERIFIED.
 #include "apple_directions.hpp"
+#include "core.hpp"
 #include "diag.hpp"
+#include <cmath>
 #include "net.hpp"
 #include <chrono>
 #include <future>
@@ -48,6 +50,26 @@ Json directions(const Request& request) {
     result["ms"] = ms;
     diag::log("directions %s routes=%zu phonetic=%d ms=%lld", request.mode.c_str(), result["routes"].size(), havePhonetic ? 1 : 0,
               static_cast<long long>(ms));
+    // Route heights (owner 2026-12-21 item 22): each route's polyline + elevationCm to core, so its route line can rise onto the
+    // raised roads. One hook for both callers (NativeCore.directions preview and the nav session). Same doubles as the JSON
+    // Kotlin gets, so markLine finds them by exact lat/lon.
+    for (const auto& r : result["routes"]) {
+        if (!r.is_object() || !r.contains("polyline") || !r.contains("elevationCm")) continue;
+        const auto& pl = r["polyline"];
+        const auto& el = r["elevationCm"];
+        if (!pl.is_array() || !el.is_array() || pl.size() != el.size()) continue;
+        std::vector<double> ll; std::vector<float> metres;
+        ll.reserve(2 * pl.size()); metres.reserve(pl.size());
+        bool ok = true;
+        for (std::size_t i = 0; i < pl.size() && ok; ++i) {
+            const auto& p = pl[i];
+            ok = p.is_array() && p.size() >= 2 && p[0].is_number() && p[1].is_number();
+            if (!ok) break;
+            ll.push_back(p[0].get<double>()); ll.push_back(p[1].get<double>());
+            metres.push_back(el[i].is_number() ? float(el[i].get<double>() / 100.0) : NAN);
+        }
+        if (ok) core::routeHeights(ll, metres);
+    }
     return result;
 }
 }  // namespace iosmaps::core::directions

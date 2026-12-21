@@ -50,7 +50,7 @@ PARTS = [
      [("cpp/core.cpp", r"markPins\[id\] = MarkPinState\{[^}]*height")], None),
     ("route-line", "blue route line (route points' own altitude)",
      r"Logic<md::RouteLineLogic|RouteElevationSource::elevationForCoordinate",
-     [("cpp/core.cpp", r"projectLineWith\([^)]*heights")], None),
+     [("cpp/core.cpp", r"projectLineDegrees\(globeView, ln\.latLon\.data\(\), lineHeights"), ("cpp/apple_directions_net.cpp", r"core::routeHeights\(")], None),
     ("puck", "location dot / navigation puck",
      r"Logic<md::PuckLogic", [("kotlin/com/iosmaps/core/nav/NavMapLayer.kt", r"puck.*elevation")], None),
     ("navigation-camera", "navigation camera framing", r"Logic<md::NavigationLogic",

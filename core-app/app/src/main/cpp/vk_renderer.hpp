@@ -79,6 +79,8 @@ public:
     // App pins / route lines (marks_gpu.hpp, map API for the REA screens): core sets the frame's marks (map-surface pixels,
     // projected with the same camera) before drawTiles; a fade-only frame keeps the last ones (same camera).
     void setMarks(MarkFrame frame) { marksFrame_ = std::move(frame); }
+    // Terrain-on factor G of the last drawn frame (route lines rise by height * G like the raised roads; one frame behind).
+    float terrainG() const { return terrainG_; }
     void markImage(int id, int width, int height, std::vector<std::uint8_t> rgba) { if (marks_) marks_->setImage(id, width, height, std::move(rgba)); }
     void markImageRelease(int id) { if (marks_) marks_->releaseImage(id); }
     std::size_t satelliteBytes() const { return satellite_ ? satellite_->bytes() : 0; }

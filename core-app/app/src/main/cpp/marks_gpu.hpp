@@ -24,7 +24,9 @@ namespace iosmaps::core {
 
 // One frame of marks, in map-surface pixels (y down), already sorted by z (lines, then pins).
 struct MarkFrame {
-    struct Line { std::vector<float> xy; float halfWidth = 0; std::uint32_t argb = 0, hidden = 0; };
+    // depth: one Vulkan depth per xy pair for a route raised onto the raised roads (globe::projectLineDegrees with heights,
+    // owner 2026-12-21 item 22); empty = the ground-ray depth of the depth pass (eye.w), as before.
+    struct Line { std::vector<float> xy, depth; float halfWidth = 0; std::uint32_t argb = 0, hidden = 0; };
     struct Pin {
         float x = 0, y = 0;
         int image = 0;
@@ -57,7 +59,7 @@ public:
 
 private:
     struct Image { int w = 0, h = 0, x = -1, y = -1; std::vector<std::uint8_t> rgba; bool placed = false; };
-    struct Vertex { float x, y, u, v; std::uint32_t rgba; float edge, half; };
+    struct Vertex { float x, y, u, v; std::uint32_t rgba; float edge, half, depth; };   // depth < 0 = ground-ray depth
     struct Draw { VkPipeline pipe; std::uint32_t first, count, tint; };
     struct Slot {
                   std::vector<Draw> draws;

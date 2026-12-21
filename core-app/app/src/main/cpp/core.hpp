@@ -82,5 +82,9 @@ void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, 
              bool ground, int hiddenImage, float hiddenAlpha);
 // markLine: lat/lon pairs, stroke width in pixels, colour ARGB, round caps/joins; higher z on top (pins above all lines).
 void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z, std::uint32_t hidden);
+// routeHeights: one Apple route polyline (lat/lon pairs, the exact doubles of the directions JSON) and each point's height in
+// metres (elevationCm / 100). Kept for the last few routes so markLine can raise a route line onto the raised roads in the
+// terrain-on 3D views (iOS RouteLineLogic + StandardRouteElevationSource 0x1b6b20c0c: the route point's own altitude).
+void routeHeights(const std::vector<double>& latLon, const std::vector<float>& metres);
 void markRemove(std::int64_t id);
 }

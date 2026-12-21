@@ -188,11 +188,19 @@ struct MarkPinState {
     int hiddenImage = 0;
     float hiddenAlpha = 1;
 };
-struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; std::uint32_t hidden = 0; };
+// heights: metres per point from routeHeights (item 22, empty = flat line); heightsLogged = last logged match state.
+struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; std::uint32_t hidden = 0;
+                       std::vector<float> heights; int heightsLogged = -1; };
 float markMinZoom = 15, markLiftPx = 0;
 struct MarkImageState { int w = 0, h = 0; std::shared_ptr<const std::vector<std::uint8_t>> rgba; };
 std::map<std::int64_t, MarkPinState> markPins;
 std::map<std::int64_t, MarkLineState> markLines;
+// Route heights (owner 2026-12-21 "Blu rout lins don't follo roa exact ... Caused by heig", item 22): metres by exact lat/lon
+// for the last kRouteHeightRoutes Apple routes (the directions polyline doubles, which Kotlin hands back unchanged through
+// markLine), so a route line rises onto the raised roads like iOS RouteLineLogic (route point altitude). Guarded by `mutex`.
+constexpr std::size_t kRouteHeightRoutes = 8;
+std::map<std::pair<double, double>, std::pair<float, int>> routeHeightAt;   // point -> (metres, uses by kept routes)
+std::deque<std::vector<std::pair<double, double>>> routeHeightRoutes;
 std::map<int, MarkImageState> markImages;
 std::vector<int> markImageChanges;   // ids set or released since the renderer took them (released = absent from markImages)
 std::uint64_t markVersion = 0;
@@ -2269,13 +2277,30 @@ void renderLoop() {
                 mf.ground = globe::groundDepth(globeView, liftPx);
                 mf.depth = mf.ground.eye[3] > 0;
             }
+            const float lineG = renderer->terrainG();   // item 22: route lines follow the raised roads
+            static std::vector<float> lineHeights;      // render thread only
             mf.lines.reserve(lineSnap.size());
             for (const auto& ln : lineSnap) {
                 MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = ln.argb;
                 o.hidden = ln.hidden;
                 const std::size_t n = ln.latLon.size() / 2;
                 // Allow the round cap and antialias fringe to finish outside the viewport.
-                o.xy = projectLineWith(cam, globeOn, globeView, ln.latLon.data(), n, o.halfWidth + 2.f);
+                // Route heights (item 22): with terrain on (G > 0, last frame's) the line rises by height * G like the
+                // raised roads: the 3D-button view projects each point at that height above WGS84 (its own depth for the
+                // depth pass); the flat 3D view lifts it on screen like map.vert (metres * G * px per metre * sin 45).
+                if (lineG > 0 && ln.heights.size() == n && globeOn) {
+                    lineHeights.resize(n);
+                    for (std::size_t i = 0; i < n; ++i) lineHeights[i] = ln.heights[i] * lineG;
+                    o.xy = globe::projectLineDegrees(globeView, ln.latLon.data(), lineHeights.data(), n, o.halfWidth + 2.f,
+                                                     mf.depth ? &o.depth : nullptr);
+                } else {
+                    o.xy = projectLineWith(cam, globeOn, globeView, ln.latLon.data(), n, o.halfWidth + 2.f);
+                    if (lineG > 0 && ln.heights.size() == n && cam.oblique && o.xy.size() == 2 * n)
+                        for (std::size_t i = 0; i < n; ++i) {
+                            const double ppm = cam.pixelsPerWorld() / (40075016.686 * std::cos(ln.latLon[2 * i] * 3.141592653589793 / 180));
+                            if (!std::isnan(o.xy[2 * i + 1])) o.xy[2 * i + 1] -= float(ln.heights[i] * lineG * ppm * 0.7071067811865475);
+                        }
+                }
                 mf.lines.push_back(std::move(o));
             }
             mf.pins.reserve(pinSnap.size());
@@ -2833,9 +2858,62 @@ void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::u
         markPins.erase(id);
         auto& ln = markLines[id];
         ln.latLon = std::move(latLon); ln.width = widthPx; ln.argb = argb; ln.z = z; ln.hidden = hidden;
+        // Route heights (item 22): each point's metres from the Apple route it came from; points in between (the reveal's
+        // interpolated end) take the index-interpolated value of their known neighbours; no known point = flat (empty).
+        const std::size_t n = ln.latLon.size() / 2;
+        ln.heights.assign(n, NAN);
+        std::size_t known = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto it = routeHeightAt.find({ln.latLon[2 * i], ln.latLon[2 * i + 1]});
+            if (it != routeHeightAt.end()) { ln.heights[i] = it->second.first; ++known; }
+        }
+        if (known == 0) ln.heights.clear();
+        else {
+            std::size_t prev = n;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (std::isnan(ln.heights[i])) continue;
+                if (prev == n) for (std::size_t j = 0; j < i; ++j) ln.heights[j] = ln.heights[i];
+                else for (std::size_t j = prev + 1; j < i; ++j)
+                    ln.heights[j] = ln.heights[prev] + (ln.heights[i] - ln.heights[prev]) * float(j - prev) / float(i - prev);
+                prev = i;
+            }
+            for (std::size_t j = prev + 1; j < n; ++j) ln.heights[j] = ln.heights[prev];
+        }
+        const int state = known == 0 ? 0 : known == n ? 2 : 1;
+        if (state != ln.heightsLogged) {
+            ln.heightsLogged = state;
+            diag::log("mark line %lld route heights matched=%zu/%zu", static_cast<long long>(id), known, n);
+        }
         marksChangedLocked();
     }
     changed.notify_all();
+}
+void routeHeights(const std::vector<double>& latLon, const std::vector<float>& metres) {
+    const std::size_t n = latLon.size() / 2;
+    if (n < 2 || metres.size() != n) return;
+    std::size_t kept = 0;
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        std::vector<std::pair<double, double>> keys;
+        keys.reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!std::isfinite(metres[i])) continue;
+            const std::pair<double, double> k{latLon[2 * i], latLon[2 * i + 1]};
+            auto& v = routeHeightAt[k];
+            v.first = metres[i]; ++v.second;
+            keys.push_back(k);
+        }
+        kept = keys.size();
+        routeHeightRoutes.push_back(std::move(keys));
+        while (routeHeightRoutes.size() > kRouteHeightRoutes) {
+            for (const auto& k : routeHeightRoutes.front()) {
+                const auto it = routeHeightAt.find(k);
+                if (it != routeHeightAt.end() && --it->second.second <= 0) routeHeightAt.erase(it);
+            }
+            routeHeightRoutes.pop_front();
+        }
+    }
+    diag::log("route heights kept points=%zu of %zu", kept, n);
 }
 void markRemove(std::int64_t id) {
     { std::lock_guard<std::mutex> l(mutex); if (markPins.erase(id) + markLines.erase(id)) marksChangedLocked(); }

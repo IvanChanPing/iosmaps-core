@@ -508,18 +508,28 @@ void project(const View& v, double lat, double lon, double h, float& px, float& 
 
 // Used by drawing and taps. globe_check exercises the tilted crossing and offscreen turn.
 std::vector<float> projectLineDegrees(const View& v, const double* latLon, std::size_t count, float margin) {
+    return projectLineDegrees(v, latLon, nullptr, count, margin, nullptr);
+}
+
+std::vector<float> projectLineDegrees(const View& v, const double* latLon, const float* heightM, std::size_t count, float margin,
+                                      std::vector<float>* depth) {
     std::vector<float> xy;
+    if (depth) depth->clear();
     if (count < 2 || !(v.widthPx > 0 && v.heightPx > 0)) return xy;
     xy.reserve(2 * count);
+    if (depth) depth->reserve(count);
     // Clip the centreline before perspective division. Leave room for the stroke at each edge.
     const double sx = 1 + 2 * margin / v.widthPx, sy = 1 + 2 * margin / v.heightPx;
     const V horizon{v.eye[0]/(a*a), v.eye[1]/(a*a), v.eye[2]/(a*a*(1-e2))};
-    struct Point { double x, y, w; std::array<double, 7> distances; };
+    struct Point { double x, y, w; std::array<double, 7> distances; double z; };
     const auto point = [&](std::size_t i) {
-        const V p = ecef(latLon[2*i]*pi/180, latLon[2*i+1]*pi/180);
+        const double h = heightM && std::isfinite(heightM[i]) ? double(heightM[i]) : 0.0;
+        const V p = ecef(latLon[2*i]*pi/180, latLon[2*i+1]*pi/180, h);
         const auto row = [&](int j) { return rowDot(v.viewProj, j, p) + v.viewProj[12+j]; };
         const double x = row(0), y = row(1), z = row(2), w = row(3);
-        return Point{x, y, w, {sx*w+x, sx*w-x, sy*w+y, sy*w-y, z, w-z, dot(horizon, p)-1}};
+        // Horizon test stays on the ground under the point: a raised point is hidden exactly when its ground point is.
+        const V g = h != 0 ? ecef(latLon[2*i]*pi/180, latLon[2*i+1]*pi/180) : p;
+        return Point{x, y, w, {sx*w+x, sx*w-x, sy*w+y, sy*w-y, z, w-z, dot(horizon, g)-1}, z};
     };
     Point from = point(0);
     bool connected = false;
@@ -537,10 +547,11 @@ std::vector<float> projectLineDegrees(const View& v, const double* latLon, std::
         const auto append = [&](double t) {
             xy.push_back(float((1 + mix(from.x, to.x, t)/w(t))*v.widthPx/2));
             xy.push_back(float((1 + mix(from.y, to.y, t)/w(t))*v.heightPx/2));
+            if (depth) depth->push_back(float(mix(from.z, to.z, t)/w(t)));
         };
         if (lo <= hi && w(lo) > 0 && w(hi) > 0) {
             if (!connected || lo > 0) {
-                if (!xy.empty()) xy.insert(xy.end(), {NAN, NAN});
+                if (!xy.empty()) { xy.insert(xy.end(), {NAN, NAN}); if (depth) depth->push_back(NAN); }
                 append(lo);
             }
             append(hi);

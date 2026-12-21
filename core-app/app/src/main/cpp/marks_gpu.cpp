@@ -89,13 +89,14 @@ bool VkMarks::init(VkRenderPass renderPass, const std::uint32_t* vs, std::size_t
         stages[i].module = modules.m[i]; stages[i].pName = "main";
     }
     VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    const VkVertexInputAttributeDescription attrs[4] = {
+    const VkVertexInputAttributeDescription attrs[5] = {
         {0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, x)},
         {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, u)},
         {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Vertex, rgba)},
-        {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, edge)}};
+        {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, edge)},
+        {4, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, depth)}};
     VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vin.vertexBindingDescriptionCount = 1; vin.pVertexBindingDescriptions = &binding; vin.vertexAttributeDescriptionCount = 4; vin.pVertexAttributeDescriptions = attrs;
+    vin.vertexBindingDescriptionCount = 1; vin.pVertexBindingDescriptions = &binding; vin.vertexAttributeDescriptionCount = 5; vin.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO}; vp.viewportCount = 1; vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -210,29 +211,35 @@ void VkMarks::addLine(std::vector<Vertex>& out, const MarkFrame::Line& line, con
     const float e = line.halfWidth + 0.5f;   // geometry reaches 0.5 px past the stroke for the anti-aliased edge
     const std::uint32_t c = premultiplied(line.argb);
     const float wu = (kWhite * 0.5f) / kSheet, wv = (kWhite * 0.5f) / kSheet;   // centre of the white block
-    const auto vert = [&](float x, float y, float edge) { out.push_back({x, y, wu, wv, c, edge, e}); };
+    // Raised route (line.depth, one per xy pair): each vertex carries its point's depth; z/w is affine in screen space, so
+    // the rasterizer's interpolation along a segment is exact. -1 = the ground-ray depth of marks.frag, as before.
+    const bool raised = line.depth.size() * 2 == line.xy.size();
+    const auto dAt = [&](std::size_t pair) { const float d = raised ? line.depth[pair] : -1.f; return std::isfinite(d) ? d : -1.f; };
+    const auto vert = [&](float x, float y, float edge, float d) { out.push_back({x, y, wu, wv, c, edge, e, d}); };
     const int discSegments = std::clamp(int(std::ceil(e * 1.5f)) + 8, 8, 32);
-    const auto disc = [&](float x, float y) {
+    const auto disc = [&](float x, float y, float d) {
         for (int i = 0; i < discSegments; ++i) {
             const float a0 = 6.2831853f * i / discSegments, a1 = 6.2831853f * (i + 1) / discSegments;
-            vert(x, y, 0.f);
-            vert(x + e * std::cos(a0), y + e * std::sin(a0), e);
-            vert(x + e * std::cos(a1), y + e * std::sin(a1), e);
+            vert(x, y, 0.f, d);
+            vert(x + e * std::cos(a0), y + e * std::sin(a0), e, d);
+            vert(x + e * std::cos(a1), y + e * std::sin(a1), e, d);
         }
     };
     const auto& p = line.xy;
     for (std::size_t i = 0; i + 1 < p.size(); i += 2) {
         const float ax = p[i], ay = p[i + 1];
         if (std::isnan(ax) || std::isnan(ay)) continue;
-        disc(ax, ay);   // round join / round cap
+        const float da = dAt(i / 2);
+        disc(ax, ay, da);   // round join / round cap
         if (i + 3 >= p.size()) break;
         const float bx = p[i + 2], by = p[i + 3];
         if (std::isnan(bx) || std::isnan(by)) continue;
+        const float db = dAt(i / 2 + 1);
         const float dx = bx - ax, dy = by - ay, len = std::sqrt(dx * dx + dy * dy);
         if (len < 1e-3f) continue;
         const float nx = -dy / len * e, ny = dx / len * e;
-        vert(ax + nx, ay + ny, e); vert(bx + nx, by + ny, e); vert(bx - nx, by - ny, -e);
-        vert(ax + nx, ay + ny, e); vert(bx - nx, by - ny, -e); vert(ax - nx, ay - ny, -e);
+        vert(ax + nx, ay + ny, e, da); vert(bx + nx, by + ny, e, db); vert(bx - nx, by - ny, -e, db);
+        vert(ax + nx, ay + ny, e, da); vert(bx - nx, by - ny, -e, db); vert(ax - nx, ay - ny, -e, da);
     }
 }
 
@@ -248,7 +255,7 @@ void VkMarks::addPin(std::vector<Vertex>& out, const MarkFrame::Pin& pin) const 
     const float rad = pin.rotationDeg * 0.017453293f, cs = std::cos(rad), sn = std::sin(rad);   // clockwise on screen (y down)
     const float u0 = float(img.x) / kSheet, v0 = float(img.y) / kSheet, u1 = float(img.x + img.w) / kSheet, v1 = float(img.y + img.h) / kSheet;
     const auto vert = [&](float lx, float ly, float u, float v) {
-        out.push_back({pin.x + lx * cs - ly * sn, pin.y + (lx * sn + ly * cs) * pin.squash, u, v, tint, 0.f, 0.f});
+        out.push_back({pin.x + lx * cs - ly * sn, pin.y + (lx * sn + ly * cs) * pin.squash, u, v, tint, 0.f, 0.f, -1.f});
     };
     vert(x0, y0, u0, v0); vert(x1, y0, u1, v0); vert(x1, y1, u1, v1);
     vert(x0, y0, u0, v0); vert(x1, y1, u1, v1); vert(x0, y1, u0, v1);

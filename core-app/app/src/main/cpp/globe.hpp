@@ -111,4 +111,8 @@ void ecefFromLatLon(double lat, double lon, double h, double out[3]);
 void project(const View&, double lat, double lon, double h, float& px, float& py, bool& visible);
 // Ground polyline in degrees -> clipped pixel pairs, NaN pairs separate visible runs.
 std::vector<float> projectLineDegrees(const View&, const double* latLon, std::size_t count, float margin);
+// Same, with each point raised `heightM[i]` metres above WGS84 (null = all 0). `depth` (if not null) gets one Vulkan depth
+// (clip z / w) per output pair, NaN on the NaN separators: route lines on the raised roads (owner 2026-12-21 item 22).
+std::vector<float> projectLineDegrees(const View&, const double* latLon, const float* heightM, std::size_t count, float margin,
+                                      std::vector<float>* depth);
 }  // namespace iosmaps::core::globe
