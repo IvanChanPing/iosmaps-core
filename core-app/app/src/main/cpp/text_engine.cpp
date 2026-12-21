@@ -140,10 +140,11 @@ std::shared_ptr<const ShieldRecipe> shieldRecipe(JNIEnv* e,const std::string& pa
 // Item 9 (owner 2026-12-21 "icons decoded in Kotlin"): phone builds 56/58 spent 6.4 s of tile-worker time on 154 Kotlin
 // BitmapRegionDecoder crops (max 321 ms), because a PNG region decode reads the sheet from its top every time. Here a sheet
 // (POI icons 2048x1772, shield pages) is decoded ONCE with the NDK AImageDecoder (as satellite.cpp), unpremultiplied RGBA,
-// every later icon is a row copy, and a sheet idle for 3 s is freed again (decoded POI sheet = 14.5 MB, not kept all session).
+// every later icon is a row copy. Sheets stay decoded until onTrimMemory (trimTextCaches): the first version freed a sheet
+// idle for 3 s, and emulator run 50802634601 then re-decoded the POI sheet 10 times (15 decodes, 3.5 s); POI sheet = 14.5 MB.
 // Invocation: word() artwork misses on tile workers; trimTextCaches. Contract: crop bytes = straight RGBA like getPixels gave.
 struct ArtworkSheet { int width=0,height=0;std::vector<std::uint8_t> rgba;std::chrono::steady_clock::time_point used; };
-std::mutex sheetMutex;std::condition_variable sheetWake;std::map<std::string,ArtworkSheet> sheets;bool sheetReaper=false;
+std::mutex sheetMutex;std::map<std::string,ArtworkSheet> sheets;
 std::size_t releaseIdleSheets(bool all){   // sheetMutex held
     std::size_t freed=0;const auto now=std::chrono::steady_clock::now();
     for(auto& [file,sheet]:sheets)if(!sheet.rgba.empty()&&(all||now-sheet.used>std::chrono::seconds(3))){
@@ -152,8 +153,6 @@ std::size_t releaseIdleSheets(bool all){   // sheetMutex held
 }
 std::vector<std::uint8_t> cropArtwork(const std::string& file,int x,int y,int w,int h){
     std::unique_lock<std::mutex> lock(sheetMutex);
-    if(!sheetReaper){sheetReaper=true;std::thread([]{std::unique_lock<std::mutex> guard(sheetMutex);
-        for(;;){sheetWake.wait_for(guard,std::chrono::seconds(2));releaseIdleSheets(false);}}).detach();}
     auto& sheet=sheets[file];
     if(sheet.rgba.empty()){const auto start=std::chrono::steady_clock::now();
         if(!artworkAssets)throw std::runtime_error("artwork assets unavailable");

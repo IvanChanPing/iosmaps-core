@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 19:55 — Fix for the faster place icons: the icon sheet now stays unpacked instead of being unpacked again every few seconds.
 - 2026-12-21 19:40 — Street names on the detailed (dark grey) streets now look like iPhone: white letters with a dark grey edge, instead of grey letters with a white edge.
 - 2026-12-21 19:05 — The ground on the zoomed-out globe fills in faster: ground pieces now download three at a time instead of one after another.
 - 2026-12-21 18:45 — Map tiles load faster: up to 6 tiles now download at the same time instead of 3, the same as iPhone apps get by default.
