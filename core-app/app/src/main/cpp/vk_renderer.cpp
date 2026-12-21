@@ -1045,9 +1045,15 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
         for (int z : levels) nearest = std::min(nearest, std::abs(z - id.key.z));
         return nearest > 2;
     };
+    // Distance from the view centre to the tile's NEAREST EDGE (0 when the view centre is inside the tile), in half-screens.
+    // Item 6 (phone fb2e89f): measuring to the tile CENTRE called coarse tiles "far" while the camera sat inside them
+    // (12/947/1647 base at zoom 16.07: centre ~8 half-screens away) -> dropped 60 frames after the gap filled and reloaded
+    // from disk on the next gap, 241 of 429 evicted tiles came back (up to 8x). MapLibre/deck.gl judge by tile bounds.
     const auto distance = [&](const TileId& id) {
         const double n = std::ldexp(1.0, id.key.z);
-        const double dx = std::abs((id.key.x + .5) / n - camera_.cx), dy = std::abs((id.key.y + .5) / n - camera_.cy);
+        const auto edge = [](double c, double lo, double hi) { return c < lo ? lo - c : (c > hi ? c - hi : 0.0); };
+        const double dx = edge(camera_.cx, id.key.x / n, (id.key.x + 1.0) / n),
+                     dy = edge(camera_.cy, id.key.y / n, (id.key.y + 1.0) / n);
         return std::max(halfW > 0 ? dx / halfW : 0., halfH > 0 ? dy / halfH : 0.);
     };
     std::size_t drawn[kMeshLayers] = {}, limit[kMeshLayers] = {};

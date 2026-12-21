@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 19:55 — Less reloading while you move around: big background map pieces that are still under the screen are no longer thrown away and fetched again every half second.
 - 2026-12-21 19:30 — Grass and parks in 3D-city areas (like Amsterdam) now use the same deeper green as iPhone, because the map now picks colours the way iPhone does in its 3D city look.
 - 2026-12-21 18:40 — Streets and bridges no longer vanish in places like Rehoboth Beach: the map now switches to the 3D city look only where Apple marks the area as a detailed city (like iPhone), and everywhere else keeps the normal streets.
 - 2026-12-21 16:16 — 3D trees are back to their right size (they had become too big earlier today, most of all in Amsterdam); landmarks like bridges keep their real size.
