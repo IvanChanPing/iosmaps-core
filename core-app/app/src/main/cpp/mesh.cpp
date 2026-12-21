@@ -955,7 +955,8 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 9;   // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
+constexpr std::uint32_t kVersion = 10;  // 10 (2026-12-21): 512ccab (reverted) gave many tiles the same downloaded bytes; every cache < 10 may hold a wrong tile
+                                         // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
                                          // 8 (2026-12-21): footprints are triangles grouped per culling cell; kind-3 caches < 8 hold stencil fans
 struct Header {
     char magic[4];
@@ -1126,7 +1127,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     Reader r{bytes.data(), bytes.size()};
     Header h{};
     if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
-    if (h.kind == 6 && h.version < 9) { error = "kind-6 cache before v9 (labels matched with GroundMode 0)"; return false; }
+    if (h.version < 10) { error = "cache before v10 (512ccab era: may hold another tile's data)"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
     const std::uint64_t need = std::uint64_t{h.vertices} * sizeof(MeshVertex) + (kind == 2 || kind == 6 ? 4 + std::uint64_t{h.vertices} * 4 : 0) +

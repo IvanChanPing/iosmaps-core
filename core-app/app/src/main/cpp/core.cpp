@@ -167,7 +167,7 @@ void satelliteWorker();            // satellite imagery worker, defined after la
 std::string cacheDir;              // <app cache>/tiles; empty = disk cache off. Set in start() before any worker exists.
 // Per-second pipeline counters (guarded by mutex; the render thread logs and resets them).
 struct Counters {
-    unsigned long long fetchStarted = 0, fetchShared = 0, fetched = 0, fetchBytes = 0, fetchFailed = 0;
+    unsigned long long fetchStarted = 0, fetched = 0, fetchBytes = 0, fetchFailed = 0;
     unsigned long long diskHits = 0, diskMisses = 0, diskBad = 0, diskWrites = 0, diskWriteBytes = 0, diskWriteFails = 0;
     unsigned long long builds = 0, duplicateBuilds = 0, loads = 0, restyles = 0, staleDropped = 0;
     double fetchMsMax = 0, buildMsMax = 0, loadMsMax = 0, restyleMsMax = 0;
@@ -605,23 +605,6 @@ bool dropTextJob(const Job& job) {
     return true;
 }
 
-// Item 10 (owner 2026-12-21, phone logs: 10-15% of fetches repeated the same tile+style within 2 s): layers 5 and 6
-// both use svc.geolines (style 66, tilesetFor), so each tile was downloaded twice. One download per request URL
-// (tileset + style + z/x/y): a layer asking for a URL already downloading waits in fetchWaiters and gets the same
-// bytes; a URL downloaded in the last kFetchReuseSeconds is reused from recentFetches. Both guarded by mutex.
-constexpr double kFetchReuseSeconds = 10.0;
-std::map<std::string, std::vector<Job>> fetchWaiters;                              // URL in flight -> other layers' jobs
-std::map<std::string, std::pair<Raw, Clock::time_point>> recentFetches;            // URL -> bytes, when downloaded
-
-// Under mutex: hand downloaded bytes to a waiting/reusing job and queue its one build (same as the owner's path).
-void giveRaw(const Job& w, const Raw& raw) {
-    if (w.id.revision != serviceRevision) { store[w.id].work = Work::None; ++counters.staleDropped; return; }
-    Entry& we = store[w.id];
-    we.raw = raw;
-    we.work = Work::Build;
-    localJobs.push_back({w.id, Work::Build, -1, nullptr});
-}
-
 // Network worker (kFetchThreads): downloads one wanted tile, then hands the bytes to a local worker for the one build.
 void netWorker() {
     pthread_setname_np(pthread_self(), "core-net");
@@ -635,40 +618,11 @@ void netWorker() {
             if (!next) continue;
             job = *next;
             svc = service;
+            ++counters.fetchStarted;
         }
-        std::string flightKey;   // set once this worker owns the download of request.url
-        // Under mutex: the other layers that waited on this download.
-        const auto takeWaiters = [&flightKey] {
-            std::vector<Job> w;
-            if (flightKey.empty()) return w;
-            const auto it = fetchWaiters.find(flightKey);
-            if (it != fetchWaiters.end()) { w = std::move(it->second); fetchWaiters.erase(it); }
-            return w;
-        };
         try {
             const apple::Tileset& set = tilesetFor(*svc, job.id.layer);
             const auto request = apple::tileRequest(set, job.id.key.z, static_cast<int>(job.id.key.x), static_cast<int>(job.id.key.y));
-            {
-                std::unique_lock<std::mutex> l(mutex);
-                const auto now = Clock::now();
-                for (auto it = recentFetches.begin(); it != recentFetches.end();)
-                    it = std::chrono::duration<double>(now - it->second.second).count() > kFetchReuseSeconds ? recentFetches.erase(it) : std::next(it);
-                if (const auto rec = recentFetches.find(request.url); rec != recentFetches.end()) {
-                    giveRaw(job, rec->second.first);
-                    ++counters.fetchShared;
-                    l.unlock();
-                    changed.notify_all();
-                    continue;
-                }
-                if (const auto fl = fetchWaiters.find(request.url); fl != fetchWaiters.end()) {
-                    fl->second.push_back(job);   // Entry.work stays Fetch, so admission never queues it twice
-                    ++counters.fetchShared;
-                    continue;
-                }
-                fetchWaiters[request.url];
-                flightKey = request.url;
-                ++counters.fetchStarted;
-            }
             char what[64];
             std::snprintf(what, sizeof what, "tile %d/%u/%u style %d", job.id.key.z, job.id.key.x, job.id.key.y, set.style);
             const auto f0 = Clock::now();
@@ -679,17 +633,8 @@ void netWorker() {
             };
             auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, cancelled);
             std::unique_lock<std::mutex> l(mutex);
-            const auto waiters = takeWaiters();
             Entry& e = store[job.id];
-            if (r.cancelled || job.id.revision != serviceRevision) {
-                e.work = Work::None;
-                ++counters.staleDropped;
-                // The owner stopped being wanted; a waiting layer may still be wanted -> back on the queue for its own fetch.
-                for (const Job& w : waiters) netJobs.push_back(w);
-                l.unlock();
-                if (!waiters.empty()) changed.notify_all();
-                continue;
-            }
+            if (r.cancelled || job.id.revision != serviceRevision) { e.work = Work::None; ++counters.staleDropped; continue; }
             if (r.status == 200) {
                 counters.fetchBytes += r.body.size();
                 ++counters.fetched;
@@ -697,14 +642,11 @@ void netWorker() {
                 e.raw = std::make_shared<const std::vector<std::uint8_t>>(std::move(r.body));
                 e.work = Work::Build;
                 localJobs.push_back({job.id, Work::Build, -1, nullptr});
-                for (const Job& w : waiters) giveRaw(w, e.raw);
-                recentFetches[request.url] = {e.raw, Clock::now()};
                 tileLine = std::string("last tile ") + what + " " + std::to_string(e.raw->size()) + " B";
                 l.unlock();
                 changed.notify_all();
             } else if (refusedStatus(r.status)) {
                 e.work = Work::None;   // tried again with a fresh manifest and token
-                for (const Job& w : waiters) store[w.id].work = Work::None;   // re-queued by admission after the refresh
                 manifestRefreshWanted = true;
                 l.unlock();
                 diag::log("tile refused %d times in a row (last HTTP %ld); fetching a fresh manifest and token",
@@ -713,15 +655,13 @@ void netWorker() {
             } else {
                 e.work = Work::None;
                 e.failed = true;
-                for (const Job& w : waiters) { Entry& we = store[w.id]; we.work = Work::None; we.failed = true; }   // same URL, same answer
                 ++counters.fetchFailed;
                 l.unlock();
-                diag::log("tile %s failed HTTP %ld %s (%zu waiting layers)", tileName(job.id).c_str(), r.status, r.error.c_str(), waiters.size());
+                diag::log("tile %s failed HTTP %ld %s", tileName(job.id).c_str(), r.status, r.error.c_str());
             }
         } catch (const std::exception& ex) {
             diag::log("ERROR tile %s fetch: %s", tileName(job.id).c_str(), ex.what());
             std::lock_guard<std::mutex> l(mutex);
-            for (const Job& w : takeWaiters()) { Entry& we = store[w.id]; we.work = Work::None; we.failed = true; }
             Entry& e = store[job.id];
             e.work = Work::None;
             e.failed = true;
@@ -2403,9 +2343,9 @@ void renderLoop() {
                 localQ = localJobs.size();
                 textQ = textPending.size();
             }
-            diag::log("loading net queue=%zu local queue=%zu fetch started=%llu shared=%llu done=%llu KB=%.0f failed=%llu ms max=%.0f disk hit=%llu "
+            diag::log("loading net queue=%zu local queue=%zu fetch started=%llu done=%llu KB=%.0f failed=%llu ms max=%.0f disk hit=%llu "
                       "miss=%llu bad=%llu write=%llu KB=%.0f fail=%llu builds=%llu duplicate=%llu ms max=%.0f loads=%llu ms max=%.0f "
-                      "restyles=%llu ms max=%.1f stale dropped=%llu text pending=%zu", netQ, localQ, c.fetchStarted, c.fetchShared, c.fetched, c.fetchBytes / 1024.0,
+                      "restyles=%llu ms max=%.1f stale dropped=%llu text pending=%zu", netQ, localQ, c.fetchStarted, c.fetched, c.fetchBytes / 1024.0,
                       c.fetchFailed, c.fetchMsMax, c.diskHits, c.diskMisses, c.diskBad, c.diskWrites, c.diskWriteBytes / 1024.0,
                       c.diskWriteFails, c.builds, c.duplicateBuilds, c.buildMsMax, c.loads, c.loadMsMax, c.restyles, c.restyleMsMax,
                       c.staleDropped, textQ);

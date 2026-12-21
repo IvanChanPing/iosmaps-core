@@ -4,12 +4,12 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 13:14 — Undone: the "download each tile once" change. It gave many map pieces the same data, so zooming in showed a different place and roads went missing. Tiles saved while it was in place are thrown away and loaded again.
 - 2026-12-21 13:08 — Flyover works again: when the phone cleared the app's cache while the map was open, Flyover stopped loading and map tiles stopped saving; both now recreate their folders and keep going.
 - 2026-12-21 13:05 — Fix for the faster place icons: the icon sheet now stays unpacked instead of being unpacked again every few seconds.
 - 2026-12-21 13:04 — Street names on the detailed (dark grey) streets now look like iPhone: white letters with a dark grey edge, instead of grey letters with a white edge.
 - 2026-12-21 12:54 — The ground on the zoomed-out globe fills in faster: ground pieces now download three at a time instead of one after another.
 - 2026-12-21 12:51 — Map tiles load faster: up to 6 tiles now download at the same time instead of 3, the same as iPhone apps get by default.
-- 2026-12-21 12:45 — Map tiles that two map layers both need are now downloaded once instead of twice, so tiles show up sooner and use less data.
 - 2026-12-21 12:39 — Place icons and highway signs appear faster: each icon sheet is now unpacked once instead of once per icon (the phone was spending several seconds per session on this).
 - 2026-12-21 12:36 — Behind the scenes: every frame that arrives late now records where the time went, so stutters while moving the map can be tracked down.
 - 2026-12-21 12:35 — Smoother panning and zooming: working out where map names go now happens in the background instead of on the drawing step, so moving the map no longer waits for it.
