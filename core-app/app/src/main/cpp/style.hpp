@@ -43,7 +43,9 @@ public:
     // Purpose: reuse the retained native road-text eligibility contract, including absent=true predicates.
     // Invocation: tile-worker label preparation and Actions real-tile checks. Contract: first/end ranges for91/123,
     // component0/non-alternate PID120 minimum rank; upper252 means unbounded. No geometry or glyph work.
-    std::array<float,2> labelBounds(int style, const Attrs& attrs) const;
+    // onMeshRoad (item 2, 2026-12-21): VectorKit LineLabelFeature::roadMetricsForZ 0x1b6a37994 checks the style's PID91 only
+    // when isOnMeshRoad() 0x1b6a561a4 (vtable slot 0x158) is false; names on DaVinci mesh roads (our layer 6, style 66) skip it.
+    std::array<float,2> labelBounds(int style, const Attrs& attrs, bool onMeshRoad = false) const;
     // Owner 2026-12-21 "Fix" (VectorKit LabelStyle::updateZoomInvariantStyles 0x1b690cfc0 -> getZoomRange 0x1b6901744 over
     // PID 0x5b): point-label zoom range = first zoom where PID91 is on .. last on + 1 (absent = on, same contract as
     // labelBounds); upper 252 = unbounded. iOS takes max with the feature's own min zoom (Label::layoutForStaging +0x318).

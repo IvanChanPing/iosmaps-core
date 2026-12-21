@@ -424,8 +424,11 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
         if(source.text.empty())continue;
         dest.minZoom=source.minZoom;
         if(!source.point){
-            std::string intervalKey=std::to_string(source.style);for(auto [k,v]:attrs)intervalKey+=":"+std::to_string(k)+"="+std::to_string(v);
-            bool made=false;const auto interval=roadIntervals.get(intervalKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->labelBounds(source.style,attrs));},made);
+            // Item 2: raised-road (DaVinci mesh road, kind 6) names skip the road style's PID91, like iOS isOnMeshRoad; without it
+            // every style-66 name ended at z16 (7th Ave style 10014 [11,16)) and the 3D view drew no road names (emulator 50829762508).
+            const bool onMeshRoad=mesh.kind==6;
+            std::string intervalKey=std::string(onMeshRoad?"m:":"")+std::to_string(source.style);for(auto [k,v]:attrs)intervalKey+=":"+std::to_string(k)+"="+std::to_string(v);
+            bool made=false;const auto interval=roadIntervals.get(intervalKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->labelBounds(source.style,attrs,onMeshRoad));},made);
             dest.minZoom=std::max(dest.minZoom,(*interval)[0]);dest.endZoom=(*interval)[1];
         }else{   // point labels: style PID91 zoom range (Sheet::visibleBounds), max with the tile's own min zoom (attr 85)
             std::string visibleKey="v:"+std::to_string(source.style);for(auto [k,v]:attrs)visibleKey+=":"+std::to_string(k)+"="+std::to_string(v);

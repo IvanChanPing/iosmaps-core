@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 15:42 — Street names are back in the 3D view: when zoomed in with the 3D button on, road names (like 7th Ave) now show along the raised roads like on iPhone, instead of disappearing past a certain zoom.
 - 2026-12-21 14:59 — Fix for the new building colours: in busy areas like Manhattan about a third of the buildings still showed their old mixed tints when zoomed out a little; now every building uses the iPhone colours.
 - 2026-12-21 14:42 — Less work while zooming: map pieces that were just loaded are no longer thrown away and loaded again a moment later, which kept the phone busy (and warm) during zooms.
 - 2026-12-21 14:35 — 3D landmarks (bridges, towers) and 3D trees are now their real size: they were drawn too small the further from the equator you are (about a quarter too small in New York). Bridges now reach down to the water like on iPhone instead of floating above it.

@@ -421,11 +421,11 @@ Attrs Sheet::textAttributes(const Attrs& attrs){
     set(65612,true);set(65594,false);set(65542,true);return line;
 }
 
-std::array<float,2> Sheet::labelBounds(int style,const Attrs& attrs) const {
+std::array<float,2> Sheet::labelBounds(int style,const Attrs& attrs,bool onMeshRoad) const {
     if(style<0)return {252,252};
     std::uint32_t visible=0,text=0;
     for(int z=0;z<24;++z){const auto v=resolve(style,attrs,z);
-        if(!v.has(91)||v.integer(91))visible|=1u<<z;
+        if(onMeshRoad||!v.has(91)||v.integer(91))visible|=1u<<z;
         if(!v.has(123)||v.integer(123))text|=1u<<z;
     }
     const auto first=[](std::uint32_t mask){for(int z=0;z<24;++z)if(mask&(1u<<z))return float(z);return 252.f;};
