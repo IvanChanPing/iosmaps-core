@@ -11,6 +11,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace iosmaps::core {
@@ -1080,6 +1081,19 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
     }
     const std::string tmp = path + ".tmp";
     std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f && errno == ENOENT) {
+        // The cache folder vanished while the app ran (phone CPH2583 2026-12-21: "open .../cache/tiles/...: ENOENT" bursts;
+        // developer.android.com app-specific storage: the system may delete cache files to recover space). Make the
+        // folder (and its parent, the app cache) again and retry once.
+        const auto s = path.find_last_of('/');
+        if (s != std::string::npos && s > 0) {
+            const std::string dir = path.substr(0, s);
+            const auto p = dir.find_last_of('/');
+            if (p != std::string::npos && p > 0) mkdir(dir.substr(0, p).c_str(), 0700);
+            mkdir(dir.c_str(), 0700);
+        }
+        f = std::fopen(tmp.c_str(), "wb");
+    }
     if (!f) { error = "open " + tmp + ": " + std::strerror(errno); return false; }
     const bool wrote = std::fwrite(w.bytes.data(), 1, w.bytes.size(), f) == w.bytes.size();
     const bool synced = wrote && std::fflush(f) == 0 && fsync(fileno(f)) == 0;

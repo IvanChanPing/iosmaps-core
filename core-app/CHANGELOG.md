@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 13:08 — Flyover works again: when the phone cleared the app's cache while the map was open, Flyover stopped loading and map tiles stopped saving; both now recreate their folders and keep going.
 - 2026-12-21 13:05 — Fix for the faster place icons: the icon sheet now stays unpacked instead of being unpacked again every few seconds.
 - 2026-12-21 13:04 — Street names on the detailed (dark grey) streets now look like iPhone: white letters with a dark grey edge, instead of grey letters with a white edge.
 - 2026-12-21 12:54 — The ground on the zoomed-out globe fills in faster: ground pieces now download three at a time instead of one after another.

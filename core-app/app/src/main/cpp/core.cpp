@@ -1042,7 +1042,17 @@ std::vector<std::uint8_t> readWholeFile(const std::string& path) {
 void writeWholeFile(const std::string& path, const std::vector<std::uint8_t>& bytes) {
     if (path.empty()) return;
     const std::string tmp = path + ".tmp";
-    { std::ofstream out(tmp, std::ios::binary); out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())); if (!out) return; }
+    {
+        std::ofstream out(tmp, std::ios::binary);
+        if (!out && cacheDir.size() && path.compare(0, cacheDir.size(), cacheDir) == 0) {
+            // The cache folder can vanish while the app runs (see writeMeshFile in mesh.cpp): make it again, retry once.
+            const auto p = cacheDir.find_last_of('/');
+            if (p != std::string::npos && p > 0) mkdir(cacheDir.substr(0, p).c_str(), 0700);
+            mkdir(cacheDir.c_str(), 0700);
+            out.open(tmp, std::ios::binary);
+        }
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())); if (!out) return;
+    }
     std::rename(tmp.c_str(), path.c_str());
 }
 

@@ -348,7 +348,15 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
         if (memoAt != null) log("EMPTY-FLIP $name was empty, now ${body.size} B (${r.proto})")
         noteGood(label, body.size, "network ${r.proto} ${ms}ms")
         emptyMemo.remove(name)
-        val tmp = File(rawDir, "$name.tmp"); tmp.writeBytes(body); tmp.renameTo(f)
+        // Item 16 (owner 2026-12-21 "flyover not working"): phone CPH2583 logged 1135 "flyover tile ... FAILED
+        // FileNotFoundException .../cache/flyover-r3d/<name>.tmp: ENOENT" and drew nothing: the cache folder had vanished
+        // (Android may delete cache files to recover space, developer.android.com app-specific storage) and this write
+        // threw away a tile that had downloaded fine. Now: make the folder again before writing; a failed cache write only
+        // costs the cache, never the tile.
+        try {
+            rawDir.mkdirs()
+            val tmp = File(rawDir, "$name.${Thread.currentThread().id}.tmp"); tmp.writeBytes(body); if (!tmp.renameTo(f)) tmp.delete()
+        } catch (e: IOException) { log("raw cache write failed $name: ${e.javaClass.simpleName} ${e.message}") }
         if (nRawWrite.incrementAndGet() % 64 == 0) trimRawCache()
         return Fetched(h, body, r.code, r.proto, ms)
     }
@@ -668,6 +676,7 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
             bb.putInt(t.splatGroups.size); bb.asFloatBuffer().put(t.splatGroups); bb.position(bb.position() + t.splatGroups.size * 4)
             bb.putInt(t.layers.size); for (h in t.layers) bb.putInt(h)
             check(bb.position() == size) { "mesh cache size mismatch ${bb.position()} != $size" }
+            meshDir.mkdirs()   // the cache folder can vanish while the app runs (see appleTileInfo)
             val tmp = File(meshDir, f.name + "." + Thread.currentThread().id + ".tmp")
             tmp.writeBytes(bb.array()); if (!tmp.renameTo(f)) tmp.delete()
             if (nMeshWrite.incrementAndGet() % 32 == 0) trimMeshCache()
