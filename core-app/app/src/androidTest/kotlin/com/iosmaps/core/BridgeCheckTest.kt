@@ -93,6 +93,11 @@ class BridgeCheckTest {
         // 52.3580,4.8686, iOS z19 = our 18.0, north up, 3D tilt kept): do the trees stand on the grass like iOS.
         fly(18.0, 0.0, Double.NaN, 0.5135239, 0.3286933)
         step("VONDEL_3D", 30_000)
+        // Item 4 (#20 missing bridge, 2026-12-21): owner's Rehoboth DE 3D camera from the phone log (build 70b92ca
+        // t=1159483483 gesture end centre 0.2913941,0.3832342, zoom 16.35, camera view pitch 45 bearing 14): Route 1
+        // bridge over the canal and every street were missing although the style-66 tiles uploaded with road batches.
+        fly(16.35, 14.0, 45.0, 0.2913941, 0.3832342)
+        step("REHOBOTH_3D", 30_000)
         // Owner 2026-12-21 9:19 (01:19 UTC) "Stil height prob" views, exact cameras from the phone's uploaded log
         // (gesture end / camera view lines, build bbfddda): the Queensboro Bridge landmark over the East River
         // (centre 0.2945137,0.3759766, zoom 19.974, heading -32, tilt 74) and the sidewalk trees

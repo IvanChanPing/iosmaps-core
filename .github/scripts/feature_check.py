@@ -108,7 +108,7 @@ def bridge(cap):
                             "com.iosmaps.core.test/androidx.test.runner.AndroidJUnitRunner", timeout=900)
             (cap / "instrument.txt").write_bytes(out)
             failed = code != 0 or b"FAILURES!!!" in out or b"OK (1 test)" not in out
-            for step in ("START", "FLAT", "SHIELDS_Z10", "SHIELDS_Z11", "POI_Z18", "FLAT2", "3D", "3D_TURNED", "3D_Z17", "TIMESSQ_3D", "VONDEL_3D", "RIVER", "TREES", "VILLAGE_TREES", "QB_3DBUTTON", "FAIL"):
+            for step in ("START", "FLAT", "SHIELDS_Z10", "SHIELDS_Z11", "POI_Z18", "FLAT2", "3D", "3D_TURNED", "3D_Z17", "TIMESSQ_3D", "VONDEL_3D", "REHOBOTH_3D", "RIVER", "TREES", "VILLAGE_TREES", "QB_3DBUTTON", "FAIL"):
                 run(f"adb pull /sdcard/Download/f-BRIDGE_{step}.png capture/f-BRIDGE_{step}.png")
             code_xml, xml = run("adb exec-out run-as com.iosmaps.core cat files/f-FAIL.xml")
             if code_xml == 0 and xml.startswith(b"<?xml"):
