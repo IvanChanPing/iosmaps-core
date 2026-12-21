@@ -1800,7 +1800,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             for(const auto& l:live)if(l.item->paintStage==paintStage)drawTrees(l,[&](const iosmaps::TreeInstance& t,double n,double tileMetres,float* m){
                 const float* T=l.item->transform;
                 const double c=std::cos(t.yaw),s=std::sin(t.yaw),ppm=camera_.pixelsPerWorld()/n/tileMetres;
-                const double up=t.sz*tileMetres*ppm,base=double(t.z)*tileMetres*terrainG_*ppm,yg=t.y*T[1]+T[3];
+                const double up=t.sz*tileMetres*ppm,base=double(t.z)*(40075016.686/n)*terrainG_*ppm,yg=t.y*T[1]+T[3];
                 m[0]=float(c*t.sx*T[0]);m[1]=float(s*t.sx*T[1]*cosP);m[2]=float(-(s*t.sx*T[1])/ly*sinP*dw);m[3]=0.f;
                 m[4]=float(-s*t.sy*T[0]);m[5]=float(c*t.sy*T[1]*cosP);m[6]=float(-(c*t.sy*T[1])/ly*sinP*dw);m[7]=0.f;
                 m[8]=0.f;m[9]=float(-up*ly*sinP);m[10]=float(-up*cosP*dw);m[11]=0.f;
@@ -1852,10 +1852,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                         const double wx=(key.x+double(t.x))/n,wy=(key.y+1.0-double(t.y))/n;
                         const double lat=std::atan(std::sinh(pi*(1-2*wy))),lon=2*pi*wx-pi;
                         const double tm=40075016.686*std::cos(lat)/n;
+                        // z unit (2026-12-21 tmp/bldgbase/treeground): metres = z * equatorial tile metres (= ch100 zDiv, no cos(lat));
+                        // CN Tower 0.0659 x 1223 = 80.6 m (real base ~79 m). The cos-scaled tile size under-placed every base.
                         // Base on the raised ground (owner 2026-12-21 "Stil height prob": the river bridge sat under the shore):
-                        // ch147 z = base height in tile units, same datum as the ground (CN Tower 0.0659 x 885 m = 58 m,
-                        // Liberty 0.0041 x 927 m = 3.8 m, tmp/landmarks/run/lm_probe), raised by G like trees and buildings.
-                        double anchor[3];globe::ecefFromLatLon(lat,lon,double(t.z)*tm*terrainG_,anchor);
+                        // ch147 z = base height in equatorial tile units, same datum as the ground (CN Tower 80.6 m,
+                        // Liberty 0.0041 x 1223 m = 5.0 m, tmp/landmarks/run/lm_probe), raised by G like trees and buildings.
+                        double anchor[3];globe::ecefFromLatLon(lat,lon,double(t.z)*(40075016.686/n)*terrainG_,anchor);
                         const double E[3]={-std::sin(lon),std::cos(lon),0};
                         const double N[3]={-std::sin(lat)*std::cos(lon),-std::sin(lat)*std::sin(lon),std::cos(lat)};
                         const double U[3]={std::cos(lat)*std::cos(lon),std::cos(lat)*std::sin(lon),std::sin(lat)};
@@ -1881,7 +1883,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     const double lat=std::atan(std::sinh(pi*(1-2*wy))),lon=2*pi*wx-pi;
                     const double tm=40075016.686*std::cos(lat)/n;
                     // Base on the raised street ground: source z (tile units) * metres per tile unit * G, like the flat pass.
-                    double anchor[3];globe::ecefFromLatLon(lat,lon,double(t.z)*tm*terrainG_,anchor);
+                    double anchor[3];globe::ecefFromLatLon(lat,lon,double(t.z)*(40075016.686/n)*terrainG_,anchor);
                     const double E[3]={-std::sin(lon),std::cos(lon),0};
                     const double N[3]={-std::sin(lat)*std::cos(lon),-std::sin(lat)*std::sin(lon),std::cos(lat)};
                     const double U[3]={std::cos(lat)*std::cos(lon),std::cos(lat)*std::sin(lon),std::sin(lat)};
