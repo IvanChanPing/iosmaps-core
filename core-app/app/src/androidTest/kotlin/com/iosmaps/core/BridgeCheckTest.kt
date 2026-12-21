@@ -85,6 +85,10 @@ class BridgeCheckTest {
         step("3D_TURNED", 25_000)
         fly(17.4, Double.NaN, Double.NaN)
         step("3D_Z17", 25_000)
+        // Item 2 (#15 street-name tilt, 2026-12-21): same camera as iOS sim run 50827291716 W_timessq_3d_z19 (Times Square,
+        // iOS z19 = our 18.0, north up, 3D button tilt kept) to compare how road names sit in the tilted view.
+        fly(18.0, 0.0, Double.NaN, 0.2944847, 0.3758151)
+        step("TIMESSQ_3D", 30_000)
         // Owner 2026-12-21 9:19 (01:19 UTC) "Stil height prob" views, exact cameras from the phone's uploaded log
         // (gesture end / camera view lines, build bbfddda): the Queensboro Bridge landmark over the East River
         // (centre 0.2945137,0.3759766, zoom 19.974, heading -32, tilt 74) and the sidewalk trees
