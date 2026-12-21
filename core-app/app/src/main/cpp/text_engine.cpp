@@ -351,6 +351,13 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             const auto recipe=shieldRecipe(e,std::to_string(source.shield)+"\n"+source.text);
             if(!recipe)continue;
             dest.artwork=retain(recipe->background,1,"",2);dest.minZoom=source.minZoom;
+            // Owner 2026-12-21 "highway icons wrong and too many": iOS shields are parts of the road's line label
+            // (UniLineLabelFeature::newShieldPart 0x1b68ed65c), shown only at zooms where the road style's PID91 is on
+            // (LabelLineStyleGroup+0x38, prepareStyleGroup<LabelLineStyleGroup> 0x1b6911148). Shields had no style range
+            // at all, so every route showed from its tile min zoom (sim run 50792429493: iOS z10 = 0 shields, ours ~50).
+            {std::string visibleKey="v:"+std::to_string(source.style);for(auto [k,v]:attrs)visibleKey+=":"+std::to_string(k)+"="+std::to_string(v);
+                bool made=false;const auto range=roadIntervals.get(visibleKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->visibleBounds(source.style,attrs));},made);
+                dest.minZoom=std::max(dest.minZoom,(*range)[0]);dest.endZoom=std::min(dest.endZoom,(*range)[1]);}
             dest.captionOffset={recipe->x,recipe->baseline};
             if(recipe->caption&&recipe->height>0&&!source.text.empty()){
                 bool made=false;

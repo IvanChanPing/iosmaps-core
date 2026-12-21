@@ -65,6 +65,14 @@ class BridgeCheckTest {
         step("START", 30_000)
         fly(18.4, 0.0, 0.0)
         step("FLAT", 30_000)
+        // Owner 2026-12-21 "highway icons wrong and too many": iOS sim run 50792429493 at 40.70,-74.07 shows 0 shields at
+        // iOS z10 and 6 at z11 (our zoom = iOS zoom + 0.1, phone camera view iosZoom). Flat, 3D off.
+        fly(10.1, 0.0, 0.0, 0.29425, 0.3760277)
+        step("SHIELDS_Z10", 30_000)
+        fly(11.1, 0.0, 0.0, 0.29425, 0.3760277)
+        step("SHIELDS_Z11", 30_000)
+        fly(18.4, 0.0, 0.0)
+        step("FLAT2", 20_000)
         // The real round glass button: content description "3D mode" while flat (MapChrome pitchAccessibility).
         val button = checkNotNull(device.wait(Until.findObject(By.desc("3D mode").pkg(context.packageName)), 10_000)) { "3D button missing" }
         button.click()
