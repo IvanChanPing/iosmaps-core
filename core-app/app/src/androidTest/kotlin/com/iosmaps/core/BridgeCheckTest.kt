@@ -89,6 +89,10 @@ class BridgeCheckTest {
         // iOS z19 = our 18.0, north up, 3D button tilt kept) to compare how road names sit in the tilted view.
         fly(18.0, 0.0, Double.NaN, 0.2944847, 0.3758151)
         step("TIMESSQ_3D", 30_000)
+        // Item 3 (#12 tree height, 2026-12-21): same camera as iOS sim run 50827297810 W_vondel_3d_z19 (Vondelpark
+        // 52.3580,4.8686, iOS z19 = our 18.0, north up, 3D tilt kept): do the trees stand on the grass like iOS.
+        fly(18.0, 0.0, Double.NaN, 0.5135239, 0.3286933)
+        step("VONDEL_3D", 30_000)
         // Owner 2026-12-21 9:19 (01:19 UTC) "Stil height prob" views, exact cameras from the phone's uploaded log
         // (gesture end / camera view lines, build bbfddda): the Queensboro Bridge landmark over the East River
         // (centre 0.2945137,0.3759766, zoom 19.974, heading -32, tilt 74) and the sidewalk trees
