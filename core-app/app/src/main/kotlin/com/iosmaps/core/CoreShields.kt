@@ -23,6 +23,7 @@ internal object CoreShields {
     private data class Source(val index: JSONObject, val pages: List<BitmapRegionDecoder>, val styles: Map<Long, Style>, val faces: List<Typeface>)
     private data class Layout(val source: Source, val style: Style, val text: String, val width: Int, val height: Int)
     @Volatile private var source: Source? = null
+    @Volatile private var pageFiles: List<String> = emptyList()   // item 9: asset file of each background page
     private val unavailable = HashSet<String>()
 
     @Synchronized fun initialize(assets: AssetManager) {
@@ -41,11 +42,13 @@ internal object CoreShields {
             }
         }
         val pages = ArrayList<BitmapRegionDecoder>()
+        val files = ArrayList<String>()
         try {
             val backgrounds = index.getJSONArray("backgrounds")
             for (i in 0 until backgrounds.length()) {
                 val row = backgrounds.getJSONObject(i)
                 val bytes = CoreArtwork.readAsset(assets, row.getString("file"))
+                files.add(row.getString("file"))
                 val bitmap = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size)
                 pages.add(bitmap)
                 require(bitmap.width == row.getInt("width") && bitmap.height == row.getInt("height"))
@@ -90,6 +93,7 @@ internal object CoreShields {
                 }
             }
             require(styles.size == index.getInt("selected_count") && styles.size == 890)
+            pageFiles = files
             source = Source(index, pages, styles, faces)
             NativeCore.log("shield artwork loaded kinds=2673 overrides=18 styles=${styles.size} pages=${pages.size}")
         } catch (failure: Exception) {
@@ -161,6 +165,9 @@ internal object CoreShields {
     /** Page, x, y, width, height of a background (test access: TextContractTest crop identity). */
     fun rect(id: Int): IntArray = requireNotNull(requireNotNull(source).styles[id.toLong()]).background.copyOf()
     fun ids(): List<Int> = requireNotNull(source).styles.keys.map { it.toInt() }
+    /** Item 9: asset file and page rectangle of a shield background, for the native one-decode-per-page crop. */
+    fun source(id: Int): String { val r = requireNotNull(requireNotNull(source).styles[id.toLong()]).background
+        return "${pageFiles[r[0]]} ${r[1]} ${r[2]} ${r[3]} ${r[4]}" }
     fun face(index: Int): Typeface = requireNotNull(source).faces[index-10000]
     fun measure(id: Int): FloatArray {
         val r = requireNotNull(requireNotNull(source).styles[id.toLong()]).background

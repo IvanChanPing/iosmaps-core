@@ -68,6 +68,16 @@ internal object MapTextPlatform {
         worker()
         return PlatformGlyphs.raster(font,glyph,bucket,stretch,ss,pad)
     }
+    /** Item 9: where an artwork's pixels are ("file x y w h advance left top"); native text_engine.cpp decodes the sheet
+     * once (AImageDecoder) and crops, so no Kotlin region decode per icon. Null = unusable size (same rule as raster). */
+    @JvmStatic fun artworkSource(font: Int,kind: Int): String? {
+        worker();require(kind==1||kind==2)
+        val m=if(kind==1) CoreArtwork.measure(font) else CoreShields.measure(font)
+        val w=m[3].toInt();val h=m[4].toInt()
+        if(w<=0||h<=0||w>1022||h>1022) return null
+        val r=if(kind==1) CoreArtwork.source(font) else CoreShields.source(font)
+        return "$r ${m[0]} ${m[1]} ${m[2]}"
+    }
     /** Separate immutable Apple artwork. Invocation: tile-worker artwork miss.
      * Contract: WORD header/cuts then straight RGBA; no text pixels. Verification: Actions asset/crop gate. */
     @JvmStatic fun raster(font: Int,stretch: Float,source: String,kind: Int,uppercase: Boolean=false): ByteBuffer? {

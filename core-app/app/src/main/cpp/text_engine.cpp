@@ -4,6 +4,10 @@
 #include "glyph_sdf.hpp"
 #include "label_colour.hpp"
 #include <android/bitmap.h>
+#include <android/asset_manager_jni.h>
+#include <android/imagedecoder.h>
+#include <chrono>
+#include <map>
 #include <condition_variable>
 #include <deque>
 #include <thread>
@@ -22,7 +26,8 @@ namespace iosmaps::core {
 namespace {
 JavaVM* vm=nullptr; jclass platform=nullptr;jobject textAssets=nullptr;
 jmethodID bootMethod=nullptr,appearanceMethod=nullptr,rasterMethod=nullptr,shieldMethod=nullptr;
-jmethodID shapeMethod=nullptr,glyphMethod=nullptr,bitmapClose=nullptr,iconColourMethod=nullptr;
+jmethodID shapeMethod=nullptr,glyphMethod=nullptr,bitmapClose=nullptr,iconColourMethod=nullptr,artworkMethod=nullptr;
+AAssetManager* artworkAssets=nullptr;   // item 9: native artwork sheets (same AssetManager as textAssets)
 jfieldID bitmapLow=nullptr,bitmapHigh=nullptr,bitmapMetrics=nullptr;
 int sourceStyleCount=0;
 int rasterPadding=0;
@@ -132,6 +137,49 @@ std::shared_ptr<const ShieldRecipe> shieldRecipe(JNIEnv* e,const std::string& pa
         return result;
     },made);
 }
+// Item 9 (owner 2026-12-21 "icons decoded in Kotlin"): phone builds 56/58 spent 6.4 s of tile-worker time on 154 Kotlin
+// BitmapRegionDecoder crops (max 321 ms), because a PNG region decode reads the sheet from its top every time. Here a sheet
+// (POI icons 2048x1772, shield pages) is decoded ONCE with the NDK AImageDecoder (as satellite.cpp), unpremultiplied RGBA,
+// every later icon is a row copy, and a sheet idle for 3 s is freed again (decoded POI sheet = 14.5 MB, not kept all session).
+// Invocation: word() artwork misses on tile workers; trimTextCaches. Contract: crop bytes = straight RGBA like getPixels gave.
+struct ArtworkSheet { int width=0,height=0;std::vector<std::uint8_t> rgba;std::chrono::steady_clock::time_point used; };
+std::mutex sheetMutex;std::condition_variable sheetWake;std::map<std::string,ArtworkSheet> sheets;bool sheetReaper=false;
+std::size_t releaseIdleSheets(bool all){   // sheetMutex held
+    std::size_t freed=0;const auto now=std::chrono::steady_clock::now();
+    for(auto& [file,sheet]:sheets)if(!sheet.rgba.empty()&&(all||now-sheet.used>std::chrono::seconds(3))){
+        diag::log("artwork sheet released file=%s MB=%.2f",file.c_str(),sheet.rgba.size()/1048576.0);std::vector<std::uint8_t>().swap(sheet.rgba);++freed;}
+    return freed;
+}
+std::vector<std::uint8_t> cropArtwork(const std::string& file,int x,int y,int w,int h){
+    std::unique_lock<std::mutex> lock(sheetMutex);
+    if(!sheetReaper){sheetReaper=true;std::thread([]{std::unique_lock<std::mutex> guard(sheetMutex);
+        for(;;){sheetWake.wait_for(guard,std::chrono::seconds(2));releaseIdleSheets(false);}}).detach();}
+    auto& sheet=sheets[file];
+    if(sheet.rgba.empty()){const auto start=std::chrono::steady_clock::now();
+        if(!artworkAssets)throw std::runtime_error("artwork assets unavailable");
+        AAsset* asset=AAssetManager_open(artworkAssets,file.c_str(),AASSET_MODE_BUFFER);if(!asset)throw std::runtime_error("artwork sheet missing "+file);
+        struct Close { AAsset* a;~Close(){AAsset_close(a);} } close{asset};
+        AImageDecoder* dec=nullptr;
+        if(AImageDecoder_createFromAAsset(asset,&dec)!=ANDROID_IMAGE_DECODER_SUCCESS||!dec)throw std::runtime_error("artwork sheet decoder "+file);
+        struct Del { AImageDecoder* d;~Del(){AImageDecoder_delete(d);} } del{dec};
+        if(AImageDecoder_setAndroidBitmapFormat(dec,ANDROID_BITMAP_FORMAT_RGBA_8888)!=ANDROID_IMAGE_DECODER_SUCCESS||
+           AImageDecoder_setUnpremultipliedRequired(dec,true)!=ANDROID_IMAGE_DECODER_SUCCESS)throw std::runtime_error("artwork sheet format "+file);
+        const auto* info=AImageDecoder_getHeaderInfo(dec);
+        const int sw=AImageDecoderHeaderInfo_getWidth(info),sh=AImageDecoderHeaderInfo_getHeight(info);
+        if(sw<=0||sh<=0||sw>4096||sh>4096)throw std::runtime_error("artwork sheet size "+file);
+        const std::size_t stride=AImageDecoder_getMinimumStride(dec);std::vector<std::uint8_t> raw(stride*std::size_t(sh));
+        if(AImageDecoder_decodeImage(dec,raw.data(),stride,raw.size())!=ANDROID_IMAGE_DECODER_SUCCESS)throw std::runtime_error("artwork sheet decode "+file);
+        if(stride!=std::size_t(sw)*4){std::vector<std::uint8_t> packed(std::size_t(sw)*sh*4);
+            for(int row=0;row<sh;++row)std::memcpy(packed.data()+std::size_t(row)*sw*4,raw.data()+std::size_t(row)*stride,std::size_t(sw)*4);raw.swap(packed);}
+        sheet.width=sw;sheet.height=sh;sheet.rgba.swap(raw);
+        diag::log("artwork sheet decoded file=%s %dx%d ms=%.1f",file.c_str(),sw,sh,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+    }
+    if(x<0||y<0||w<=0||h<=0||x+w>sheet.width||y+h>sheet.height)throw std::runtime_error("artwork crop outside sheet "+file);
+    std::vector<std::uint8_t> out(std::size_t(w)*h*4);
+    for(int row=0;row<h;++row)std::memcpy(out.data()+std::size_t(row)*w*4,sheet.rgba.data()+(std::size_t(y+row)*sheet.width+x)*4,std::size_t(w)*4);
+    sheet.used=std::chrono::steady_clock::now();
+    return out;
+}
 std::uint32_t bits(float f){std::uint32_t v;std::memcpy(&v,&f,4);return v;}
 // Case and optical point bucket belong to the run key; only its worker producer enters Kotlin.
 std::shared_ptr<const Word> word(JNIEnv* e,int font,float stretch,const std::string& text,int kind,bool& made,bool uppercase,int pointBucket,int wrap=0,float expansion=0,float lineFactor=0){
@@ -139,23 +187,18 @@ std::shared_ptr<const Word> word(JNIEnv* e,int font,float stretch,const std::str
     if(expansion!=0||lineFactor!=0)key+=":x"+std::to_string(bits(expansion))+":l"+std::to_string(bits(lineFactor));
     if(kind==0)return shapeRun(e,key,font,stretch,text,uppercase,pointBucket,wrap,made,expansion,lineFactor);
     return artworkImages.get(key,[&]()->std::shared_ptr<const Word>{
-        jstring input=managed(e,text);
-        jobject packet=e->CallStaticObjectMethod(platform,rasterMethod,font,stretch,input,kind,uppercase?JNI_TRUE:JNI_FALSE);e->DeleteLocalRef(input);checked(e,"platform word raster");
-        if(!packet){diag::log("text word skipped kind=%d bytes=%zu",kind,text.size());return {};}
-        const auto size=e->GetDirectBufferCapacity(packet);const auto* data=static_cast<const std::uint8_t*>(e->GetDirectBufferAddress(packet));
-        if(!data||size<32){e->DeleteLocalRef(packet);throw std::runtime_error("word packet header");}
-        auto u32=[&](std::size_t off){std::uint32_t n=0;for(unsigned i=0;i<4;++i)n|=std::uint32_t(data[off+i])<<(i*8);return n;};
-        auto f32=[&](std::size_t off){const auto n=u32(off);float f;std::memcpy(&f,&n,4);if(!std::isfinite(f))throw std::runtime_error("word float");return f;};
-        auto out=std::make_shared<Word>();out->key=key;out->width=int(u32(4));out->height=int(u32(8));out->channels=int(u32(12));
-        const auto cuts=u32(28);
-        if(u32(0)!=0x44524f57||out->width<1||out->width>1022||out->height<1||out->height>(kind?1022:128)||
-           out->channels!=(kind?4:2)||cuts<2||cuts>4096||std::uint64_t(size)!=32+cuts*4ull+std::uint64_t(out->width)*out->height*out->channels){
-            e->DeleteLocalRef(packet);throw std::runtime_error("word packet bounds");}
-        out->advance=f32(16);out->left=f32(20);out->top=f32(24);out->cuts.reserve(cuts);
-        for(unsigned i=0;i<cuts;++i){const float cut=f32(32+i*4);if(cut<0||(!out->cuts.empty()&&cut<out->cuts.back()))throw std::runtime_error("word cuts");out->cuts.push_back(cut);}
-        if(out->advance<=0||out->cuts.front()!=0||std::abs(out->cuts.back()-out->advance)>.01f)throw std::runtime_error("word advance");
-        const auto offset=32+cuts*4;out->pixels.assign(data+offset,data+size); // only JNI-to-native pixel copy
-        e->DeleteLocalRef(packet);++artworkCount;retainedBytes+=out->pixels.size();return out;
+        // Item 9: Kotlin only names the sheet rectangle and metrics ("file x y w h advance left top"); pixels come from
+        // cropArtwork (one native decode per sheet) instead of a Kotlin region decode per icon.
+        auto source=static_cast<jstring>(e->CallStaticObjectMethod(platform,artworkMethod,font,kind));checked(e,"artwork source");
+        if(!source){diag::log("text word skipped kind=%d bytes=%zu",kind,text.size());return {};}
+        const char* chars=e->GetStringUTFChars(source,nullptr);std::string line=chars?chars:"";if(chars)e->ReleaseStringUTFChars(source,chars);e->DeleteLocalRef(source);
+        std::istringstream in(line);std::string file;int x=0,y=0,w=0,h=0;float advance=0,left=0,top=0;
+        if(!(in>>file>>x>>y>>w>>h>>advance>>left>>top)||w<1||w>1022||h<1||h>1022||!std::isfinite(advance)||advance<=0||!std::isfinite(left)||!std::isfinite(top))
+            throw std::runtime_error("artwork source line "+line);
+        auto out=std::make_shared<Word>();out->key=key;out->width=w;out->height=h;out->channels=4;
+        out->advance=advance;out->left=left;out->top=top;out->cuts={0.f,advance};
+        out->pixels=cropArtwork(file,x,y,w,h);
+        ++artworkCount;retainedBytes+=out->pixels.size();return out;
     },made);
 }
 std::shared_ptr<const TextLooks> looks(JNIEnv* e,const style::Sheet& sheet,int styleIndex,const style::Attrs& attrs,unsigned type,unsigned rank,unsigned kind){
@@ -223,6 +266,8 @@ void initTextBridge(JNIEnv* e,jobject assets){
     shieldMethod=e->GetStaticMethodID(platform,"shieldStyle","(Ljava/lang/String;)Ljava/nio/ByteBuffer;");checked(e,"shield recipe signature");
     iconColourMethod=e->GetStaticMethodID(platform,"iconTextColours","(I)[I");checked(e,"icon text colour signature");
     textAssets=e->NewGlobalRef(assets);checked(e,"text assets reference");
+    artworkMethod=e->GetStaticMethodID(platform,"artworkSource","(II)Ljava/lang/String;");checked(e,"artwork source signature");
+    artworkAssets=AAssetManager_fromJava(e,textAssets);   // textAssets is a global reference: lives for the process
 }
 void initializeTextWorker(){
     auto* e=workerEnv();
@@ -416,5 +461,6 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
 // Purpose: Android onTrimMemory (memory list item 2, 2026-12-14). Invocation: core render thread on a trim signal.
 // Contract: drops the process-wide decoded artwork images and memoised looks/road intervals (rebuilt on the next miss);
 // shaped-run entries are weak and follow their tiles. Returns the entry count dropped, for the trim log.
-std::size_t trimTextCaches(){return artworkImages.clear()+appearances.clear()+roadIntervals.clear()+labelRanks.clear();}
+std::size_t trimTextCaches(){std::size_t sheetsFreed=0;{std::lock_guard<std::mutex> lock(sheetMutex);sheetsFreed=releaseIdleSheets(true);}
+    return artworkImages.clear()+appearances.clear()+roadIntervals.clear()+labelRanks.clear()+sheetsFreed;}
 }

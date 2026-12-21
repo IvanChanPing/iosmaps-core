@@ -113,6 +113,8 @@ internal object CoreArtwork {
         NativeCore.log("artwork region decoded $what ${w}x$h at $x,$y ms=${"%.2f".format((SystemClock.elapsedRealtimeNanos() - start) / 1e6)}")
     }
 
+    /** Item 9: asset file and sheet rectangle of an icon type, for the native one-decode-per-sheet crop. */
+    fun source(type: Int): String = row(type).let { "poi-icons-ios-light.png ${it.x} ${it.y} ${it.width} ${it.height}" }
     fun types(): List<Int> = requireNotNull(atlas).rows.keys.toList()
     /** Sheet rectangle of an icon type (test access: TextContractTest crop identity). */
     fun rect(type: Int): IntArray = row(type).let { intArrayOf(it.x, it.y, it.width, it.height) }
