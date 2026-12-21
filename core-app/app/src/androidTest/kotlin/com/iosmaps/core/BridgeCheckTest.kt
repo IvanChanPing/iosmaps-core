@@ -66,13 +66,14 @@ class BridgeCheckTest {
         fly(18.4, 0.0, 0.0)
         step("FLAT", 30_000)
         // Owner 2026-12-21 "highway icons wrong and too many": iOS sim run 50792429493 at 40.70,-74.07 shows 0 shields at
-        // iOS z10 and 6 at z11 (our zoom = iOS zoom + 0.1, phone camera view iosZoom). Flat, 3D off.
-        fly(10.1, 0.0, 0.0, 0.29425, 0.3760277)
+        // iOS z10 and 6 at z11. Flat, 3D off. Item 15 (2026-12-21 14:59Z): measured our zoom = iOS maps:// z - 1.0 (Disney Store-RiseNY
+        // 182.4 pt at iOS z19, 364.7 pt at z20, 196 dp at our 18.1), not + 0.1, so iOS z10/z11 = our 9.0/10.0.
+        fly(9.0, 0.0, 0.0, 0.29425, 0.3760277)
         step("SHIELDS_Z10", 30_000)
-        fly(11.1, 0.0, 0.0, 0.29425, 0.3760277)
+        fly(10.0, 0.0, 0.0, 0.29425, 0.3760277)
         step("SHIELDS_Z11", 30_000)
-        // Owner 2026-12-21 "Do now" (alternate name spots): iOS sim N_midtown_z18 camera (40.7580,-73.9855, iOS z18).
-        fly(18.1, 0.0, 0.0, 0.2944847, 0.3758151)
+        // Owner 2026-12-21 "Do now" (alternate name spots): iOS sim N_midtown_z18 camera (40.7580,-73.9855, iOS z18 = our 17.0).
+        fly(17.0, 0.0, 0.0, 0.2944847, 0.3758151)
         step("POI_Z18", 30_000)
         fly(18.4, 0.0, 0.0)
         step("FLAT2", 20_000)
