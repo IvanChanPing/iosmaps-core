@@ -1693,11 +1693,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             });
         }
         // Turned flat map (owner 2026-12-21 "Mak buildinw correc color in flat"): the camera is rotated but the buildings do
-        // not stand (no 3D button / not tilted), so draw the same style-coloured footprint batches as the unturned flat map,
-        // through map_globe (no flat-transform culling there), instead of 1%-squashed solids in their per-building 3D colours.
+        // not stand (no 3D button / not tilted). The solid pass below draws them (a few draws per tile) in the tile's flat
+        // footprint style colour (buildFootprintMesh gives every footprint the same style + attrs, so one PID163 colour per
+        // tile) instead of per-building source colours. Drawing the per-building footprint batches here instead (f9c794f)
+        // cost up to 41862 draws and 100 ms per frame on the phone (owner 2026-12-21 "It lags intensely").
         const bool flatTurned=globeNearDraw&&!(buildings3d_&&camera_.tilted());
-        if(flatTurned)for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3)
-            for(const auto& b:*l.batches)if(b.pass==0){use(l);if(drawBatch(b)&&b.kind==DrawBatch::Kind::Cover)++stats.footprints;}
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.
         for (std::uint8_t pass = 1; pass <= 5; ++pass) {
@@ -1806,7 +1806,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 m[8]=0.f;m[9]=float(-up*ly*sinP);m[10]=float(-up*cosP*dw);m[11]=0.f;
                 m[12]=float(t.x*T[0]+T[2]);m[13]=float(yg*cosP-base*ly*sinP);m[14]=float(0.5+(-yg/ly*sinP-base*cosP)*dw);m[15]=1.f;
             });
-        } else if(globeNearDraw&&solidGlobePipe_&&!flatTurned) {   // turned flat map: footprints above instead
+        } else if(globeNearDraw&&solidGlobePipe_) {
             // Items 11-13: 3D buildings under the TILTED camera. Only rotated (pitch 0) = flat like the flat map: this path is
             // the only one that draws buildings on the rotated globe (the footprint pass above skips globeOn_), so walls are
             // squashed to 1% of their height (roofs = footprints, kept a hair above the ground for the depth test) and
@@ -1824,6 +1824,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 double up[4];globe::upClip(l.item->id.key,globeView_,up);
                 for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale*rise);
                 push.extra[1]=terrainG_;   // solid_globe.vert G (terrain-on in the 3D-button view; 0 = flat ground as before)
+                push.extra[2]=flatTurned?1.f:0.f;   // solid_globe.vert: 1 = flat footprint style colour, unshaded
                 std::uint32_t color=0xffd8d5cfu;
                 for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover){color=b.argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
@@ -1831,6 +1832,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 else{vkCmdPushConstants(f.cmd,globeLayout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
                 for(const auto& c:l.tile->solidChunks){vkCmdDrawIndexed(f.cmd,c.count,1,c.first,static_cast<std::int32_t>(c.vertexOffset),0);++stats.batches;stats.vertices+=c.count;stats.solidTriangles+=c.count/3;}
             }
+            push.extra[2]=0.f;
             current=nullptr;   // the solid buffers replaced the tile's map buffers
             // Item 13: 3D landmark models (style-73 ch147) placed on the WGS84 ground of their building tile, depth-tested
             // with the buildings. One MVP per instance (double): anchor ECEF + east/north turned by yaw + up, scaled by the
