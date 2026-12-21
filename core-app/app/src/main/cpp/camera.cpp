@@ -135,6 +135,8 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
         if (now.size() == 2) {
             two_ = Two::Undecided; beganPitch_ = state_.pitch; settling_ = false;
             twoStart_[0] = now[0].x; twoStart_[1] = now[0].y; twoStart_[2] = now[1].x; twoStart_[3] = now[1].y;
+            rotating_ = false; rotRef_ = std::atan2(now[1].y - now[0].y, now[1].x - now[0].x);
+            rotSpread0_ = std::hypot(now[1].x - now[0].x, now[1].y - now[0].y);
         } else two_ = Two::None;
     }
     std::vector<Pointer> before = previous_;
@@ -191,10 +193,19 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
             const bool anchored = globe::groundPoint(v0, float(c0x), float(c0y), ax, ay);
             if (d0 > 1 && d1 > 1) state_.zoom = std::clamp(state_.zoom + std::log2(d1 / d0), minZoomHere(), kMaxZoom);
             // Twist: content follows the fingers, so a clockwise screen turn lowers the heading (screen y is down).
+            // iOS rotation hysteresis (camera.hpp rotating_): no turn until the finger line passed the threshold.
             if (canRotate()) {
-                const double turn = wrapAngle(std::atan2(now[1].y - now[0].y, now[1].x - now[0].x) -
-                                              std::atan2(before[1].y - before[0].y, before[1].x - before[0].x));
-                state_.bearing = wrapAngle(state_.bearing - turn);
+                const double cur = std::atan2(now[1].y - now[0].y, now[1].x - now[0].x);
+                if (!rotating_) {
+                    const double change = rotSpread0_ > 1 ? std::abs(d1 / rotSpread0_ - 1.0) : 0.0;
+                    const double theta = (5.0 + 5.0 * std::sqrt(std::min(change, 1.0))) * kPi / 180.0;
+                    const double diff = wrapAngle(cur - rotRef_);
+                    if (std::abs(diff) > theta) { rotating_ = true; rotRef_ = wrapAngle(rotRef_ + (diff > 0 ? theta : -theta)); }
+                }
+                if (rotating_) {
+                    state_.bearing = wrapAngle(state_.bearing - wrapAngle(cur - rotRef_));
+                    rotRef_ = cur;
+                }
             }
             const globe::View v1 = globe::makeView(state_.cx, state_.cy, state_.zoom, state_.widthPx, state_.heightPx,
                                                    state_.density, state_.bearing, state_.pitch);

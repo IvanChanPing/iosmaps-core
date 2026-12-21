@@ -98,6 +98,12 @@ private:
     Two two_ = Two::None;
     float twoStart_[4] = {};   // x0, y0, x1, y1 when the second finger went down (ground-adjusted pixels)
     double beganPitch_ = 0;
+    // Rotation hysteresis (item 15, owner 2026-12-21 "pinch at tilt seems to rotate earth"): iOS UIKit 24B156
+    // -[_UIRotationGestureRecognizerDriver touchesMoved:withEvent:] 0x184f8e4dc (hysteresis on by default, init 0x184c452d4)
+    // starts rotating only once the finger line turned more than (5 + 5*sqrt(min(|spread/startSpread - 1|, 1))) degrees,
+    // then shifts its start angle by that amount (no jump). rotRef_ = angle the heading follows from once rotating_.
+    bool rotating_ = false;
+    double rotRef_ = 0, rotSpread0_ = 0;
     // Settle (OURS: 0.3 s ease-out cubic tween): pitch back inside the zoom's limit after the rubber band, heading back to
     // north once zoomed out to where iOS does not rotate (canRotate needs iOS zoom > 6).
     bool settling_ = false;
