@@ -1692,6 +1692,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if(b.pass==0){use(l);if(drawBatch(b)&&b.kind==DrawBatch::Kind::Cover)++stats.footprints;}
             });
         }
+        // Turned flat map (owner 2026-12-21 "Mak buildinw correc color in flat"): the camera is rotated but the buildings do
+        // not stand (no 3D button / not tilted), so draw the same style-coloured footprint batches as the unturned flat map,
+        // through map_globe (no flat-transform culling there), instead of 1%-squashed solids in their per-building 3D colours.
+        const bool flatTurned=globeNearDraw&&!(buildings3d_&&camera_.tilted());
+        if(flatTurned)for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3)
+            for(const auto& b:*l.batches)if(b.pass==0){use(l);if(drawBatch(b)&&b.kind==DrawBatch::Kind::Cover)++stats.footprints;}
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.
         for (std::uint8_t pass = 1; pass <= 5; ++pass) {
@@ -1800,7 +1806,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 m[8]=0.f;m[9]=float(-up*ly*sinP);m[10]=float(-up*cosP*dw);m[11]=0.f;
                 m[12]=float(t.x*T[0]+T[2]);m[13]=float(yg*cosP-base*ly*sinP);m[14]=float(0.5+(-yg/ly*sinP-base*cosP)*dw);m[15]=1.f;
             });
-        } else if(globeNearDraw&&solidGlobePipe_) {
+        } else if(globeNearDraw&&solidGlobePipe_&&!flatTurned) {   // turned flat map: footprints above instead
             // Items 11-13: 3D buildings under the TILTED camera. Only rotated (pitch 0) = flat like the flat map: this path is
             // the only one that draws buildings on the rotated globe (the footprint pass above skips globeOn_), so walls are
             // squashed to 1% of their height (roofs = footprints, kept a hair above the ground for the depth test) and
