@@ -360,6 +360,9 @@ private:
     // Road style consistency (owner 2026-12-18 road flicker): frames per second, and how many drew base/road tiles with
     // more than one style zoom; lastFrameZoom_ = the style zoom the last frame drew (core restyles tiles to it).
     std::size_t styleFrames_ = 0, styleMixedFrames_ = 0;
+    // Item 20 (owner "Missing brudg", roads gone at zoom 16.8): raised-road (layer 6) tiles drawn this second with zero
+    // batches, the first one's key and the style zoom it was drawn with vs the frame's. Logged once a second.
+    std::size_t emptyRoadDraws_ = 0; TileKey emptyRoadKey_{}; int emptyRoadPicked_ = -1, emptyRoadFrame_ = -1;
     int lastFrameZoom_ = -1;
     float density_ = 1.f;
     // iOS terrain-on factor G = e * g * f for this frame (Tile::Transform field 9): street-detail ground lift and building

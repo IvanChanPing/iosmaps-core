@@ -1412,6 +1412,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             }
             it->second.lastFrame = frameNumber_;
             if (item.id.layer <= 1 && pick->first >= 0 && pick->first < 32) frameStyles |= 1u << pick->first;
+            if (item.id.layer == 6 && pick->second->batches.empty() && emptyRoadDraws_++ == 0) {
+                emptyRoadKey_ = item.id.key; emptyRoadPicked_ = pick->first; emptyRoadFrame_ = frameZoom;
+            }
             live.push_back({&it->second, &item, sc, &pick->second->batches, &pick->second->visibility});
             ++stats.tiles;
         }
@@ -1986,6 +1989,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if (styleFrames_) diag::log("map road styles frames=%zu mixed=%zu frame zoom=%d style zoom=%d",
                                     styleFrames_, styleMixedFrames_, lastFrameZoom_, styleZoom);
         styleFrames_ = styleMixedFrames_ = 0;
+        if (emptyRoadDraws_) diag::log("raised roads empty draws=%zu first=%d/%u/%u picked style zoom=%d frame zoom=%d",
+                                       emptyRoadDraws_, int(emptyRoadKey_.z), emptyRoadKey_.x, emptyRoadKey_.y, emptyRoadPicked_,
+                                       emptyRoadFrame_);
+        emptyRoadDraws_ = 0;
         commandCounts_.fill(0);
         recordSamples_ = 0;
         worstRecordMs_ = 0;
