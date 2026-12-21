@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 14:35 — 3D landmarks (bridges, towers) and 3D trees are now their real size: they were drawn too small the further from the equator you are (about a quarter too small in New York). Bridges now reach down to the water like on iPhone instead of floating above it.
 - 2026-12-21 14:29 — 3D buildings now use the same two building colours the iPhone shows (light grey and cream in New York), taken from Apple's building materials instead of each building's own tint, and roofs are no longer brightened.
 - 2026-12-21 14:04 — In the 3D views search pins and the location dot now stand on the raised ground, and other lines drawn on the map follow the ground too, like iPhone.
 - 2026-12-21 13:56 — In the 3D views the blue route line now sits on the raised roads and bridges instead of on the ground under them: each route point uses its own height from Apple's route, like iPhone.
