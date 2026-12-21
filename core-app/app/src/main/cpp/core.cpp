@@ -1109,21 +1109,24 @@ std::uint32_t detailGround(const apple::Manifest& svc, const TileKey& key) {
     const double s = std::ldexp(1.0, key.z), wx = (key.x + 0.5) / s, wy = (key.y + 0.5) / s;
     const auto tx = std::uint32_t(wx * 128), ty = std::uint32_t(wy * 128);
     const std::uint64_t k = (std::uint64_t(tx) << 32) | ty;
+    // Workers never download: they start the one async loader (detailCoverageBit) and wait at most kDvemWait for it.
+    // getWithRetry retries network errors forever, so an unbounded wait would stall every detail build offline (Pingora
+    // cache lock: readers time out on their own, docs.rs pingora-cache lock.rs). Timed out -> GroundMode 0 for this build.
+    constexpr auto kDvemWait = std::chrono::seconds(3);   // OURS
     std::shared_ptr<const coverage61::Plane> plane;
-    bool load = false;
     {
         std::unique_lock<std::mutex> l(dvemMutex);
-        dvemDone.wait(l, [&] { return dvemPlanes.count(k) || !dvemLoading.count(k); });   // a load already running: wait
+        const auto ready = [&] { return dvemPlanes.count(k) > 0; };
+        if (!ready()) {
+            l.unlock();
+            detailCoverageBit(svc, key);   // starts the loader unless one is already running
+            l.lock();
+            if (!dvemDone.wait_for(l, kDvemWait, ready))
+                diag::log("dvem coverage 7/%u/%u not ready after 3 s: tile %d/%u/%u built with GroundMode 0", tx, ty,
+                          key.z, key.x, key.y);
+        }
         const auto it = dvemPlanes.find(k);
         if (it != dvemPlanes.end()) plane = it->second;
-        else { dvemLoading.insert(k); load = true; }
-    }
-    if (load) {
-        plane = loadCoverage(set, tx, ty);
-        { std::lock_guard<std::mutex> l(dvemMutex); dvemPlanes[k] = plane; dvemLoading.erase(k); }
-        dvemDone.notify_all();
-        { std::lock_guard<std::mutex> l(mutex); dirty = true; }   // replan: daVinciRoads reads the same plane
-        changed.notify_all();
     }
     if (!plane) return 0;
     std::uint32_t cx, cy; coverage61::cellOf(*plane, 7, tx, ty, wx, wy, cx, cy);
