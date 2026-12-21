@@ -44,8 +44,13 @@ int glyphPadding();
 void configureGlyphRaster(int padding); // worker boot, before first source publication
 // Metadata variants include the optical point bucket; glyph pixels remain keyed by actual font/glyph/raster size.
 struct TextVariant { int font;float stretch;std::shared_ptr<const Word> word;int trackingBucket=12; };
+// Owner 2026-12-21 "Fix": iOS label rank per zoom (VectorKit LabelCoreStyleGroup::update 0x1b68fbee0 -> LabelStyle+0xbc/+0xc0 ->
+// LabelStyle::getLabelKnobs 0x1b67c805c -> LabelCollisionItem::outranksItem 0x1b689e744): priority = PID157 (0x9d), lower is
+// placed first, 0 / absent = 0x7fffffff (last); tie = PID158 (0x9e), lower first. Resolved on the label's text-style query.
+struct LabelRanks { std::array<std::uint32_t,24> priority{}; std::array<float,24> tie{}; };
 struct PreparedLabel {
     std::shared_ptr<const TextLooks> looks;
+    std::shared_ptr<const LabelRanks> ranks;
     std::vector<TextVariant> variants;
     std::shared_ptr<const Word> artwork;
     float minZoom=0,endZoom=252;

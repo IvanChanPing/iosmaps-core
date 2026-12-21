@@ -69,7 +69,7 @@ template<class T> struct Cache {
     // through those references and a later miss rebuilds the entry. In-flight producers keep their own future copies.
     std::size_t clear(){std::size_t n=0;for(auto& shard:shards){std::lock_guard<std::mutex> guard(shard.lock);n+=shard.values.size();shard.values.clear();}return n;}
 };
-Cache<Word> artworkImages;Cache<TextLooks> appearances;Cache<std::array<float,2>> roadIntervals;
+Cache<Word> artworkImages;Cache<TextLooks> appearances;Cache<std::array<float,2>> roadIntervals;Cache<LabelRanks> labelRanks;
 // Purpose: share live shaped metadata without pinning every name visited in the process.
 // Invocation: tile preparation. Contract: shard-local in-flight coalescing; weak completed entries and periodic
 // expired-key pruning. Images never enter this cache. Verification: Actions glyph and live-run cost receipts.
@@ -337,6 +337,16 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
         const auto& attrs=mesh.attrs[source.attrs];
         auto retain=[&](int font,float stretch,const std::string& text,int kind,bool uppercase=false,int pointBucket=12,int wrap=0,float expansion=0,float lineFactor=0){bool made=false;auto w=word(e,font,stretch,text,kind,made,uppercase,pointBucket,wrap,expansion,lineFactor);
             if(w){if(kind==0)distinct.insert(w.get());if(made){if(kind==0)++shaped;bytes+=w->pixels.size();}}return w;};
+        // iOS rank knobs (see LabelRanks): the label style's text query (LabelStyle::styleQueryForComponent boundary, as looks),
+        // falling back to the feature style; one resolve per zoom per distinct (style, attrs), shared across tiles.
+        {const auto rankAttrs=style::Sheet::textAttributes(attrs);const int matched=mesh.sheet->match(rankAttrs);
+            const int rankStyle=matched>=0?matched:source.style;
+            std::string rankKey=std::to_string(rankStyle);for(auto [k,v]:rankAttrs)rankKey+=":"+std::to_string(k)+"="+std::to_string(v);
+            bool made=false;dest.ranks=labelRanks.get(rankKey,[&](){auto r=std::make_shared<LabelRanks>();
+                for(int z=0;z<24;++z){r->priority[z]=0x7fffffffu;r->tie[z]=0;if(rankStyle<0)continue;
+                    const auto v=mesh.sheet->resolve(rankStyle,rankAttrs,z);const auto p=v.integer(157);r->priority[z]=p?p:0x7fffffffu;
+                    float tie=0;v.number(158,tie);r->tie[z]=std::isfinite(tie)?tie:0;}
+                return r;},made);}
         if(source.isShield){
             const auto recipe=shieldRecipe(e,std::to_string(source.shield)+"\n"+source.text);
             if(!recipe)continue;
@@ -358,6 +368,10 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             std::string intervalKey=std::to_string(source.style);for(auto [k,v]:attrs)intervalKey+=":"+std::to_string(k)+"="+std::to_string(v);
             bool made=false;const auto interval=roadIntervals.get(intervalKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->labelBounds(source.style,attrs));},made);
             dest.minZoom=std::max(dest.minZoom,(*interval)[0]);dest.endZoom=(*interval)[1];
+        }else{   // point labels: style PID91 zoom range (Sheet::visibleBounds), max with the tile's own min zoom (attr 85)
+            std::string visibleKey="v:"+std::to_string(source.style);for(auto [k,v]:attrs)visibleKey+=":"+std::to_string(k)+"="+std::to_string(v);
+            bool made=false;const auto range=roadIntervals.get(visibleKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->visibleBounds(source.style,attrs));},made);
+            dest.minZoom=std::max(dest.minZoom,(*range)[0]);dest.endZoom=std::min(dest.endZoom,(*range)[1]);
         }
         if(dest.minZoom>=std::min(24.f,dest.endZoom))continue;
         const auto textAttrs=style::Sheet::textAttributes(attrs);
@@ -392,5 +406,5 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
 // Purpose: Android onTrimMemory (memory list item 2, 2026-12-14). Invocation: core render thread on a trim signal.
 // Contract: drops the process-wide decoded artwork images and memoised looks/road intervals (rebuilt on the next miss);
 // shaped-run entries are weak and follow their tiles. Returns the entry count dropped, for the trim log.
-std::size_t trimTextCaches(){return artworkImages.clear()+appearances.clear()+roadIntervals.clear();}
+std::size_t trimTextCaches(){return artworkImages.clear()+appearances.clear()+roadIntervals.clear()+labelRanks.clear();}
 }

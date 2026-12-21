@@ -44,6 +44,10 @@ public:
     // Invocation: tile-worker label preparation and Actions real-tile checks. Contract: first/end ranges for91/123,
     // component0/non-alternate PID120 minimum rank; upper252 means unbounded. No geometry or glyph work.
     std::array<float,2> labelBounds(int style, const Attrs& attrs) const;
+    // Owner 2026-12-21 "Fix" (VectorKit LabelStyle::updateZoomInvariantStyles 0x1b690cfc0 -> getZoomRange 0x1b6901744 over
+    // PID 0x5b): point-label zoom range = first zoom where PID91 is on .. last on + 1 (absent = on, same contract as
+    // labelBounds); upper 252 = unbounded. iOS takes max with the feature's own min zoom (Label::layoutForStaging +0x318).
+    std::array<float,2> visibleBounds(int style, const Attrs& attrs) const;
     // Purpose: share LabelStyle::styleQueryForComponent's ordinary-text attribute boundary with looks.
     // Invocation: tile label preparation/road eligibility. Contract: preserve supplied component65612,
     // otherwise0; nonalternate65594=0. Verification: source primary component query and Actions real tiles.

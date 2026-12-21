@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-21 14:10 — Map names now take turns the iOS way: when names compete for the same space, the one Apple marks as more important wins, and place names appear and disappear at the same zoom levels as on iOS.
 - 2026-12-21 11:30 — Fixed heavy lag when the flat map is turned with two fingers: buildings are drawn a few pieces at a time again (in their normal flat colour) instead of one draw per building, which took up to a tenth of a second per frame.
 - 2026-12-21 08:10 — Trees and 3D landmarks now start at their full height above sea level (before, their base was set too low by up to a third, more the further from the equator).
 - 2026-12-21 06:50 — 3D landmark models (like the steel river bridges) now stand on the raised ground in 3D instead of sinking under the shore.

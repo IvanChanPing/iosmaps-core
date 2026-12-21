@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <set>
+#include <tuple>
 namespace iosmaps::core {
 namespace {
 const std::uint32_t vertexCode[] =
@@ -241,8 +242,15 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
         candidateTexts_[i].lock().get()==tiles[i].style->text.get();
     if(!sameSources){candidateSources_.clear();candidateTexts_.clear();candidates_.clear();
         for(std::size_t t=0;t<tiles.size();++t){candidateSources_.push_back(tiles[t].style);candidateTexts_.push_back(tiles[t].style->text);
-            for(std::size_t i=0;i<tiles[t].style->labels.size();++i)candidates_.push_back({t,i,tiles[t].style->labels[i].rank});}
-        std::stable_sort(candidates_.begin(),candidates_.end(),[](auto& a,auto& b){return a.rank<b.rank;});}
+            for(std::size_t i=0;i<tiles[t].style->labels.size();++i)candidates_.push_back({t,i});}
+        sortedZoom_=-1;}
+    // iOS LabelCollider::collideItems places labels in LabelCollisionItem::outranksItem order (0x1b689e744): style priority
+    // (PID157, lower first, none = last), then min zoom, then PID158, then a stable source order.
+    if(sortedZoom_!=zoom){sortedZoom_=zoom;
+        auto key=[&](const Candidate& c){const auto* text=tiles[c.tile].style->text.get();
+            const PreparedLabel* r=text&&c.index<text->labels.size()?&text->labels[c.index]:nullptr;
+            return std::make_tuple(r&&r->ranks?r->ranks->priority[zoom]:0xffffffffu,r?r->minZoom:252.f,r&&r->ranks?r->ranks->tie[zoom]:0.f,c.tile,c.index);};
+        std::sort(candidates_.begin(),candidates_.end(),[&](const Candidate& a,const Candidate& b){return key(a)<key(b);});}
     LabelCollision collision;collision.reset(12*density,int(width),int(height));
     struct Quad { float x[4],y[4],u0,u1,v0,v1;const Word* image;float edge; };
     auto vertex=[&](float x,float y,float u,float v){

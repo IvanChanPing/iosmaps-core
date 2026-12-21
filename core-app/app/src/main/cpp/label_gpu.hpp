@@ -72,8 +72,11 @@ private:
     // Purpose: reuse rank ordering across camera-only layouts without retaining pointers into a frame's Tile vector.
     // Invocation: prepare layout; Contract: rebuild on ordered source/payload changes, resolve tile indices each frame.
     // Verification: source identity/rank immutability audit and existing collision/tour gates.
-    struct Candidate { std::size_t tile,index;unsigned rank; };
+    // Owner 2026-12-21: order = iOS outranksItem (PreparedLabel::ranks priority at the camera zoom, then min zoom, then tie,
+    // then source order); re-sorted when the sources or the integer zoom change (sortedZoom_).
+    struct Candidate { std::size_t tile,index; };
     std::vector<Candidate> candidates_;
+    int sortedZoom_=-1;
     std::vector<const MeshStyle*> candidateSources_;
     std::vector<std::weak_ptr<const LabelData>> candidateTexts_; // expires on source removal; prevents allocator-address reuse
     CameraState camera_;

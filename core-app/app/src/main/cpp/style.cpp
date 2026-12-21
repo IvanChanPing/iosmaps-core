@@ -437,6 +437,17 @@ std::array<float,2> Sheet::labelBounds(int style,const Attrs& attrs) const {
     return {std::max(rank,std::max(first(visible),first(text))),std::min(end(visible),end(text))};
 }
 
+std::array<float,2> Sheet::visibleBounds(int style,const Attrs& attrs) const {
+    if(style<0)return {0,252};
+    std::uint32_t visible=0;
+    for(int z=0;z<24;++z){const auto v=resolve(style,attrs,z);if(!v.has(91)||v.integer(91))visible|=1u<<z;}
+    if(!visible)return {252,252};
+    float first=252,end=252;
+    for(int z=0;z<24;++z)if(visible&(1u<<z)){first=float(z);break;}
+    if(!(visible&(1u<<23)))for(int z=22;z>=0;--z)if(visible&(1u<<z)){end=float(z+1);break;}
+    return {first,end};
+}
+
 bool Sheet::Values::has(std::uint32_t pid) const { return find(raw, pid) != nullptr; }
 
 bool Sheet::Values::colour(std::uint32_t pid, std::uint32_t& argb) const {
