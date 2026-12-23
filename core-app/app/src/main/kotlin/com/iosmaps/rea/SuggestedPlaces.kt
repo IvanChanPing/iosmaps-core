@@ -66,7 +66,8 @@ import java.util.Locale
  *    sideways (next page peeks at the right edge). Row (370x89 pt): 64 pt rounded photo, name (17 semibold), grey
  *    "Type · distance · $$", grey "Open till 6 PM · ★ 4.5", "…" on the right. Tapping a row (or its "…") opens the
  *    place card. iOS's "…" menu was not captured, so here it opens the place too.
- * Data: Places API (New) places:searchNearby around the user's fix (map centre when there is no fix), restaurants /
+ * Data since 2026-12-23: iPhone Maps search ("Restaurants" around the fix, fromApple); below = the older Google fallback.
+ * Places API (New) places:searchNearby around the user's fix (map centre when there is no fix), restaurants /
  * cafes / bakeries, ranked by POPULARITY, 6 results. Contract read with curl 2026-12-05 (Mission, SF): places[] with
  * id, displayName.text, primaryTypeDisplayName.text, location, formattedAddress, priceLevel ("PRICE_LEVEL_INEXPENSIVE"),
  * rating, currentOpeningHours.openNow + nextCloseTime / nextOpenTime (UTC ISO), photos[].name; every field can be
@@ -100,24 +101,60 @@ object SuggestedPlacesStore {
             .put("locationRestriction", JSONObject().put("circle", JSONObject()
                 .put("center", JSONObject().put("latitude", at.first).put("longitude", at.second)).put("radius", 2000.0)))
         Thread {
-            val json = PlaceSearch.searchNearby(body, MASK)
+            // iPhone Maps search first (owner 2026-12-23: this section was missing; this app has no Google key), Google only
+            // when Apple gave nothing and a key exists.
+            val apple = fromApple(at)
+            val json = if (apple.isEmpty()) PlaceSearch.searchNearby(body, MASK) else null
             val arr = json?.optJSONArray("places")
-            val list = (0 until (arr?.length() ?: 0)).mapNotNull { parse(arr!!.optJSONObject(it)) }
-            DiagLog.post("suggested places n=${list.size} ok=${json != null}")
+            val list = apple.ifEmpty { (0 until (arr?.length() ?: 0)).mapNotNull { parse(arr!!.optJSONObject(it)) } }
+            DiagLog.post("suggested places n=${list.size} apple=${apple.size} ok=${apple.isNotEmpty() || json != null}")
             main.post {
                 loading = false
-                if (json == null) return@post
+                if (apple.isEmpty() && json == null) return@post
                 items.clear(); items.addAll(list); loadedAt = System.currentTimeMillis(); loadedAt0 = at
             }
             list.forEach { s ->
                 val name = s.photoName ?: return@forEach
                 if (thumbs.containsKey(s.place.id)) return@forEach
-                val bytes = PlaceSearch.photoBytes(name)
-                val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+                val bytes = if (name.startsWith("https://")) webPhoto(name) else PlaceSearch.photoBytes(name)
+                val bmp = bytes?.let(::smallBitmap)?.asImageBitmap()
                 if (bmp != null) main.post { thumbs[s.place.id] = bmp } else DiagLog.post("suggested places photo failed")
             }
         }.start()
     }
+
+    /** Blocking: food places around [at] from the iPhone Maps search (IosPlaceSearch), with photo, rating, price and hours. */
+    private fun fromApple(at: Pair<Double, Double>): List<SuggestedPlace> = try {
+        com.example.applemaps.map.AppleBrowseClient.category("Restaurants", at.first, at.second)?.places.orEmpty()
+            .mapNotNull { b ->
+                val muid = b.id.toULongOrNull() ?: return@mapNotNull null
+                val p = b.place
+                val next = p.nextTransition
+                val open = when {
+                    next != null && next.startsWith("Closes ") -> "Open till " + next.removePrefix("Closes ").replace(":00", "")
+                    next != null -> next.replace(":00", "")
+                    p.open == true -> "Open"; p.open == false -> "Closed"; else -> null
+                }
+                SuggestedPlace(PlaceResult(AppleSearch.ID_PREFIX + muid, p.name, p.address.ifBlank { null }, p.category.ifBlank { null }, p.lat, p.lon),
+                    p.priceLevel?.takeIf { it in 1..4 }?.let { "$".repeat(it) }, p.rating?.takeIf { it > 0 }, open, p.photoUrls.firstOrNull())
+            }.take(LiveTune.suggestedCount)
+    } catch (e: Exception) { DiagLog.post("suggested places apple failed ${e.javaClass.simpleName} ${e.message?.take(120)}"); emptyList() }
+
+    /** Decodes at roughly thumbnail size (64 dp row photo), so a full-size original never sits in memory. */
+    private fun smallBitmap(b: ByteArray): android.graphics.Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(b, 0, b.size, o)
+        var n = 1; while (minOf(o.outWidth, o.outHeight) / (n * 2) >= 250) n *= 2
+        return BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = n })
+    }
+
+    /** Blocking: one photo from its web address (Apple's results carry direct image links). */
+    private fun webPhoto(url: String): ByteArray? = try {
+        // Apple's image host serves any size asked for in the name; the row shows 64 dp
+        val c = java.net.URL(url.replace("/1200x1200bb.", "/300x300bb.")).openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 15_000
+        try { if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null } finally { c.disconnect() }
+    } catch (e: Exception) { null }
 
     private fun parse(o: JSONObject?): SuggestedPlace? {
         o ?: return null

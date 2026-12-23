@@ -249,11 +249,50 @@ object Directions {
         DiagLog.post("dir close"); gen++; place = null; departAtMs = 0L; hideStaleRoutes = false; routes.clear(); status = DirectionsStatus.Idle; endAddStop(); onRoutesChanged()
     }
 
-    fun beginAddStop() { DiagLog.post("dir addStop begin"); addingStop = true; stopSuggestions.clear() }
-    fun endAddStop() { suggestGen++; addingStop = false; stopSuggestions.clear() }
+    fun beginAddStop() { DiagLog.post("dir addStop begin"); openStopSheet(null, "Add Stop", false) }
+    /** Stop row tapped (owner 2026-12-23 "tapping Your Location didn't let you edit that field to your own address"):
+     * the Add Stop search sheet opens for that row and the pick replaces it. "Your Location" is offered when no row is it. */
+    fun beginEditStop(uid: Long) {
+        val i = stops.indexOfFirst { it.uid == uid }; if (i < 0) return
+        DiagLog.post("dir editStop $i of ${stops.size}")
+        openStopSheet(uid, when (i) { 0 -> "Change Start"; stops.lastIndex -> "Change Destination"; else -> "Change Stop" }, stops.none { it.placeId == null })
+    }
+    private var editingStop: Long? = null // row being replaced; null = Add Stop
+    var stopSheetTitle by mutableStateOf("Add Stop"); private set
+    var stopSheetOffersLocation by mutableStateOf(false); private set
+    /** Grey line in the sheet: "Finding …", "No Results", "Couldn't find …". */
+    var stopNote by mutableStateOf<String?>(null); private set
+    private fun openStopSheet(uid: Long?, title: String, offerLocation: Boolean) {
+        suggestGen++; editingStop = uid; stopSheetTitle = title; stopSheetOffersLocation = offerLocation
+        stopNote = null; stopSuggestions.clear(); addingStop = true
+    }
+    fun endAddStop() { suggestGen++; addingStop = false; editingStop = null; stopNote = null; stopSuggestions.clear() }
+    fun pickYourLocation() { if (addingStop) putStop(Stop("Your Location", null)) }
+    /** A row of the sheet: find its exact point first (Apple's route request needs coordinates), then add or replace. */
     fun addStop(s: PlaceSuggestion) {
-        val id = s.placeId ?: return
-        stops.add(Stop(s.main, id)); DiagLog.post("dir addStop n=${stops.size}"); endAddStop(); fetch()
+        val g = ++suggestGen
+        val vp = PlaceSearch.viewport()
+        stopNote = "Finding ${s.main}…"
+        Thread {
+            val stop = resolveStop(s, vp)
+            main.post {
+                if (g != suggestGen || !addingStop) return@post
+                if (stop == null) { stopNote = "Couldn't find ${s.main}"; DiagLog.post("dir stop not found") } else putStop(stop)
+            }
+        }.start()
+    }
+    private fun resolveStop(s: PlaceSuggestion, vp: AppleSearch.Region?): Stop? {
+        val id = s.placeId
+        coordinatesOf(id)?.let { return Stop(s.main, id, lat = it.first, lon = it.second) }
+        val muid = AppleSearch.muidOf(id)
+        if (id != null && muid == null && PlaceSearch.apiKeyForRoutes().isNotEmpty()) return Stop(s.main, id) // older Google recents
+        val p = if (muid != null) AppleSearch.lookup(muid) else AppleSearch.search(s.full, vp)?.places?.firstOrNull()
+        return p?.let { Stop(s.main, it.id, lat = it.lat, lon = it.lon) }
+    }
+    private fun putStop(s: Stop) {
+        val i = editingStop?.let { uid -> stops.indexOfFirst { it.uid == uid } } ?: -1
+        if (i >= 0) stops[i] = s.copy(uid = stops[i].uid) else stops.add(s)
+        DiagLog.post("dir stop ${if (i >= 0) "replaced $i" else "added"} n=${stops.size}"); endAddStop(); fetch()
     }
     fun removeStop(uid: Long) {
         if (stops.size <= 2) return
@@ -264,44 +303,27 @@ object Directions {
         stops.add(to, stops.removeAt(from)); DiagLog.post("dir moveStop $from->$to"); fetch()
     }
 
-    /** Add Stop search: Places autocomplete (same contract as PlaceSearch.autocomplete), debounced 250 ms. */
+    /** Add Stop / change-stop search: Apple suggestions (same source as the search box), debounced 250 ms. */
     fun suggestStops(query: String) {
         val g = ++suggestGen
         val q = query.trim()
+        stopNote = null
         if (q.isEmpty()) { stopSuggestions.clear(); return }
         main.postDelayed({
             if (g != suggestGen) return@postDelayed
+            val vp = PlaceSearch.viewport()
             Thread {
-                val list = autocomplete(q)
-                main.post { if (g == suggestGen) { stopSuggestions.clear(); stopSuggestions.addAll(list.take(5)) } }
+                val entries = AppleSearch.autocomplete(q, vp)
+                val list = PlaceSearch.suggestionsOf(entries, queries = false)
+                DiagLog.post("dir stop suggestions n=${list.size} ok=${entries != null}")
+                main.post { if (g == suggestGen) {
+                    stopSuggestions.clear(); stopSuggestions.addAll(list.take(8))
+                    stopNote = if (entries == null) "Search failed" else if (list.isEmpty()) "No Results" else null
+                } }
             }.start()
         }, 250)
     }
 
-    private fun autocomplete(q: String): List<PlaceSuggestion> = try {
-        val body = JSONObject().put("input", q)
-        PlaceSearch.biasProvider()?.let { (lat, lon) ->
-            body.put("locationBias", JSONObject().put("circle", JSONObject().put("center", JSONObject().put("latitude", lat).put("longitude", lon)).put("radius", 5000.0)))
-        }
-        val c = URL("https://places.googleapis.com/v1/places:autocomplete").openConnection() as HttpURLConnection
-        c.requestMethod = "POST"; c.connectTimeout = 10_000; c.readTimeout = 10_000; c.doOutput = true
-        c.setRequestProperty("Content-Type", "application/json"); c.setRequestProperty("X-Goog-Api-Key", PlaceSearch.apiKeyForRoutes())
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-        try {
-            if (c.responseCode != 200) { DiagLog.post("dir stop autocomplete http ${c.responseCode}"); emptyList() }
-            else {
-                val arr = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optJSONArray("suggestions") ?: JSONArray()
-                (0 until arr.length()).mapNotNull { i ->
-                    val pp = arr.optJSONObject(i)?.optJSONObject("placePrediction") ?: return@mapNotNull null
-                    val id = pp.optString("placeId").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                    val sf = pp.optJSONObject("structuredFormat")
-                    val full = pp.optJSONObject("text")?.optString("text").orEmpty()
-                    PlaceSuggestion(id, sf?.optJSONObject("mainText")?.optString("text")?.takeIf { it.isNotEmpty() } ?: full,
-                        sf?.optJSONObject("secondaryText")?.optString("text")?.takeIf { it.isNotEmpty() }, full)
-                }
-            }
-        } finally { c.disconnect() }
-    } catch (e: Exception) { DiagLog.post("dir stop autocomplete failed ${e.javaClass.simpleName}"); emptyList() }
     /** Purpose/Invocation: mode-tab selection closes the Drive-only stop editor before requesting routes.
      * Contract: retained stops are preserved; autocomplete generation is invalidated, not reused by another mode.
      * Visual: original car editor returns unchanged when Drive is selected. Verification: source/syntax. */
@@ -386,7 +408,7 @@ object Directions {
         fun latLng(lat: Double, lon: Double) = JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", lat).put("longitude", lon)))
         fun wp(s: Stop): JSONObject = when {
             s.placeId == null -> latLng(from!!.first, from.second)
-            isMarkedId(s.placeId) && s.lat != null && s.lon != null -> latLng(s.lat, s.lon) // Mark My Location: no place ID
+            isCoordinateId(s.placeId) && s.lat != null && s.lon != null -> latLng(s.lat, s.lon) // Mark My Location: no place ID
             else -> JSONObject().put("placeId", s.placeId)
         }
         val body = JSONObject()
@@ -557,11 +579,11 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
                     if (Directions.stops.first().placeId != null) Toast.makeText(context, "Navigation starts from your location", Toast.LENGTH_SHORT).show()
                     val lastCoordinates = if (last.placeId == null) r.userPosition else if (last.placeId == place.id) place.lat to place.lon else null
                     val multi = destinationStops.size > 1
-                    Directions.onStartNavigation(NavigationRequest.forGo(last.placeId?.takeUnless(::isMarkedId), last.name, lastCoordinates, presentation.mode, r.routeToken,
-                        if (multi) destinationStops.map { it.placeId?.takeUnless(::isMarkedId).orEmpty() } else emptyList(),
+                    Directions.onStartNavigation(NavigationRequest.forGo(last.placeId?.takeUnless(::isCoordinateId), last.name, lastCoordinates, presentation.mode, r.routeToken,
+                        if (multi) destinationStops.map { it.placeId?.takeUnless(::isCoordinateId).orEmpty() } else emptyList(),
                         if (multi) destinationStops.map { it.name } else emptyList(),
-                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.first ?: Double.NaN else if (isMarkedId(it.placeId)) it.lat ?: Double.NaN else Double.NaN } else emptyList(),
-                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.second ?: Double.NaN else if (isMarkedId(it.placeId)) it.lon ?: Double.NaN else Double.NaN } else emptyList(),
+                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.first ?: Double.NaN else if (isCoordinateId(it.placeId)) it.lat ?: Double.NaN else Double.NaN } else emptyList(),
+                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.second ?: Double.NaN else if (isCoordinateId(it.placeId)) it.lon ?: Double.NaN else Double.NaN } else emptyList(),
                         Directions.avoidTolls, Directions.avoidHighways, routeIndex = i))
                 })
                 }
@@ -629,7 +651,7 @@ private fun StopsGroup(presentation: DirectionsPresentation, interactive: Boolea
                         .zIndex(if (dragging) 1f else 0f)
                         .graphicsLayer { translationY = if (dragging) dragDy else 0f; shadowElevation = if (dragging) 8f else 0f }
                         .background(if (dragging) MapsAppearance.panel else Color.Transparent)
-                        .pointerInput(stop.uid, interactive) { if (interactive) detectTapGestures(onLongPress = { Directions.removeStop(stop.uid) }) }
+                        .pointerInput(stop.uid, interactive) { if (interactive) detectTapGestures(onTap = { Directions.beginEditStop(stop.uid) }, onLongPress = { Directions.removeStop(stop.uid) }) }
                         .drawBehind { connectorLine(below = i < stops.lastIndex || presentation.mode == TravelMode.Drive) },
                     handleModifier = Modifier.pointerInput(stop.uid, interactive) {
                         if (interactive) detectDragGestures(
@@ -856,7 +878,7 @@ private fun AvoidRow(label: String, checked: Boolean, onChange: (Boolean) -> Uni
 /**
  * addStopSheet — iOS 26 "Add Stop" (user screenshot 2026-12-01): slides up over Directions like search. Title + grey X,
  * grey search capsule (magnifier, "Search Maps", mic), then Recents (saved place recents) or live Places suggestions while
- * typing. Tap = Directions.addStop (inserted before the destination by existing logic), X/Back = endAddStop.
+ * typing. Tap = Directions.addStop (adds the stop, or replaces the tapped one: beginEditStop), X/Back = endAddStop.
  * Invocation: MainScreen AnimatedVisibility(Directions.addingStop). Verification: compile only; on-device look UNVERIFIED.
  */
 @Composable
@@ -867,7 +889,7 @@ internal fun AddStopSheet(modifier: Modifier) {
     androidx.activity.compose.BackHandler(enabled = Directions.addingStop) { Directions.endAddStop() }
     Column(modifier.glass(RoundedCornerShape(ChromeGlass.panelCorner), fill = 0.97f).padding(horizontal = 16.dp, vertical = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            BasicText("Add Stop", Modifier.weight(1f), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
+            BasicText(Directions.stopSheetTitle, Modifier.weight(1f), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
             CircleIconButton(R.drawable.sf_xmark, "Close", { Directions.endAddStop() }, iconHeight = 13.dp, size = 36.dp)
         }
         Spacer(Modifier.height(12.dp))
@@ -886,6 +908,15 @@ internal fun AddStopSheet(modifier: Modifier) {
         val rows: List<Triple<PlaceSuggestion, Int, String?>> = if (text.isBlank())
             RecentSearches.items.mapNotNull { e -> e.placeId?.let { Triple(PlaceSuggestion(it, e.label, null, e.label), R.drawable.sf_magnifyingglass, null) } }
         else Directions.stopSuggestions.map { Triple(it, R.drawable.sf_location_fill, it.secondary) }
+        // yourLocationRow — blue circle with a white arrow + "Your Location": puts the phone's position back into this stop.
+        if (text.isBlank() && Directions.stopSheetOffersLocation) Row(Modifier.fillMaxWidth().padding(bottom = 14.dp).clip(RoundedCornerShape(20.dp)).background(dirGroup)
+            .clickable { Directions.pickYourLocation() }.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            StopIcon(Stop("Your Location", null, uid = 0L), isLast = false)
+            Spacer(Modifier.width(14.dp))
+            BasicText("Your Location", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = MapsAppearance.foreground))
+        }
+        // stopNote — grey status line under the field ("Finding …", "No Results", "Couldn't find …").
+        Directions.stopNote?.let { BasicText(it, Modifier.padding(start = 4.dp, bottom = 10.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray)) }
         if (text.isBlank() && rows.isNotEmpty()) {
             BasicText("Recents", Modifier.padding(start = 4.dp, bottom = 8.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = dirGray))
         }

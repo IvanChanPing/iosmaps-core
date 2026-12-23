@@ -570,10 +570,10 @@ object PlaceDetailsStore {
      * Verification: Kotlin PSI and source integration checks; no Android build/UI claim. */
     fun load(id: String, force: Boolean = false, place: PlaceResult? = null) {
         if (id == forId && (state == PlaceLoadState.Loading || (!force && state == PlaceLoadState.Ready))) return
-        if (isMarkedId(id)) { // Mark My Location: nothing to look up (no Google ID, no Apple match) -> plain card, no error rows
+        if (isCoordinateId(id)) { // Mark My Location / street address: nothing to look up (no Google ID, no Apple match) -> plain card, no error rows
             ++gen; forId = id; details = null; photos.clear(); photoNames = emptyList(); state = PlaceLoadState.Ready
             iosGeneration++; ios = null; iosState = PlaceLoadState.Ready
-            DiagLog.post("place details skipped: marked location"); return
+            DiagLog.post("place details skipped: coordinates only"); return
         }
         val g = ++gen
         worker.shutdownNow()
@@ -1116,7 +1116,7 @@ private fun PlaceBodyTop(place: PlaceResult, userLocation: Pair<Double, Double>?
                     BasicText("More", style = TextStyle(fontFamily = MapsTypography.family, color = ChromeGlass.blue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
                 }
             }
-            if (detailState == PlaceLoadState.Ready && shown.isEmpty() && !isMarkedId(place.id)) {
+            if (detailState == PlaceLoadState.Ready && shown.isEmpty() && !isCoordinateId(place.id)) {
                 BasicText("No photos available", style = TextStyle(fontFamily = MapsTypography.family, color = ChromeGlass.gray, fontSize = 13.sp))
             }
         }

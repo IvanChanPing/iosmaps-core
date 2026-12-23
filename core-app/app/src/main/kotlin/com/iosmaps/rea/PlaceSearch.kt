@@ -74,6 +74,16 @@ import org.json.JSONObject
  * "marked:<lat>,<lon>"; Directions / ETA / navigation route to its coordinates and the place card skips the Google +
  * Apple lookups for it (all checks go through this helper). */
 internal fun isMarkedId(id: String?): Boolean = id?.startsWith("marked:") == true
+/** A plain street address from Apple search ("address:lat,lon"): a real result with a point but no business record. */
+internal fun isAddressId(id: String?): Boolean = id?.startsWith(AppleSearch.ADDRESS_PREFIX) == true
+/** Places known only by their point (marked spot or street address): no Google/Apple record to look up. */
+internal fun isCoordinateId(id: String?): Boolean = isMarkedId(id) || isAddressId(id)
+/** The point inside a "marked:lat,lon" / "address:lat,lon" id, or null when the id is another kind or damaged. */
+internal fun coordinatesOf(id: String?): Pair<Double, Double>? {
+    if (!isCoordinateId(id)) return null
+    val p = id!!.substringAfter(':').split(',').mapNotNull { it.toDoubleOrNull() }
+    return if (p.size == 2 && p[0] in -90.0..90.0 && p[1] in -180.0..180.0) p[0] to p[1] else null
+}
 
 /** poiType = iOS POI type from Apple's place data (styleAttributes key 6, AppleSearch); picks the iOS badge in [placeGlyph].
  * Null for Google/marked/saved records, which fall back to matching the [type] text. */
@@ -347,18 +357,22 @@ object PlaceSearch {
             // Apple AUTOCOMPLETE (item 11): QUERY rows run a search for their completion, BUSINESS rows open the place
             // (PLACE_LOOKUP by muid), ADDRESS rows search "line, extra" (their centre is only approximate, APPLE_SEARCH_SPEC).
             val entries = AppleSearch.autocomplete(q, vp)
-            val list = entries.orEmpty().mapNotNull { e ->
-                when (e.type) {
-                    AppleSearch.EntryType.BUSINESS -> e.muid?.let { PlaceSuggestion("${AppleSearch.ID_PREFIX}${it.toULong()}", e.main, e.extra, listOfNotNull(e.main, e.extra).joinToString(", "), e.mainSpans) }
-                    AppleSearch.EntryType.QUERY -> PlaceSuggestion(null, e.main, e.extra, e.completion ?: e.main, e.mainSpans)
-                    AppleSearch.EntryType.ADDRESS -> PlaceSuggestion(null, e.main, e.extra, listOfNotNull(e.main, e.extra).joinToString(", "), e.mainSpans)
-                    AppleSearch.EntryType.OTHER -> null
-                }
-            }
+            val list = suggestionsOf(entries)
             DiagLog.post("places autocomplete apple n=${list.size} of ${entries?.size} ok=${entries != null}")
             main.post { if (gen == generation) { suggestions.clear(); suggestions.addAll(list) } }
         }.start()
     }
+
+    /** Apple suggestion rows -> our rows. [queries] = false leaves out "search for ..." rows (Directions stops need a place). */
+    internal fun suggestionsOf(entries: List<AppleSearch.Entry>?, queries: Boolean = true): List<PlaceSuggestion> =
+            entries.orEmpty().mapNotNull { e ->
+                when (e.type) {
+                    AppleSearch.EntryType.BUSINESS -> e.muid?.let { PlaceSuggestion("${AppleSearch.ID_PREFIX}${it.toULong()}", e.main, e.extra, listOfNotNull(e.main, e.extra).joinToString(", "), e.mainSpans) }
+                    AppleSearch.EntryType.QUERY -> if (!queries) null else PlaceSuggestion(null, e.main, e.extra, e.completion ?: e.main, e.mainSpans)
+                    AppleSearch.EntryType.ADDRESS -> PlaceSuggestion(null, e.main, e.extra, listOfNotNull(e.main, e.extra).joinToString(", "), e.mainSpans)
+                    AppleSearch.EntryType.OTHER -> null
+                }
+            }
 
     /** MapChrome "Search here": re-run the last search biased to where the map is now. */
     fun searchHere() { lastSearchQuery?.let { search(it, here = true) } }
@@ -413,6 +427,13 @@ object PlaceSearch {
             val place = saved ?: if (coordinates.size == 2 && lat != null && lon != null && lat.isFinite() && lon.isFinite() &&
                 lat in -90.0..90.0 && lon in -180.0..180.0) PlaceResult(id, "Marked Location", markedCoordinates(lat, lon), null, lat, lon) else null
             if (place != null) openPlace(place) else { status = "Marked location isn't available"; DiagLog.post("mark: invalid saved location") }
+            return
+        }
+        // A street address reopened from Recents or a saved list: its id holds the point, the row's label is the address.
+        if (isAddressId(id)) {
+            val at = coordinatesOf(id) ?: run { DiagLog.post("places bad address id"); status = "Search failed"; return }
+            openPlace(FavouritePlaces.items.firstOrNull { it.id == id }
+                ?: PlaceResult(id, RecentSearches.items.firstOrNull { it.placeId == id }?.label ?: "Address", null, null, at.first, at.second))
             return
         }
         val gen = ++generation
@@ -485,7 +506,7 @@ object PlaceSearch {
     }
 
     /** Apple viewport: the visible map area, else ±0.05° around the map centre, else none. */
-    private fun viewport(): AppleSearch.Region? = areaProvider()?.takeIf { it.size >= 4 }?.let { AppleSearch.Region(it[0], it[1], it[2], it[3]) }
+    internal fun viewport(): AppleSearch.Region? = areaProvider()?.takeIf { it.size >= 4 }?.let { AppleSearch.Region(it[0], it[1], it[2], it[3]) }
         ?: biasProvider()?.let { (lat, lon) -> AppleSearch.Region(lat - 0.05, lon - 0.05, lat + 0.05, lon + 0.05) }
 
     private fun parsePlace(o: JSONObject?): PlaceResult? {

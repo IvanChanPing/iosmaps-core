@@ -24,6 +24,8 @@ internal object AppleSearch {
     private const val URL_DISPATCHER = "https://gsp-ssl.ls.apple.com/dispatcher.arpc"
     private const val UA = "geod/1 CFNetwork/3826.400.120 Darwin/25.1.0"
     const val ID_PREFIX = "apple:"
+    /** Plain street addresses: Apple sends the exact point but NO muid (live 2026-12-23), so their id is the point itself. */
+    const val ADDRESS_PREFIX = "address:"
 
     /** [south, west, north, east] in degrees. */
     class Region(val south: Double, val west: Double, val north: Double, val east: Double)
@@ -66,7 +68,7 @@ internal object AppleSearch {
 
     /** legacyPlaceResults 4 [ { muid 1, components 4 [ { values 8 [ entity 1 | placeInfo 2 | address 5 ] } ] } ]. */
     private fun places(r: Pb): List<PlaceResult> = r.msgs(4).mapNotNull { p ->
-        val muid = p.long(1) ?: return@mapNotNull null
+        val muid = p.long(1)?.takeIf { it != 0L }
         var name: String? = null; var cat: String? = null; var poi: Int? = null; var lat: Double? = null; var lon: Double? = null; var addr: String? = null
         for (c in p.msgs(4)) for (v in c.msgs(8)) {
             v.msg(1)?.let { e ->
@@ -81,7 +83,7 @@ internal object AppleSearch {
             v.msg(5)?.msgs(1)?.firstOrNull()?.msg(3)?.strs(11)?.let { lines -> addr = (if (lines.size >= 3) lines.dropLast(1) else lines).joinToString(", ").takeIf { it.isNotBlank() } }
         }
         val la = lat ?: return@mapNotNull null; val lo = lon ?: return@mapNotNull null
-        PlaceResult("$ID_PREFIX${muid.toULong()}", name ?: addr ?: return@mapNotNull null, addr, cat, la, lo, poi)
+        PlaceResult(if (muid != null) "$ID_PREFIX${muid.toULong()}" else "$ADDRESS_PREFIX$la,$lo", name ?: addr ?: return@mapNotNull null, addr, cat, la, lo, poi)
     }
 
     private fun call(type: Int, params: Pb): Pb? {

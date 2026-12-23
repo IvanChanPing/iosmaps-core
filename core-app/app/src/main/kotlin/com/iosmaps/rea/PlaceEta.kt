@@ -37,7 +37,7 @@ internal object PlaceEta {
         Thread({
             val body = JSONObject()
                 .put("origin", JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", from.first).put("longitude", from.second))))
-                .put("destination", if (isMarkedId(place.id)) // Mark My Location: no place ID -> its coordinates
+                .put("destination", if (isCoordinateId(place.id)) // Mark My Location: no place ID -> its coordinates
                     JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", place.lat).put("longitude", place.lon)))
                     else JSONObject().put("placeId", place.id))
                 .put("travelMode", "DRIVE").put("routingPreference", "TRAFFIC_AWARE")

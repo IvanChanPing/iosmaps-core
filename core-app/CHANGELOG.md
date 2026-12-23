@@ -4,6 +4,10 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-23 16:08 — Searching for a street address now finds it, also when setting up Home and Work (it used to say No Results).
+- 2026-12-23 16:08 — Directions: tap any stop, including Your Location, to type a different place or address. Add Stop search finds places again.
+- 2026-12-23 16:08 — The search page shows Suggested Places again: popular food nearby with photo, rating and opening hours.
+- 2026-12-23 16:08 — Place cards get their Apple details again (airport lists, hours, about, ratings, and train and bus departures at stations): they now come from the server the iPhone Maps app uses.
 - 2026-12-23 16:03 — The app now checks for a newer build when you open it and offers to download and install it, with a list of what changed. Turn it off in Profile > Preferences > App > Check for updates.
 - 2026-12-23 15:45 — Airport lists (Gates, Food, Restrooms and so on) no longer block the map: tapping a dot while a list is open opens that place right away, and the dots stay on the map.
 - 2026-12-23 15:16 — The status box over the map is now off unless you turn it on in Profile > Preferences > Map > Status box.
