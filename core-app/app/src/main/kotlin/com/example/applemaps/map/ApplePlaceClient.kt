@@ -94,6 +94,25 @@ internal object ApplePlaceClient {
         return pick.place to pick.meters
     }
 
+    /** Google's type text ("Subway station", "Light rail station") for places that have trains. Not "Gas station"/"Bus station". */
+    fun isRailStation(type: String?): Boolean = type != null && RAIL_TYPE.containsMatchIn(type)
+    private val RAIL_TYPE = Regex("subway|metro|underground|tram|light rail|train|railway|transit station", RegexOption.IGNORE_CASE)
+
+    /**
+     * Station lookup: Google and Apple spell stations differently ("14 St-Union Sq" / "14 Street–Union Square Station"), and the
+     * plain name finds a street instead, so search name + type and take the nearest result that has departures. If the name finds
+     * nothing close, look for any station right at the spot. Null = no Apple station there; the caller then uses lookupNear.
+     */
+    fun stationNear(name: String, type: String, lat: Double, lon: Double, diagnostics: (String) -> Unit = {}): Pair<Place, Double>? {
+        for ((query, maxMeters) in listOf("$name $type" to 300.0, type to 100.0)) {
+            val hit = AppleBrowseClient.category(query, lat, lon)?.places.orEmpty().map { it.place }.filter { it.transit != null }
+                .map { it to metersBetween(lat, lon, it.lat, it.lon) }.filter { it.second <= maxMeters }.minByOrNull { it.second }
+            diagnostics("station q=\"$query\" -> ${hit?.let { "\"${it.first.name}\" ${it.second.toInt()}m" } ?: "none"}")
+            if (hit != null) return hit
+        }
+        return null
+    }
+
     private fun normalizedName(s: String): String = s.lowercase(Locale.US).replace("\u2019", "").replace("'", "")
         .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
 

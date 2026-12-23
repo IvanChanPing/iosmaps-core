@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-23 16:23 — Train and subway station cards find the right station, so departure times show up for more stations.
 - 2026-12-23 16:08 — Searching for a street address now finds it, also when setting up Home and Work (it used to say No Results).
 - 2026-12-23 16:08 — Directions: tap any stop, including Your Location, to type a different place or address. Add Stop search finds places again.
 - 2026-12-23 16:08 — The search page shows Suggested Places again: popular food nearby with photo, rating and opening hours.

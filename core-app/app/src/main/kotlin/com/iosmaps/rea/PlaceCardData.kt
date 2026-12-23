@@ -18,7 +18,9 @@ import com.example.applemaps.map.Review
  */
 internal object PlaceCardData {
     fun load(p: PlaceResult): Place? = try {
-        val hit = ApplePlaceClient.lookupNear(p.name, p.lat, p.lon, diagnostics = { DiagLog.post("place ios lookup $it") })
+        val log = { s: String -> DiagLog.post("place ios lookup $s") }
+        val hit = p.type?.takeIf(ApplePlaceClient::isRailStation)?.let { ApplePlaceClient.stationNear(p.name, it, p.lat, p.lon, log) }
+            ?: ApplePlaceClient.lookupNear(p.name, p.lat, p.lon, diagnostics = log)
         if (hit == null) DiagLog.post("place ios none name=\"${p.name}\" at=${"%.5f".format(p.lat)},${"%.5f".format(p.lon)} ${ApplePlaceClient.lastLookup} http=[${ApplePlaceClient.lastHttp}]") else hit.first.let { a ->
             DiagLog.post("place ios match dist=${hit.second.toInt()}m about=${a.description != null} week=${a.weeklyHours.size} " +
                 "amen=${a.amenityDetails.size} reviews=${a.reviews.size} actions=${a.placeActions.size} airport=${a.airportDetails != null} related=${a.relatedPlaces.size} " +
