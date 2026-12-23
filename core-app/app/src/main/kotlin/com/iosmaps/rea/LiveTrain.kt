@@ -76,7 +76,7 @@ internal object LiveTrain {
         }
     }
 
-    private suspend fun follow(activity: ComponentActivity, map: GoogleMap, trip: Trip, beforeMove: () -> Unit) = coroutineScope {
+    private suspend fun follow(activity: ComponentActivity, map: GoogleMap, trip: Trip, beforeMove: () -> Unit): Unit = coroutineScope {
         val marker = TrainMarker(map, trip.shield, activity.resources.displayMetrics.density)
         var failures = 0
         var label: Job? = null
