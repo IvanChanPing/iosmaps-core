@@ -15,6 +15,7 @@
 mod drape;
 mod table;
 pub mod traffic;
+pub mod traffic_join;
 use table::{RULES, STYLES};
 
 pub struct Style {

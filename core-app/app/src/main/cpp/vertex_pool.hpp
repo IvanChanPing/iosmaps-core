@@ -35,6 +35,11 @@ struct ShapePool {
     // md::drape 0x1b69dd4fc passes 0 for a missing point. curvesWithHeights: heights present on a curved chapter (not mapped).
     std::vector<float> z;
     bool curvesWithHeights = false;
+    // Curves pool only: per original point the index inside its smoothed shape where it lands (a control point: where its curve
+    // starts), originShapes = the shapes before smoothing. GeoServices lineArcSplineFlatten 0x192f933b8 + _createLOD 0x192f90dfc.
+    // Traffic tiles count original points (traffic.hpp).
+    std::vector<std::uint32_t> origin;
+    std::vector<ShapeRange> originShapes;
 };
 
 // fine = the tile's zoom is above 14 (curves flattened to 1/4096 of the tile there, else 1/1024).

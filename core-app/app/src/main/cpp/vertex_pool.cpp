@@ -1,6 +1,7 @@
 // vertex_pool.cpp — see vertex_pool.hpp. Float expressions keep Apple's operation order (bracketing noted where it
 // matters); the build uses -ffp-contract=off so no fused multiply-add changes a result.
 #include "vertex_pool.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -58,11 +59,15 @@ void quadratic(Pt a, Pt b, Pt c, float tolerance, std::vector<Pt>& out, int dept
 }
 
 // One shape of a curves pool -> plain points. False when the shape ends on a control point (Apple gives no points).
-bool flattenShape(const float* xy, const std::uint8_t* control, std::uint32_t count, float tolerance, std::vector<Pt>& out) {
+// origin[i] = index in out where original point i lands.
+bool flattenShape(const float* xy, const std::uint8_t* control, std::uint32_t count, float tolerance, std::vector<Pt>& out,
+                  std::uint32_t* origin) {
     out.clear();
+    origin[0] = 0;
     out.push_back({xy[0], xy[1]});
     for (std::uint32_t i = 1; i < count; ++i) {
         const Pt c{xy[2 * i], xy[2 * i + 1]};
+        origin[i] = static_cast<std::uint32_t>(out.size());
         if (!control[i]) { out.push_back(c); continue; }
         if (i + 1 == count) return false;
         const Pt e{xy[2 * i + 2], xy[2 * i + 3]};
@@ -79,6 +84,7 @@ bool flattenShape(const float* xy, const std::uint8_t* control, std::uint32_t co
                 const float t = std::sqrt((outLen2 <= inLen2 ? outLen2 : inLen2) / outLen2);
                 quadratic(from, c, {c.x + (e.x - c.x) * t, c.y + (e.y - c.y) * t}, tolerance, out, 0);
             }
+            origin[i + 1] = static_cast<std::uint32_t>(out.size());
             out.push_back(e);
             ++i;
         } else {
@@ -206,15 +212,19 @@ ShapePool readVertexChapter(const std::uint8_t* data, std::size_t size, bool fin
     pool.shapes.clear();
     pool.shapes.reserve(shapes.size());
     pool.xy.reserve(xy.size() * 2);
+    pool.origin.assign(xy.size() / 2, 0);
     std::vector<Pt> flat;
     for (const ShapeRange& s : shapes) {
         const auto start = static_cast<std::uint32_t>(pool.xy.size() / 2);
-        if (!flattenShape(xy.data() + 2 * std::size_t{s.start}, control.data() + s.start, s.count, tolerance, flat)) {
+        std::uint32_t* const origin = pool.origin.data() + s.start;
+        if (!flattenShape(xy.data() + 2 * std::size_t{s.start}, control.data() + s.start, s.count, tolerance, flat, origin)) {
+            std::fill(origin, origin + s.count, 0u);
             pool.xy.push_back(xy[2 * std::size_t{s.start}]);
             pool.xy.push_back(xy[2 * std::size_t{s.start} + 1]);
             pool.shapes.push_back({start, 1});
             continue;
         }
+        std::uint32_t mapped = 0, kept = 0;   // original points already moved to kept points
         for (std::size_t j = 0; j < flat.size();) {
             const Pt keep = flat[j];
             std::size_t k = j + 1;
@@ -224,11 +234,14 @@ ShapePool readVertexChapter(const std::uint8_t* data, std::size_t size, bool fin
             }
             pool.xy.push_back(keep.x);
             pool.xy.push_back(keep.y);
+            while (mapped < s.count && origin[mapped] < k) origin[mapped++] = kept;
+            ++kept;
             j = k;
         }
         pool.shapes.push_back({start, static_cast<std::uint32_t>(pool.xy.size() / 2) - start});
         if (pool.xy.size() / 2 >= kPointLimit) throw DecodeError("vertex chapter: too many points after flattening");
     }
+    pool.originShapes = std::move(shapes);
     return pool;
 }
 }  // namespace iosmaps::core
