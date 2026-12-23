@@ -19,6 +19,7 @@ internal class PW {
 internal class PR(val b: ByteArray, var p: Int = 0, val end: Int = b.size) {
     fun varint(): Long { var r = 0L; var s = 0; while (true) { val x = b[p++].toInt() and 0xFF; r = r or ((x and 0x7F).toLong() shl s); if (x and 0x80 == 0) return r; s += 7 } }
     fun f64(): Double { var v = 0L; for (i in 0 until 8) v = v or ((b[p + i].toLong() and 0xFF) shl (8 * i)); p += 8; return java.lang.Double.longBitsToDouble(v) }
+    fun f32(): Float { var v = 0; for (i in 0 until 4) v = v or ((b[p + i].toInt() and 0xFF) shl (8 * i)); p += 4; return java.lang.Float.intBitsToFloat(v) }
     fun sub(): PR { val n = varint().toInt(); val r = PR(b, p, p + n); p += n; return r }
     fun str(): String { val n = varint().toInt(); val s = String(b, p, n, Charsets.UTF_8); p += n; return s }
     fun skip(w: Int) { when (w) { 0 -> varint(); 1 -> p += 8; 2 -> { val n = varint().toInt(); p += n }; 5 -> p += 4; else -> throw IllegalStateException("wire $w") } }

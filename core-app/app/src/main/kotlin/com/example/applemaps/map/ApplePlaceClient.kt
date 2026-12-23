@@ -96,7 +96,7 @@ internal object ApplePlaceClient {
 
     /** Google's type text ("Subway station", "Light rail station") for places that have trains. Not "Gas station"/"Bus station". */
     fun isRailStation(type: String?): Boolean = type != null && RAIL_TYPE.containsMatchIn(type)
-    private val RAIL_TYPE = Regex("subway|metro|underground|tram|light rail|train|railway|transit station", RegexOption.IGNORE_CASE)
+    private val RAIL_TYPE = Regex("\\b(subway|metro|underground|tram|light rail|train|railway|transit station)\\b", RegexOption.IGNORE_CASE)
 
     /**
      * Station lookup: Google and Apple spell stations differently ("14 St-Union Sq" / "14 Street–Union Square Station"), and the
@@ -348,7 +348,8 @@ internal object ApplePlaceClient {
                 val sched = ms(d, "absDepartureTime") ?: return@mapNotNull null
                 val text = d.optJSONObject("realTimeStatus")?.optJSONArray("formatString")?.optString(0)
                     ?.replace(Regex("""\{/?[a-z]+:[a-z]+\}"""), "")?.takeIf(String::isNotBlank)
-                TransitDeparture(sched, ms(d, "absLiveDepartureTime"), d.optString("realTimeStatusInfo").ifBlank { null }, text, d.optBoolean("isCanceled"))
+                TransitDeparture(sched, ms(d, "absLiveDepartureTime"), d.optString("realTimeStatusInfo").ifBlank { null }, text, d.optBoolean("isCanceled"),
+                    d.optString("referenceTripId").toULongOrNull()?.toLong()?.takeIf { it != 0L })
             } }.orEmpty().sortedBy { it.timeMs }
             val freq = q.optJSONArray("departureFrequency")?.optJSONObject(0)?.let { f ->
                 val one = f.optLong("displayDepartureFrequency", 0)

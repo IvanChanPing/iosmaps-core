@@ -139,7 +139,7 @@ private fun LiveIcon(color: Color, sizeDp: Float) {
 
 /** transitDeparturesSection — "Departures" title, one white box per line, provider credit; rows open the line sheet. */
 @Composable
-internal fun TransitDeparturesSection(t: TransitDetails) {
+internal fun TransitDeparturesSection(t: TransitDetails, station: Pair<Double, Double>) {
     val now = rememberNow()
     var openLine by remember(t) { mutableStateOf<Pair<TransitGroup, TransitDirection>?>(null) }
     LaunchedEffect(t) { DiagLog.post("transit card groups=${t.groups.size} dirs=${t.groups.sumOf { it.directions.size }} incidents=${t.incidents.size} window=${t.windowSec}") }
@@ -179,7 +179,7 @@ internal fun TransitDeparturesSection(t: TransitDetails) {
             }, Modifier.padding(horizontal = 4.dp), style = ts(LiveTune.transitCreditSize, TransitMuted))
         }
     }
-    openLine?.let { (g, d) -> TransitLineSheet(t, g, d) { openLine = null } }
+    openLine?.let { (g, d) -> TransitLineSheet(t, g, d, station) { openLine = null } }
 }
 
 /** Shared bottom sheet frame: no platform dim, slides up (tween), tap outside / back closes. */
@@ -213,8 +213,14 @@ private fun CloseX(onClose: () -> Unit) {
 
 /** transitLineSheet — the iOS line card for one direction (see file header). */
 @Composable
-private fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDirection, onDismiss: () -> Unit) {
+private fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDirection, station: Pair<Double, Double>, onDismiss: () -> Unit) {
     val now = rememberNow()
+    // Selected departure: the tapped chip, else the next one leaving (iOS). Its live train shows on the map (LiveTrain).
+    val deps = upcoming(d, now)
+    var picked by remember { mutableStateOf<TransitDeparture?>(null) }
+    val selected = picked?.takeIf { it in deps } ?: deps.firstOrNull()
+    LaunchedEffect(selected?.tripId) { LiveTrain.trip = selected?.tripId?.let { LiveTrain.Trip(it, d.shield ?: g.shield, station) } }
+    DisposableEffect(Unit) { onDispose { LiveTrain.trip = null } }
     var showAdvisories by remember { mutableStateOf(false) }
     val incidents = t.incidents.filter { d.lineMuid in it.lineMuids }.ifEmpty { t.incidents.filter { it.lineMuids.isEmpty() } }
     TransitSheet(fullHeight = false, onDismiss = onDismiss) { close ->
@@ -232,11 +238,12 @@ private fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDirec
             BasicText("Upcoming Departures", Modifier.weight(1f), style = ts(20f, weight = FontWeight.SemiBold))
             d.frequency?.let { BasicText(it, style = ts(15f, TransitMuted)) }
         }
-        // departureChips — sideways rounded chips: "4 min" + live icon over a coloured status word; first chip shaded
+        // departureChips — sideways rounded chips: "4 min" + live icon over a coloured status word; selected chip shaded
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            upcoming(d, now).forEachIndexed { i, dep ->
+            deps.forEach { dep ->
                 val mins = ((dep.timeMs - now) / 60_000).coerceAtLeast(0)
-                Column(Modifier.clip(RoundedCornerShape(12.dp)).background(if (i == 0) MapsAppearance.foreground.copy(alpha = 0.09f) else TransitTile)
+                Column(Modifier.clip(RoundedCornerShape(12.dp)).background(if (dep == selected) MapsAppearance.foreground.copy(alpha = 0.09f) else TransitTile)
+                    .clickable { picked = dep; DiagLog.post("transit departure pick trip=${dep.tripId}") }
                     .padding(horizontal = 14.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BasicText(if (mins < 1) "Now" else "$mins min", style = ts(17f, weight = FontWeight.SemiBold))

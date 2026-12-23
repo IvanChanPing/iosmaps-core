@@ -462,6 +462,7 @@ abstract class ReaActivity : ComponentActivity() {
         showPins()
         wireFavouriteMarkers(map)
         wireHomeWorkMarkers(map)
+        LiveTrain.wire(this, map)   // moving train while a line sheet is open
     }
 
     private fun drawRoutes(map: GoogleMap, viewportChanged: Boolean = false) {

@@ -94,6 +94,7 @@ object JointType { const val ROUND = 2 }
 class MarkerOptions {
     internal var position = LatLng(0.0, 0.0); internal var u = 0.5f; internal var v = 1f; internal var icon: BitmapDescriptor? = null
     internal var zIndex = 0f; internal var title: String? = null; internal var alpha = 1f; internal var visible = true; internal var rotation = 0f
+    internal var flat = false
     fun position(p: LatLng) = apply { position = p }
     fun anchor(u: Float, v: Float) = apply { this.u = u; this.v = v }
     fun icon(i: BitmapDescriptor?) = apply { icon = i }
@@ -102,7 +103,8 @@ class MarkerOptions {
     fun alpha(a: Float) = apply { alpha = a }
     fun visible(b: Boolean) = apply { visible = b }
     fun rotation(r: Float) = apply { rotation = r }
-    fun flat(@Suppress("UNUSED_PARAMETER") b: Boolean) = this
+    /** true = lies on the map: rotation is a compass direction and turns / tilts with the map (Google flat marker). */
+    fun flat(b: Boolean) = apply { flat = b }
 }
 
 class Marker internal constructor(private val map: CoreMap, o: MarkerOptions) {
@@ -117,6 +119,7 @@ class Marker internal constructor(private val map: CoreMap, o: MarkerOptions) {
     var tag: Any? = null
     internal var icon: BitmapDescriptor? = o.icon
     internal var u = o.u; internal var v = o.v
+    internal val flat = o.flat
     internal var removed = false
     fun setIcon(i: BitmapDescriptor?) { icon = i; map.markerChanged(this) }
     fun setAnchor(u: Float, v: Float) { this.u = u; this.v = v; map.markerChanged(this) }
@@ -294,7 +297,9 @@ class CoreMap internal constructor(private val context: Context) {
         if (icon !== m.heldIcon) { acquire(icon); release(m.heldIcon); m.heldIcon = icon }
         if (!m.isVisible || m.alpha <= 0f || icon == null || icon.nativeId == 0) NativeCore.markRemove(m.nativeId)
         else NativeCore.markPin(m.nativeId, icon.nativeId, m.position.latitude, m.position.longitude, m.u, m.v, m.alpha.coerceIn(0f, 1f),
-                                m.rotation, m.zIndex)
+                                m.rotation, m.zIndex, ground = m.flat,
+                                // the core applies map turn/tilt only to pins with a covered-by-buildings image: same image, same alpha
+                                hiddenImage = if (m.flat) icon.nativeId else 0, hiddenAlpha = m.alpha.coerceIn(0f, 1f))
     }
     internal fun polylineChanged(p: Polyline) {
         if (p.removed) return

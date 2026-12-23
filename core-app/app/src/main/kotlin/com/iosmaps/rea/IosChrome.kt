@@ -928,7 +928,7 @@ internal fun PlaceBody(place: PlaceResult, userLocation: Pair<Double, Double>?) 
         val ios = PlaceDetailsStore.ios.takeIf { PlaceDetailsStore.forId == place.id }
         // No grey backdrop: the white boxes sit directly on the card's glass (user 2026-12-01: "undo that light grey").
         if (ios != null) {
-            ios.transit?.let { t -> Box(Modifier.fillMaxWidth().padding(horizontal = LiveTune.platterSideMargin.dp)) { TransitDeparturesSection(t) } }
+            ios.transit?.let { t -> Box(Modifier.fillMaxWidth().padding(horizontal = LiveTune.platterSideMargin.dp)) { TransitDeparturesSection(t, place.lat to place.lon) } }
             if (LiveTune.airportGrid) ios.airportDetails?.let { a -> AirportCategoryGrid(a) }
             Spacer(Modifier.height(8.dp))
             ApplePlaceSections(ios, onDirections = { DiagLog.post("place directions (address)"); Directions.open(place) })
@@ -949,7 +949,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.placeBodyItems(place
         item(key = "info", contentType = "placeInfo") { PlaceBodyTop(place, userLocation, PlaceTopSection.Info) }
         // iOS station card: Departures sits above the photos (sim simrc-2381/2383)
         PlaceDetailsStore.ios.takeIf { PlaceDetailsStore.forId == place.id }?.transit?.let { t ->
-            item(key = "transit") { Box(Modifier.fillMaxWidth().padding(horizontal = LiveTune.platterSideMargin.dp)) { TransitDeparturesSection(t) } }
+            item(key = "transit") { Box(Modifier.fillMaxWidth().padding(horizontal = LiveTune.platterSideMargin.dp)) { TransitDeparturesSection(t, place.lat to place.lon) } }
         }
         // iOS airport card: round category icons sit above the photos (sim simrc-3001)
         PlaceDetailsStore.ios.takeIf { PlaceDetailsStore.forId == place.id && LiveTune.airportGrid }?.airportDetails?.let { a ->

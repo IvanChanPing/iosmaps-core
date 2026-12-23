@@ -98,8 +98,13 @@ data class AirportDetails(
  * Astor Place Station 2026-12-07). Times are unix ms (Apple sends seconds since 2001; +978307200 s).
  */
 data class TransitShield(val text: String, val color: Long?, val express: Boolean)
-data class TransitDeparture(val scheduledMs: Long, val liveMs: Long?, val status: String?, val statusText: String?, val canceled: Boolean) {
+data class TransitDeparture(val scheduledMs: Long, val liveMs: Long?, val status: String?, val statusText: String?, val canceled: Boolean,
+    val tripId: Long? = null) {   // Apple referenceTripId (unsigned bits): key for the live train position
     val timeMs: Long get() = liveMs ?: scheduledMs
+}
+/** Live train position (Apple PBTransitVehiclePosition). heading = degrees from north, null when not reported. */
+data class VehiclePosition(val lat: Double, val lon: Double, val timeMs: Long?, val heading: Float?) {
+    fun ageMs(): Long = timeMs?.let { System.currentTimeMillis() - it } ?: -1
 }
 /** One departure board row: a line in one direction ("Downtown to Brooklyn Bridge–City Hall"). */
 data class TransitDirection(

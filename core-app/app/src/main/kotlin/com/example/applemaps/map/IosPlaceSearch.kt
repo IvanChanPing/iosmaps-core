@@ -59,6 +59,41 @@ internal object IosPlaceSearch {
         s(9, "US")
     }.bytes()
 
+    /** Where one train is now (request type 37, component 62), or null when the city does not report it. Worker thread only. */
+    fun vehicle(tripId: Long): VehiclePosition? {
+        val reply = post(PW().apply {
+            msg(2) { s(1, "US"); s(3, "en-US") }
+            s(3, "en-US")
+            msg(5) { u(1, 62); u(3, 1); msg(5) { msg(62) {} } }
+            u(7, 37)                                                 // TRANSIT_VEHICLE_POSITION
+            msg(8) { msg(37) { u(1, tripId) } }
+            s(9, "US")
+        }.bytes())
+        var found: VehiclePosition? = null
+        fun position(r: PR) {
+            var id = 0L; var lat = Double.NaN; var lon = Double.NaN; var time = 0L; var heading: Float? = null
+            r.each { f, w, p -> when {
+                f == 1 && w == 0 -> { id = p.varint(); true }
+                f == 2 && w == 2 -> { p.sub().each { f2, w2, q -> when {
+                    f2 == 1 && w2 == 1 -> { lat = q.f64(); true }
+                    f2 == 2 && w2 == 1 -> { lon = q.f64(); true }
+                    else -> false } }; true }
+                f == 3 && w == 0 -> { time = p.varint(); true }
+                f == 4 && w == 5 -> { heading = p.f32().takeIf { it.isFinite() && it >= 0f }; true }
+                else -> false } }
+            if (id == tripId && lat.isFinite() && lon.isFinite())
+                found = VehiclePosition(lat, lon, if (time > 0) (time + APPLE_EPOCH) * 1000 else null, heading)
+        }
+        fun into(r: PR, path: List<Int>) { r.each { f, w, p -> if (f != path[0] || w != 2) false
+            else { val s = p.sub(); if (path.size == 1) position(s) else into(s, path.drop(1)); true } } }
+        PR(reply).each { f, w, r -> when {
+            f == 1 && w == 0 -> { val status = r.varint(); if (status != 0L) throw IOException("iOS train status $status"); true }
+            f == 4 && w == 2 -> { into(r.sub(), listOf(4, 8, 62)); true }        // place.component.value.transitVehiclePosition
+            f == 10 && w == 2 -> { into(r.sub(), listOf(2, 4, 8, 62)); true }
+            else -> false } }
+        return found
+    }
+
     private fun post(body: ByteArray): ByteArray {
         fun str(x: String) = x.toByteArray().let { byteArrayOf((it.size shr 8).toByte(), it.size.toByte()) + it }
         fun int(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
@@ -244,7 +279,7 @@ PDTransitLabel 4m:labelArtwork>PBTransitArtwork
 PDStopInfo 1u:muid 4m:timezone>Timezone
 PDTransitSchedule 1m*:departureSequence>PDDepartureSequence 2m:departurePredicateCountdown>PDDeparturePredicate 6m*:departureSequenceContainer>PDDepartureSequenceContainer
 PDDepartureSequence 1u:lineId 5m*:departure>PDDeparture 6m*:departureFrequency>PDDepartureFrequency 12s:directionNameString 13s:headsignString 15m:artwork>PBTransitArtwork 17s:displayName
-PDDeparture 1d:absDepartureTime 5d:absLiveDepartureTime 6t:isCanceled 8m:realTimeStatus>FormattedString 10e:realTimeStatusInfo>PDDepartureRealTimeStatusInfo
+PDDeparture 1d:absDepartureTime 5d:absLiveDepartureTime 6t:isCanceled 7u:referenceTripId 8m:realTimeStatus>FormattedString 10e:realTimeStatusInfo>PDDepartureRealTimeStatusInfo
 FormattedString 3s*:formatString
 PDDepartureFrequency 1i:minDepartureFrequency 2i:maxDepartureFrequency 7i:displayDepartureFrequency
 PDDeparturePredicate 1m:timeRange>PDTimeRange
