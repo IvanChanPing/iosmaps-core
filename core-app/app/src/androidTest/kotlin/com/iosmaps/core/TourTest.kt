@@ -172,18 +172,17 @@ class TourTest {
                 // Contract: camera/gesture route unchanged, native presented counters prove actual off/on draw policy;
                 // both existing eight-second capture windows and the full original tour remain required.
                 val before = camera()
+                // The switches live in Profile > Preferences > Map since 2026-12-23 (MapSettingsUi opens them by touch).
+                val pkg = context.packageName
                 phase("markings-off") {
-                    val control = checkNotNull(device.wait(Until.findObject(By.desc("Lanes & crosswalks").pkg(context.packageName)), 30_000))
-                    check(control.isChecked) { "lane/crosswalk option not initially on" }
-                    control.click()
-                    check(device.wait(Until.hasObject(By.desc("Lanes & crosswalks").checked(false)), 30_000))
+                    check(MapSettingsUi.isOn(device, pkg, "Lanes & crosswalks")) { "lane/crosswalk option not initially on" }
+                    MapSettingsUi.set(device, pkg, "Lanes & crosswalks", false)
                     captureToggle("markings-off")
                     activity.getScenario().recreate()
-                    check(device.wait(Until.hasObject(By.desc("Lanes & crosswalks").checked(false)), 30_000)) { "option did not restore" }
+                    check(!MapSettingsUi.isOn(device, pkg, "Lanes & crosswalks")) { "option did not restore" }
                 }
                 phase("markings-on") {
-                    checkNotNull(device.findObject(By.desc("Lanes & crosswalks").pkg(context.packageName))).click()
-                    check(device.wait(Until.hasObject(By.desc("Lanes & crosswalks").checked(true)), 30_000))
+                    MapSettingsUi.set(device, pkg, "Lanes & crosswalks", true)
                     captureToggle("markings-on")
                 }
                 check(camera() == before) { "switch touches reached the map gesture path" }
@@ -191,15 +190,13 @@ class TourTest {
                 // Contract: UI recreation retains camera/GPU cache; full existing tour continues in2D.
                 // Visual: same dense blocks in oblique3D then flat2D. Verification: report requires actual solid draws.
                 phase("buildings-3d") {
-                    checkNotNull(device.findObject(By.desc("3D buildings").pkg(context.packageName))).click()
-                    check(device.wait(Until.hasObject(By.desc("3D buildings").checked(true)), 30_000))
+                    MapSettingsUi.set(device, pkg, "3D buildings", true)
                     captureToggle("buildings-3d")
                     activity.getScenario().recreate()
-                    check(device.wait(Until.hasObject(By.desc("3D buildings").checked(true)), 30_000))
+                    check(MapSettingsUi.isOn(device, pkg, "3D buildings")) { "3D option did not restore" }
                 }
                 phase("buildings-2d") {
-                    checkNotNull(device.findObject(By.desc("3D buildings").pkg(context.packageName))).click()
-                    check(device.wait(Until.hasObject(By.desc("3D buildings").checked(false)), 30_000))
+                    MapSettingsUi.set(device, pkg, "3D buildings", false)
                     captureToggle("buildings-2d")
                 }
                 check(camera() == before) { "3D switch touches reached map gestures" }

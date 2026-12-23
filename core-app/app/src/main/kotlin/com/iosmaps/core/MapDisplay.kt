@@ -1,0 +1,45 @@
+package com.iosmaps.core
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/**
+ * MapDisplay — the three map display options (owner 2026-12-23: "the floating toggles, put them in the settings page").
+ * Purpose: one shared state for "3D buildings", "Satellite" and "Lanes & crosswalks", which used to be floating platform
+ * Switches over the map (MainActivity CoreScreen) and now live in Profile > Preferences > Map (rea/ProfileSheet.kt).
+ * Contract: same storage as before (prefs "map-display": "oblique", "satellite", "markings") and the same native calls the
+ * switches made; CoreScreen restores the saved values once before the map surface exists (restore) and reads [oblique] for
+ * the guidance camera. Compose state, UI thread only. Verification: CI tests flip these through the real Preferences rows.
+ */
+object MapDisplay {
+    private const val PREFS = "map-display"
+    var oblique by mutableStateOf(false); private set
+    var satellite by mutableStateOf(false); private set
+    var markings by mutableStateOf(true); private set
+
+    /** Values read from storage at start-up (CoreScreen); the caller already applied them to the native core. */
+    fun restore(markings: Boolean, oblique: Boolean, satellite: Boolean) {
+        this.markings = markings; this.oblique = oblique; this.satellite = satellite
+    }
+
+    fun setOblique(ctx: Context, on: Boolean) {
+        oblique = on
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("oblique", on).apply()
+        NativeCore.setOblique(on)
+        NativeCore.setBuildings3d(on)
+    }
+
+    fun setSatellite(ctx: Context, on: Boolean) {
+        satellite = on
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("satellite", on).apply()
+        NativeCore.setSatellite(on)
+    }
+
+    fun setMarkings(ctx: Context, on: Boolean) {
+        markings = on
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("markings", on).apply()
+        NativeCore.setMarkingsVisible(on)
+    }
+}

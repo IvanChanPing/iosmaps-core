@@ -43,10 +43,7 @@ class FeatureCheckTest {
         check(map.performTwoPointerGesture(a0, b0, a1, b1, steps)) { "two-finger injection failed" }
     }
 
-    private fun switch(desc: String, on: Boolean) {
-        val s = checkNotNull(device.wait(Until.findObject(By.desc(desc).pkg(context.packageName)), 10_000)) { "switch $desc missing" }
-        if (s.isChecked != on) s.click()
-    }
+    private fun switch(desc: String, on: Boolean) = MapSettingsUi.set(device, context.packageName, desc, on)   // Profile > Preferences > Map
 
     // A system "isn't responding" dialog for ANOTHER app can hold focus for the whole run and hide the map from UiAutomator
     // (run 50215104806: the emulator's launcher ANR'd at boot, 17 s before our app started; same as

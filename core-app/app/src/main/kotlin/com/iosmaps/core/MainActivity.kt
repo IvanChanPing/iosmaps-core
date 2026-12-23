@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.VelocityTracker
-import android.widget.Switch
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -231,9 +230,6 @@ private fun trackFling(event: MotionEvent) {
 private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View) -> Unit, onMapTouch: (MotionEvent) -> Unit) {
     val app = LocalContext.current.applicationContext
     var preferences by remember { mutableStateOf<SharedPreferences?>(null) }
-    var markingsVisible by remember { mutableStateOf(true) }
-    var oblique by remember { mutableStateOf(false) }
-    var satellite by remember { mutableStateOf(false) }
     // Purpose: restore the display-only option before the first map surface, without disk reads on the UI thread.
     // Invocation: screen creation. Contract: platform preferences own persistence; native receives only a boolean.
     // Verification: Actions toggles/recreates this screen and checks the actual switch and native draw counters.
@@ -242,13 +238,11 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
             app.getSharedPreferences("map-display", Context.MODE_PRIVATE).let { Triple(it, it.getBoolean("markings", true), it.getBoolean("oblique", false)) }
         }
         NativeCore.setMarkingsVisible(stored.second)
-        markingsVisible = stored.second
         NativeCore.setOblique(stored.third)
         NativeCore.setBuildings3d(stored.third)
-        oblique = stored.third
         val storedSatellite = withContext(Dispatchers.IO) { stored.first.getBoolean("satellite", false) }
         NativeCore.setSatellite(storedSatellite)
-        satellite = storedSatellite
+        MapDisplay.restore(markings = stored.second, oblique = stored.third, satellite = storedSatellite)
         preferences = stored.first
     }
     Box(Modifier.fillMaxSize()) {
@@ -269,83 +263,13 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         val navigating = trip != null && trip.trip != 0L && trip.active && !trip.ended
         // Browse 3D locks pitch and heading. During guidance keep the buildings but let
         // the follow camera tilt and turn. Restore the saved browse view on End Route.
-        LaunchedEffect(navigating, oblique, preferences) {
-            if (preferences != null) NativeCore.setOblique(oblique && !navigating)
+        LaunchedEffect(navigating, MapDisplay.oblique, preferences) {
+            if (preferences != null) NativeCore.setOblique(MapDisplay.oblique && !navigating)
         }
         if (navigating) return@Box
         CoreStatus(Modifier.align(Alignment.TopStart))
-        // Purpose: user-controlled2D/3D view, restored before Surface creation; no new work on the UI thread.
-        // Invocation: independent platform Switch, consumes its own touches. Contract: platform preferences persist;
-        // camera synchronization resets finger anchors and demands one frame, never rebuilds retained geometry.
-        // Visual: small white "3D" switch above the lane control. Verification: Actions real click/recreate/3D captures.
-        if (preferences != null) AndroidView(
-            modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = 160.dp),
-            factory = { context ->
-                Switch(context).apply {
-                    text = "3D"
-                    contentDescription = "3D buildings"
-                    textSize = 12f
-                    setTextColor(android.graphics.Color.WHITE)
-                    setBackgroundColor(0x99000000.toInt())
-                    val pad = (6 * resources.displayMetrics.density).toInt()
-                    setPadding(pad, pad, pad, pad)
-                    isChecked = oblique
-                    setOnCheckedChangeListener { _, checked ->
-                        oblique = checked
-                        preferences?.edit()?.putBoolean("oblique", checked)?.apply()
-                        NativeCore.setOblique(checked)
-                        NativeCore.setBuildings3d(checked)
-                    }
-                }
-            },
-        )
-        // satelliteSwitch — Satellite map mode (Apple style-7 imagery, iOS mode 3). Same platform Switch pattern as "3D":
-        // persisted in preferences, native receives only a boolean. Verification: phone use (log lines "satellite ...").
-        if (preferences != null) AndroidView(
-            modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = 112.dp),
-            factory = { context ->
-                Switch(context).apply {
-                    text = "Satellite"
-                    contentDescription = "Satellite"
-                    textSize = 12f
-                    setTextColor(android.graphics.Color.WHITE)
-                    setBackgroundColor(0x99000000.toInt())
-                    val pad = (6 * resources.displayMetrics.density).toInt()
-                    setPadding(pad, pad, pad, pad)
-                    isChecked = satellite
-                    setOnCheckedChangeListener { _, checked ->
-                        satellite = checked
-                        preferences?.edit()?.putBoolean("satellite", checked)?.apply()
-                        NativeCore.setSatellite(checked)
-                    }
-                }
-            },
-        )
-        // markingsSwitch — small white labelled switch on translucent black at bottom-right, above system navigation.
-        // Purpose: hide only lane paint/crosswalks immediately. Invocation: real click on this platform Switch.
-        // Contract: its own View consumes touches; no event reaches forwardTouch. Default on; platform apply persists
-        // changes asynchronously in order. Native logs/wakes one frame; immutable tile data and downloads are untouched.
-        // Verification: Actions UI clicks, unchanged camera receipt and off/on draw screenshots.
-        if (preferences != null) AndroidView(
-            modifier = Modifier.align(Alignment.TopEnd).padding(end = 8.dp, top = 208.dp),
-            factory = { context ->
-                Switch(context).apply {
-                    text = "Lanes & crosswalks"
-                    contentDescription = "Lanes & crosswalks"
-                    textSize = 12f
-                    setTextColor(android.graphics.Color.WHITE)
-                    setBackgroundColor(0x99000000.toInt())
-                    val pad = (6 * resources.displayMetrics.density).toInt()
-                    setPadding(pad, pad, pad, pad)
-                    isChecked = markingsVisible
-                    setOnCheckedChangeListener { _, checked ->
-                        markingsVisible = checked
-                        preferences?.edit()?.putBoolean("markings", checked)?.apply()
-                        NativeCore.setMarkingsVisible(checked)
-                    }
-                }
-            },
-        )
+        // The 3D buildings / Satellite / Lanes & crosswalks switches moved to Profile > Preferences > Map (MapDisplay.kt,
+        // owner 2026-12-23 "the floating toggles, put them in the settings page").
     }
 }
 

@@ -51,6 +51,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.selection.toggleable
+import com.iosmaps.core.MapDisplay
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -273,6 +277,17 @@ private fun ColumnScope.EmptyPage(headline: String, body: String) {
  * Verification: preference load/set and both renderer call paths reviewed; device comparison pending. */
 @Composable
 private fun ColumnScope.PreferencesPage(ctx: Context) {
+    // mapDisplaySection — "Map" box at the top of Preferences: three iOS-style green switches that used to float over the
+    // map (owner 2026-12-23). Same saved values and native calls as before (com.iosmaps.core.MapDisplay).
+    SectionHeader("Map")
+    GroupBox {
+        SwitchRow("3D buildings", MapDisplay.oblique) { MapDisplay.setOblique(ctx, it) }
+        RowDivider()
+        SwitchRow("Satellite", MapDisplay.satellite) { MapDisplay.setSatellite(ctx, it) }
+        RowDivider()
+        SwitchRow("Lanes & crosswalks", MapDisplay.markings) { MapDisplay.setMarkings(ctx, it) }
+    }
+    Spacer(Modifier.height(20.dp))
     SectionHeader("Directions")
     GroupBox {
         listOf(TravelMode.Drive, TravelMode.Walk, TravelMode.Transit, TravelMode.Cycle).forEachIndexed { i, m ->
@@ -446,7 +461,9 @@ private fun ValueRow(title: String, value: String) {
 /** switchRow — title + iOS-style green capsule switch (51x31). */
 @Composable
 private fun SwitchRow(title: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().height(50.dp).clickable(role = Role.Switch) { onChange(!on) }.padding(horizontal = 14.dp),
+    // toggleable + label: the row reports its on/off state and name to accessibility (CI tests find the map switches by name)
+    Row(Modifier.fillMaxWidth().height(50.dp).toggleable(value = on, role = Role.Switch, onValueChange = onChange)
+        .semantics { contentDescription = title }.padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically) {
         BasicText(title, Modifier.weight(1f), style = title17)
         Box(Modifier.width(51.dp).height(31.dp).clip(CircleShape).background(if (on) Color(0xFF34C759) else Color(0x29787880)).padding(2.dp),

@@ -34,10 +34,7 @@ class BridgeCheckTest {
         check(device.executeShellCommand("pidof ${context.packageName}").isNotBlank()) { "app process gone at $name" }
     }
 
-    private fun switch(desc: String, on: Boolean) {
-        val s = checkNotNull(device.wait(Until.findObject(By.desc(desc).pkg(context.packageName)), 10_000)) { "switch $desc missing" }
-        if (s.isChecked != on) s.click()
-    }
+    private fun switch(desc: String, on: Boolean) = MapSettingsUi.set(device, context.packageName, desc, on)   // Profile > Preferences > Map
 
     private fun fly(zoom: Double, bearing: Double, tilt: Double, wx: Double = 0.2945564, wy: Double = 0.3758119) {
         // Camera centre (Mercator world 0..1) -> degrees. Default = owner's Queensboro camera.

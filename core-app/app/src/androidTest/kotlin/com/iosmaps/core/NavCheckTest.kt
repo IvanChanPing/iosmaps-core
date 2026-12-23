@@ -55,9 +55,7 @@ class NavCheckTest {
         checkNotNull(device.wait(Until.findObject(By.desc("Map").pkg(context.packageName)), 30_000)) { "map surface not found" }
         step("MAP", 15_000)
         // Exercise the real building depth buffer while the nav camera owns the pitch.
-        val buildings = checkNotNull(device.wait(Until.findObject(By.desc("3D buildings").pkg(context.packageName)), 10_000))
-        if (!buildings.isChecked) buildings.click()
-        check(device.wait(Until.hasObject(By.desc("3D buildings").checked(true)), 10_000))
+        MapSettingsUi.set(device, context.packageName, "3D buildings", true)   // Profile > Preferences > Map
         instrumentation.runOnMainSync { NavTrip.start(context, 37.8087, -122.4098, "Pier 39") }
         // the trip must get a route: phase GUIDING (or ARRIVED) within 90 s
         val until = SystemClock.uptimeMillis() + 90_000
@@ -70,7 +68,7 @@ class NavCheckTest {
         check(NavTrip.state.value?.phase in setOf("GUIDING", "ARRIVED", "REROUTING")) { "no route: phase=${NavTrip.state.value?.phase} fail=${NavTrip.state.value?.failReason}" }
         step("FOLLOW", 10_000)
         checkFollowPosition()
-        check(!device.hasObject(By.desc("3D buildings").pkg(context.packageName))) { "Browse controls cover guidance" }
+        check(!device.hasObject(By.descStartsWith("Appearance:").pkg(context.packageName))) { "Browse controls cover guidance" }
         tap("Overview Mode"); step("OVERVIEW", 6_000)
         tap("Turn-by-Turn Mode"); step("BACK_TO_FOLLOW", 6_000)
         checkFollowPosition()
@@ -92,7 +90,7 @@ class NavCheckTest {
         checkNotNull(end) { "End Route missing" }.click()
         step("ENDED", 5_000)
         check(NavTrip.state.value?.ended == true) { "trip not ended after End Route" }
-        check(device.wait(Until.hasObject(By.desc("3D buildings").pkg(context.packageName)), 10_000)) {
+        check(device.wait(Until.hasObject(By.descStartsWith("Appearance:").pkg(context.packageName)), 10_000)) {
             "Browse controls did not return after End Route"
         }
     }

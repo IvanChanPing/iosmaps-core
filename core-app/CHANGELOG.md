@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-23 15:20 — The 3D buildings, Satellite and Lanes & crosswalks switches no longer float over the map: they are in Profile > Preferences > Map (tap the round person button next to the search field).
 - 2026-12-23 14:45 — The blue route line now sits on the road height like on iPhone: route heights get the same sea-level-to-GPS-height correction (EGM96) iPhone uses (about +23 m in Sweden, -33 m in New York).
 - 2026-12-22 01:30 — Fixed the app sometimes staying on a blank screen at start-up: the map could wait forever for a first frame it was itself holding back. Now the map always appears.
 - 2026-12-21 22:10 — Search now uses Apple Maps search, like iPhone: suggestions as you type, results as pins with the map zoomed to fit, and tapping a result or a suggested place opens its place card. Each place gets the same category icon iPhone shows for it.

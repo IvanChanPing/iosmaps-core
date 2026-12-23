@@ -46,10 +46,7 @@ class LagTourTest {
         check(map.performTwoPointerGesture(a0, b0, a1, b1, steps)) { "two-finger injection failed" }
     }
 
-    private fun switch(desc: String, on: Boolean) {
-        val s = checkNotNull(device.wait(Until.findObject(By.desc(desc).pkg(context.packageName)), 10_000)) { "switch $desc missing" }
-        if (s.isChecked != on) s.click()
-    }
+    private fun switch(desc: String, on: Boolean) = MapSettingsUi.set(device, context.packageName, desc, on)   // Profile > Preferences > Map
 
     private fun alive(at: String) =
         check(device.executeShellCommand("pidof ${context.packageName}").isNotBlank()) { "app process gone at $at" }
