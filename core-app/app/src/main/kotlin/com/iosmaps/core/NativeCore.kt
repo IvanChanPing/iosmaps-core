@@ -62,6 +62,11 @@ object NativeCore {
     external fun setBuildings3d(on: Boolean)
     // Satellite map mode (Apple style-7 imagery only); restored from preferences like the 3D switch.
     external fun setSatellite(enabled: Boolean)
+    /** The blue location dot: place and how far off it may be (metres). Draws from the first call until [hideUser]. */
+    external fun userLocation(lat: Double, lon: Double, accuracyM: Float)
+    /** Its compass wedge: degrees clockwise from true north, accuracy in degrees (< 0 = no compass, no wedge). */
+    external fun userHeading(degrees: Float, accuracyDeg: Float)
+    external fun hideUser()
     /** Map Modes > Traffic: Apple's live speeds as coloured lines on the roads (not in Satellite). */
     external fun setTraffic(on: Boolean)
     /** Flyover (item 13c-S2, FlyoverLoader background threads only). Waits up to 1 s for a plan other than [lastId];

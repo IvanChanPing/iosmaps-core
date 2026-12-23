@@ -93,6 +93,7 @@ abstract class ReaActivity : ComponentActivity() {
     private var weatherGeneration = 0L
     private var weatherDisposed = false
     private val userPositionCache by lazy { UserPositionCache(applicationContext) }
+    private val userDot by lazy { UserDot(this, userPositionCache::accept) }
     private val cachedUserProvider: () -> Pair<Double, Double>? = { userPositionCache.position }
     private val directionsLocationOwner = Any()
     private var returningFromLocationSettings = false
@@ -208,6 +209,7 @@ abstract class ReaActivity : ComponentActivity() {
                 val navigating = isGuiding(trip)
                 // Preview strokes and ETA bubbles must yield to the depth-tested navigation layer.
                 androidx.compose.runtime.LaunchedEffect(navigating) {
+                    userDot.hidden = navigating   // turn-by-turn draws its own car
                     if (navigating || routesHidden) googleMap?.let { drawRoutes(it) }
                 }
                 if (navigating) com.iosmaps.core.nav.NavScreen(onEnd = { Directions.navigationReturned() })
@@ -775,8 +777,8 @@ abstract class ReaActivity : ComponentActivity() {
         else locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 
-    /** Core has no blue location dot yet (Google drew one with isMyLocationEnabled); kept as the flag only. */
-    private fun enableMyLocation() { googleMap?.isMyLocationEnabled = true }
+    /** The blue location dot; does nothing without the location permission. */
+    private fun enableMyLocation() { googleMap?.isMyLocationEnabled = true; userDot.start() }
 
     @SuppressLint("MissingPermission")
     private fun centerOnUser() {
@@ -814,14 +816,14 @@ abstract class ReaActivity : ComponentActivity() {
         MapChromeState.showRecenter = false
     }
 
-    override fun onStart() { super.onStart(); userPositionCache.start() }
+    override fun onStart() { super.onStart(); userPositionCache.start(); userDot.start() }
     override fun onResume() {
         super.onResume()
         window.decorView.post { PerfHint.start(window) }
         if (returningFromLocationSettings) { returningFromLocationSettings = false; userPositionCache.refreshPermission() }
     }
     override fun onPause() { PerfHint.stop(); super.onPause() }
-    override fun onStop() { routeMotion.finish(); userPositionCache.stop(); super.onStop(); DiagLog.spill() }
+    override fun onStop() { routeMotion.finish(); userDot.stop(); userPositionCache.stop(); super.onStop(); DiagLog.spill() }
     override fun onDestroy() {
         routeMotion.clear()
         weatherDisposed = true

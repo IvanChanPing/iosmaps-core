@@ -14,6 +14,7 @@
 #![allow(clippy::too_many_arguments)]
 mod drape;
 mod table;
+pub mod puck;
 pub mod traffic;
 pub mod traffic_join;
 use table::{RULES, STYLES};

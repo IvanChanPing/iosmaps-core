@@ -326,7 +326,7 @@ bool VkMarks::prepare(VkCommandBuffer cmd, std::uint32_t slotIndex, const MarkFr
     s.vertices = 0;
     s.draws.clear();
     s.ground = frame.ground;
-    if (!(frame.width > 0 && frame.height > 0) || (frame.lines.empty() && frame.pins.empty())) return true;
+    if (!(frame.width > 0 && frame.height > 0) || (frame.lines.empty() && frame.pins.empty() && frame.triangles.empty())) return true;
     std::vector<Vertex> verts;
     // Preserve z order. Reuse the same stroke vertices for both depth tests and
     // keep the ordinary billboard path batched as before. See NavCheckTest FOLLOW.
@@ -337,6 +337,8 @@ bool VkMarks::prepare(VkCommandBuffer cmd, std::uint32_t slotIndex, const MarkFr
             s.draws.back().count += count;
         else s.draws.push_back({pipe, first, count, tint});
     };
+    for (const auto& c : frame.triangles) verts.push_back({c.x, c.y, (kWhite * 0.5f) / kSheet, (kWhite * 0.5f) / kSheet, c.rgba, c.edge, c.half, -1.f});
+    queue(pipe_, 0);
     for (const auto& l : frame.lines) {
         const auto first = std::uint32_t(verts.size());
         addLine(verts, l, frame);

@@ -11,6 +11,7 @@
 #include "landmark.hpp"
 #include "flyover.hpp"
 #include "route_drape.hpp"
+#include "puck.hpp"
 #include "satellite.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
@@ -203,6 +204,9 @@ struct MarkPinState {
 struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; std::uint32_t hidden = 0;
                        std::vector<float> heights; int heightsLogged = -1; };
 float markMinZoom = 15, markLiftPx = 0;
+LocationPuck puck;                                       // under mutex: the location dot (setUserLocation / setUserHeading / hideUser)
+Clock::time_point puckDue = Clock::time_point::max();    // under mutex: when its picture changes by itself (pulse, glide, fades)
+double steadyS() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
 struct MarkImageState { int w = 0, h = 0; std::shared_ptr<const std::vector<std::uint8_t>> rgba; };
 std::map<std::int64_t, MarkPinState> markPins;
 std::map<std::int64_t, MarkLineState> markLines;
@@ -1827,7 +1831,8 @@ void renderLoop() {
             // Paused/no-surface loops wait indefinitely. Verification: unchanged CI hold and whole-view assertions.
             const auto needsFrame = [&] { return pendingWindow || resized || goneRequested || trimRequest > 0 || (resumed&&currentWindow&&(dirty||redraw)); };
             if (!resumed || !currentWindow){if(renderer)renderer->pauseFades();changed.wait(l,needsFrame);}
-            else if (!changed.wait_for(l, std::chrono::seconds(1), needsFrame)) {
+            else if (!changed.wait_until(l, std::min(puckDue, Clock::now() + std::chrono::seconds(1)), needsFrame)) {
+                if (Clock::now() >= puckDue) { puckDue = Clock::time_point::max(); dirty = true; continue; }   // the dot's next pulse step
                 if (haveLastCam)
                     diag::log("coverage base pct=%.4f roads pct=%.4f lost still px=%.3f revision=%llu pending=%zu touch=%d idle=1",
                               coveragePct[0], coveragePct[1], lostPixels, static_cast<unsigned long long>(committedRevision),
@@ -2600,6 +2605,38 @@ void renderLoop() {
             constexpr double kCarHalfDp = 23;   // half the white car disc (NavMapLayer NAV_PUCK_DP 46), before the tilt flattens it
             const auto ground = lineG > 0 ? renderer->groundSampler() : VkRenderer::GroundSampler{};
             std::vector<DrapedLine> routes;   // raised lines with Apple heights: the car stands on them
+            {   // The location dot, under the app's own lines and pins, on the raised ground like the pins below.
+                double lat = 0, lon = 0, wait = 0;
+                bool shown;
+                {
+                    std::lock_guard<std::mutex> l(mutex);
+                    shown = puck.frame(steadyS(), {cam.pixelsPerWorld(), cam.bearing, cam.pitch, globeOn ? globeView.distanceM : 0, cam.density}, lat, lon, wait, mf.triangles);
+                    puckDue = shown && wait < 60 ? Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(wait)) : Clock::time_point::max();
+                }
+                float x = NAN, y = NAN;
+                if (shown) {
+                    const float m = lineG > 0 ? ground.at(lat, lon) : NAN, h = std::isnan(m) ? 0.f : m * lineG;
+                    if (h != 0 && globeOn) {
+                        bool vis = false; float d = -1;
+                        globe::project(globeView, lat * 3.141592653589793 / 180, lon * 3.141592653589793 / 180, h, x, y, vis, d);
+                        if (!vis) x = NAN;
+                    } else {
+                        projectWith(cam, globeOn, globeView, lat, lon, x, y);
+                        if (h != 0 && cam.oblique) y -= float(h * cam.pixelsPerWorld() / (40075016.686 * std::cos(lat * 3.141592653589793 / 180)) * 0.7071067811865475);
+                    }
+                }
+                const float far = 2000;   // well off screen (a big ring may still reach in)
+                if (!(x > -far && x < cam.widthPx + far && y > -far && y < cam.heightPx + far)) {
+                    mf.triangles.clear();
+                    std::lock_guard<std::mutex> l(mutex); puckDue = Clock::time_point::max();   // out of view: no frames for its pulse
+                }
+                for (auto& c : mf.triangles) { c.x += x; c.y += y; }
+                static int puckLogged = -1;   // render thread only
+                if (puckLogged != int(!mf.triangles.empty())) {
+                    puckLogged = !mf.triangles.empty();
+                    diag::log("user dot drawn=%d triangles=%zu tilt=%.0f raised=%.1f", puckLogged, mf.triangles.size() / 3, cam.pitch * 57.3, lineG > 0 ? lineG : 0.f);
+                }
+            }
             mf.lines.reserve(lineSnap.size());
             for (const auto& ln : lineSnap) {
                 MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = ln.argb;
@@ -3298,6 +3335,18 @@ void routeHeights(const std::vector<double>& latLon, const std::vector<float>& m
 }
 void markRemove(std::int64_t id) {
     { std::lock_guard<std::mutex> l(mutex); if (markPins.erase(id) + markLines.erase(id)) marksChangedLocked(); }
+    changed.notify_all();
+}
+void setUserLocation(double lat, double lon, float accuracyM) {
+    { std::lock_guard<std::mutex> l(mutex); puck.location(steadyS(), lat, lon, accuracyM); dirty = true; }
+    changed.notify_all();
+}
+void setUserHeading(float degrees, float accuracyDeg) {
+    { std::lock_guard<std::mutex> l(mutex); puck.heading(steadyS(), degrees, accuracyDeg); dirty = true; }
+    changed.notify_all();
+}
+void hideUser() {
+    { std::lock_guard<std::mutex> l(mutex); puck.hide(); dirty = true; }
     changed.notify_all();
 }
 void setBuildings3d(bool on) {

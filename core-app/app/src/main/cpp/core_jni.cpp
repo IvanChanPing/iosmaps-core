@@ -76,6 +76,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setMarkingsVi
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setOblique(JNIEnv*, jobject, jboolean enabled) {
     iosmaps::core::setOblique(enabled == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_userLocation(JNIEnv*, jobject, jdouble lat, jdouble lon, jfloat accuracyM) {
+    iosmaps::core::setUserLocation(lat, lon, accuracyM);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_userHeading(JNIEnv*, jobject, jfloat degrees, jfloat accuracyDeg) {
+    iosmaps::core::setUserHeading(degrees, accuracyDeg);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_hideUser(JNIEnv*, jobject) { iosmaps::core::hideUser(); }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setTraffic(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setTraffic(on == JNI_TRUE);
 }

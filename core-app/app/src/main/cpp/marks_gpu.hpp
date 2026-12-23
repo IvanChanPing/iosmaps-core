@@ -37,6 +37,10 @@ struct MarkFrame {
         float depth = -1;   // Vulkan depth of an anchor raised onto the raised ground; < 0 = ground-ray depth
         float depthSlope = 0;   // image lying on the ground: depth change per pixel down the screen; 0 = upright
     };
+    // Ready triangles in map-surface pixels, drawn under the lines and pins without a depth test (the location dot, puck.hpp).
+    // rgba premultiplied, R in the low byte; edge / half: as marks.vert, half 0 = no soft edge.
+    struct Corner { float x, y; std::uint32_t rgba; float edge, half; };
+    std::vector<Corner> triangles;
     globe::GroundDepth ground{}; // Shared by visible and covered draws for this camera only.
     bool depth = false;
     float width = 0, height = 0;
