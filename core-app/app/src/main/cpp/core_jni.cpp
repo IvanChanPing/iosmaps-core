@@ -83,6 +83,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_userHeading(J
     iosmaps::core::setUserHeading(degrees, accuracyDeg);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_hideUser(JNIEnv*, jobject) { iosmaps::core::hideUser(); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setTransit(JNIEnv*, jobject, jboolean on) {
+    iosmaps::core::setTransit(on == JNI_TRUE);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setTraffic(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setTraffic(on == JNI_TRUE);
 }

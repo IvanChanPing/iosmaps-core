@@ -8,10 +8,12 @@ layout(push_constant) uniform Push {
     vec4 line;        // xy = 2/logical width, 2/logical height; z = half line width in pixels; w = family opacity
     vec4 stripe;      // source affine crosswalk mapping, transformed to packed position coordinates
     vec4 view;        // cos/sin oblique pitch, solid-only height/depth scale
+    vec4 lift;        // globe only (map_globe.vert)
+    vec4 extra;       // y = pixels per unit of height.y (sideways offset of transit lines), 0 for every other draw
 } pc;
 layout(location = 0) in vec2 position;
 layout(location = 1) in vec2 normal;
-layout(location = 2) in vec2 height;   // binding 1: x = street-ground metres / heightMetres (SNORM); 0 elsewhere (view.z = 0)
+layout(location = 2) in vec2 height;   // binding 1: x = street-ground metres / heightMetres (SNORM); 0 elsewhere (view.z = 0); y = offset, see extra.y
 layout(location = 0) out float stripePhase;
 layout(location = 1) out vec2 regionUV;
 void main() {
@@ -24,7 +26,7 @@ void main() {
     // Tile y is up, clip y is down: a tile-space normal points (n.x, -n.y) on screen. Build-once mesh (mesh.hpp): position
     // and normal arrive as 16-bit normalized integers; the position's per-tile scale is folded into pc.transform, and the
     // normal is the miter direction stored at half length (miter <= 2), hence * 2.
-    p += vec2(normal.x, -normal.y) * 2.0 * pc.line.z * pc.line.xy;
+    p += vec2(normal.x, -normal.y) * 2.0 * (pc.line.z + height.y * pc.extra.y) * pc.line.xy;
     const float groundY = p.y;   // before the oblique squash, as solid.vert's depth uses it
     p.y *= pc.view.x;
     // iOS terrain-on street ground (DaVinci ground_base_vertex, preserveHeight 0: z = localZ * T * G * W): lifted like

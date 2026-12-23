@@ -17,7 +17,7 @@ layout(push_constant) uniform Push {
     vec4 stripe;      // crosswalk stripe mapping (map.frag), same as map.vert
     vec4 view;        // x = record index, yz = child column/row, w = child scale (0 for a whole tile)
     vec4 lift;        // terrain-on (3D-button view): clip offset per unit of height.x = upClip * heightMetres * G; 0 = flat
-    vec4 extra;       // x = 1: write real perspective depth (globeGroundDepthPipe_), else the horizon z below
+    vec4 extra;       // x = 1: write real perspective depth (globeGroundDepthPipe_), else the horizon z below; y = tile units per unit of height.y (map.vert)
 } pc;
 struct TileRecord {
     mat4 mvp;                 // Tile::View.modelViewProjectionMatrix: normalized tile frame -> Vulkan clip
@@ -48,7 +48,7 @@ void main() {
     TileRecord r = records[int(pc.view.x)];
     // Tile-local position (north-positive), widened in tile space first (ribbon_vertex order). Normals are stored at half
     // length (mesh.hpp miter <= 2), hence * 2 as in map.vert.
-    vec2 p = position * pc.transform.xy + pc.transform.zw + normal * 2.0 * pc.line.z;
+    vec2 p = position * pc.transform.xy + pc.transform.zw + normal * 2.0 * (pc.line.z + height.y * pc.extra.y);
     // Clip the widened road and its mask to the same coverage region after interpolation.
     regionUV = pc.view.w == 0.0 ? vec2(0.5) : vec2(p.x, 1.0 - p.y) * pc.view.w - pc.view.yz;
     float y = p.y;

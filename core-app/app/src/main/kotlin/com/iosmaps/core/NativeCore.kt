@@ -69,6 +69,8 @@ object NativeCore {
     external fun hideUser()
     /** Map Modes > Traffic: Apple's live speeds as coloured lines on the roads (not in Satellite). */
     external fun setTraffic(on: Boolean)
+    /** Map Modes > Transit: Apple's train and bus lines, side by side in their own colours. */
+    external fun setTransit(on: Boolean)
     /** Flyover (item 13c-S2, FlyoverLoader background threads only). Waits up to 1 s for a plan other than [lastId];
      *  returns {planId, wanted keys packed z shl 56 or x shl 28 or y} (keys only when the plan changed). */
     external fun flyoverAwaitPlan(lastId: Long): LongArray

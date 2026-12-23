@@ -1590,6 +1590,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Globe: map_globe.vert widens in tile units before bending (ribbon_vertex order). OURS: point widths use
             // this tile's on-screen pixels per tile unit; iOS's RibbonStyle width source is not traced yet.
             if (globeOn_) push.line[2] = line ? (b.widthInTileUnits ? b.halfWidthPt : b.halfWidthPt * density_ / globeTilePx) : 0.f;
+            // Transit lines: sideways offset per vertex, stored / kOffsetRange (mesh.cpp pushHeight), in the unit of line.z.
+            push.extra[1] = current->item->id.layer == 8 ? kOffsetRange * density_ / (globeOn_ ? globeTilePx : 1.f) : 0.f;
             const float* q = current->tile->quant;
             push.stripe[0] = b.stripe[0] * q[0]; push.stripe[1] = b.stripe[1] * q[1];
             push.stripe[2] = b.stripe[0] * q[2] + b.stripe[1] * q[3] + b.stripe[2];
@@ -1745,7 +1747,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.
         // 7 = live traffic, over every road pass (kind 7, traffic.cpp); 6 = land cover, drawn above.
-        for (const std::uint8_t pass : {1, 2, 3, 4, 5, 7}) {
+        for (const std::uint8_t pass : {1, 2, 3, 4, 5, 7, 8}) {
             auto& run=run_;run.clear();
             for (const auto& l : live) {
             if(l.item->paintStage!=paintStage)continue;

@@ -70,8 +70,9 @@ void pushVertex(TileMesh& m, float x, float y, float nx, float ny) {
     m.vertices.push_back({q16((x - m.quant[2]) / m.quant[0]), q16((y - m.quant[3]) / m.quant[1]), q16(nx / 2), q16(ny / 2)});
 }
 // Street-ground height of the vertex just pushed (TileMesh::heights, 2 SNORM16 per vertex). m.heightMetres set first.
-void pushHeight(TileMesh& m, float metres) {
-    m.heights.push_back(q16(metres / m.heightMetres)); m.heights.push_back(0);
+// side: sideways offset of a transit line at this vertex (kOffsetRange), 0 everywhere else.
+void pushHeight(TileMesh& m, float metres, float side = 0) {
+    m.heights.push_back(q16(metres / m.heightMetres)); m.heights.push_back(q16(side / kOffsetRange));
 }
 
 // Distinct attribute lists + style resolution cache for one build.
@@ -435,13 +436,16 @@ TileMesh buildAreaMesh(const VectorTile& base, std::shared_ptr<const style::Shee
 
 namespace {
 // One line (xy pairs, pz = metres per point or null) as two vertices per point with miter joins; repeated points are dropped.
+// Transit only: offset = points to the right per point (needs pz), ends = cut direction at the start and the end (0, 0 = square).
 void appendStroke(TileMesh& m, const float* p, const float* pz, std::uint32_t count, std::vector<float>& pts, std::vector<float>& nrm,
-                  std::vector<float>& zs) {
+                  std::vector<float>& zs, const float* offset = nullptr, const float* ends = nullptr) {
     pts.clear(); zs.clear();
+    std::vector<float> side;
     for (std::uint32_t i = 0; i < count; ++i) {   // drop repeated points (zero-length segments)
         if (pts.size() >= 2 && pts[pts.size() - 2] == p[2 * i] && pts.back() == p[2 * i + 1]) continue;
         pts.push_back(p[2 * i]); pts.push_back(p[2 * i + 1]);
         if (pz) zs.push_back(pz[i]);
+        if (offset) side.push_back(offset[i]);
     }
     const std::size_t n = pts.size() / 2;
     if (n < 2) return;
@@ -466,10 +470,15 @@ void appendStroke(TileMesh& m, const float* p, const float* pz, std::uint32_t co
                 mx = ux / d; my = uy / d;
             }
         }
+        if (const float* e = !ends ? nullptr : i == 0 ? ends : i + 1 == n ? ends + 2 : nullptr; e && (e[0] != 0 || e[1] != 0)) {
+            const float shorter = std::min(1.f, 2 / std::hypot(e[0], e[1]));   // stored length <= 2 (iOS: 4)
+            mx = e[0] * shorter; my = e[1] * shorter;
+        }
+        const float o = offset ? side[i] : 0;   // + = right: the left vertex moves in, the right one out
         pushVertex(m, pts[2 * i], pts[2 * i + 1], mx, my);
-        if (pz) pushHeight(m, zs[i]);
+        if (pz) pushHeight(m, zs[i], -o);
         pushVertex(m, pts[2 * i], pts[2 * i + 1], -mx, -my);
-        if (pz) pushHeight(m, zs[i]);
+        if (pz) pushHeight(m, zs[i], o);
     }
     for (std::uint32_t i = 0; i + 1 < n; ++i) {
         const std::uint32_t a = first + 2 * i;   // a = left, a+1 = right, a+2 / a+3 = next point
@@ -533,6 +542,30 @@ TileMesh buildStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::Sheet> 
         f.attrs = interner.of(run.attrs); f.source = m.featuresIn++;
         for (const auto& r : run.shapes)
             appendStroke(m, xy.data() + 2 * std::size_t{r.start}, z.empty() ? nullptr : z.data() + r.start, r.count, pts, nrm, zs);
+        f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
+        if (f.indexCount) st->features.push_back(f);
+    }
+    finishMesh(m, std::move(st), interner);
+    return m;
+}
+
+TileMesh buildOffsetStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::Sheet> sheet, const std::vector<float>& xy, const std::vector<float>& z,
+                               const std::vector<float>& offset, const std::vector<OffsetRun>& runs) {
+    TileMesh m;
+    auto st = newStyle(kind, std::move(sheet));
+    setQuant(m, xy);
+    float maxMetres = 0;
+    for (float v : z) maxMetres = std::max(maxMetres, std::abs(v));
+    if (!std::isfinite(maxMetres) || maxMetres > 1e5f || z.size() * 2 != xy.size() || offset.size() != z.size()) throw style::StyleError("offset strokes: invalid input");
+    m.heightMetres = std::max(1.f, maxMetres);   // always there: the offset travels with the height
+    Interner interner;
+    std::vector<float> pts, nrm, zs;
+    for (const auto& run : runs) {
+        MeshFeature f;
+        f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
+        f.attrs = interner.of(run.attrs); f.source = m.featuresIn++;
+        for (const auto& s : run.strips)
+            appendStroke(m, xy.data() + 2 * std::size_t{s.start}, z.data() + s.start, s.count, pts, nrm, zs, offset.data() + s.start, s.ends);
         f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
         if (f.indexCount) st->features.push_back(f);
     }

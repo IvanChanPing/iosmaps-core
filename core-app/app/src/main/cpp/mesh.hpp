@@ -36,8 +36,9 @@ struct LabelData;
 // 5 = geolines: globe latitude lines (style 66), globe only. 6 = droads: iOS DaVinci centre-line roads (style 66, with
 // heights), used instead of layer 1 (style 20) in flat-map cells where street detail is demanded (core.cpp daVinciRoads).
 // 7 = traffic: Apple's live speeds on the roads (traffic.hpp), only while the Traffic switch is on; never saved to disk.
-inline constexpr std::size_t kMeshLayers = 8;
-inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic"};
+// 8 = transit: train and bus lines (transit.hpp), only in Map Modes > Transit; never saved to disk.
+inline constexpr std::size_t kMeshLayers = 9;
+inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic", "transit"};
 struct MeshVertex { std::int16_t x, y, nx, ny; };
 static_assert(sizeof(MeshVertex) == 8, "8-byte vertex");
 
@@ -161,6 +162,13 @@ TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const sty
 struct StrokeRun { AttrList attrs; std::vector<ShapeRange> shapes; };
 TileMesh buildStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::Sheet> sheet, const std::vector<float>& xy, const std::vector<float>& z,
                          const std::vector<StrokeRun>& runs);
+// The same with a sideways offset per point (transit lines, kind 8): offset in screen points, + = right of the drawing direction, kept in
+// the second number of the height pair as offset / kOffsetRange (map.vert, map_globe.vert). ends = cut direction at both ends, 0,0 = square.
+inline constexpr float kOffsetRange = 64;
+struct OffsetStrip { std::uint32_t start, count; float ends[4]; };
+struct OffsetRun { AttrList attrs; std::vector<OffsetStrip> strips; };
+TileMesh buildOffsetStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::Sheet> sheet, const std::vector<float>& xy, const std::vector<float>& z,
+                               const std::vector<float>& offset, const std::vector<OffsetRun>& runs);
 // Purpose: retain source13 point anchors/attrs/names once, including unnamed POIs, without a per-tile GPU allocation.
 // Invocation: local worker/cache; contract:4-byte XY and shared source metadata, colored artwork is a shared atlas.
 // Verification: Actions real source13/cache fixture and actual POI submission counters/screenshots.

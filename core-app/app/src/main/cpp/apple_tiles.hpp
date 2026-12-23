@@ -65,6 +65,7 @@ struct Manifest {
     // Optional live traffic: style 22 = which stretches of road carry which road id (same z/x/y as the road tile), style 12 = the speeds
     // now (zoom 8 and 12 only, lifetime 120 s in the manifest). traffic.hpp joins them. Absent = no traffic lines.
     Tileset skeleton, traffic;
+    Tileset transit;           // optional style 37: train and bus lines (transit.hpp), data at zoom 10, 13, 14, 15
     std::string token;         // manifest field 30 (asset access-key signing needs the raw value)
     std::size_t tokenBytes = 0;
     // Standard-map stylesheet (resource type 0, "default-<n>.styl", scale 1): <resource base>stylesheet/<name>, unsigned GET,

@@ -18,6 +18,7 @@ pub mod puck;
 pub mod traffic;
 pub mod traffic_join;
 pub mod transit;
+pub mod transit_layout;
 use table::{RULES, STYLES};
 
 pub struct Style {
