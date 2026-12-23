@@ -2476,6 +2476,19 @@ void renderLoop() {
                     for (std::size_t i = 0; i < n; ++i) drapeMetres[i] = renderer->groundMetresAt(ln.latLon[2 * i], ln.latLon[2 * i + 1]);
                     metres = &drapeMetres;
                 }
+                {   // DBG/routez (owner 2026-12-23 "in 3D mode route lines are not attached"): route metres vs ground metres
+                    static double lastRouteZLog = 0;
+                    const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                    if (lineG > 0 && ln.heights.size() == n && n > 1 && nowS - lastRouteZLog > 5) {
+                        lastRouteZLog = nowS;
+                        std::string s;
+                        for (std::size_t i = 0; i < n && i < 6; i += std::max<std::size_t>(1, n / 6)) {
+                            char b[96]; std::snprintf(b, sizeof b, " %.5f,%.5f r=%.1f g=%.1f", ln.latLon[2 * i], ln.latLon[2 * i + 1],
+                                ln.heights[i], renderer->groundMetresAt(ln.latLon[2 * i], ln.latLon[2 * i + 1])); s += b;
+                        }
+                        diag::log("DBG/routez G=%.2f oblique=%d globe=%d n=%zu%s", lineG, cam.oblique ? 1 : 0, globeOn ? 1 : 0, n, s.c_str());
+                    }
+                }
                 if (lineG > 0 && metres->size() == n && globeOn) {
                     lineHeights.resize(n);
                     for (std::size_t i = 0; i < n; ++i) lineHeights[i] = (*metres)[i] * lineG;
