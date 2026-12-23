@@ -13,11 +13,12 @@ class NavModel(val version: Int, val routes: List<Route>) {
     val alternates: List<Route> get() = routes.drop(1)
 
     class Route(val name: String, val distanceMeters: Double, val expectedTimeSec: Int, val lat: DoubleArray, val lng: DoubleArray,
-                val steps: List<Step>, val signals: List<DoubleArray>) {
+                val steps: List<Step>, val signals: List<DoubleArray>, val cameraFlat: List<DoubleArray>) {
         val size get() = lat.size
     }
     class Step(val maneuver: String, val names: List<String>, val sign: String, val list: String, val exit: String,
-               val distanceMeters: Double, val endIndex: Int, val lanes: List<LaneSet>, val signs: List<SignEvent>)
+               val distanceMeters: Double, val endIndex: Int, val lanes: List<LaneSet>, val signs: List<SignEvent>,
+               val maneuverNumber: Int, val endsOnFreeway: Boolean, val toFreeway: Boolean)
     /** Lane arrows valid between start and end metres before the maneuver; lanes left to right. */
     class LaneSet(val type: String, val start: Int, val end: Int, val lanes: List<Lane>)
     class Lane(val ok: Boolean, val arrows: List<String>)
@@ -38,9 +39,11 @@ class NavModel(val version: Int, val routes: List<Route>) {
             val lng = DoubleArray(pl.length()) { pl.getJSONArray(it).getDouble(1) }
             val st = r.optJSONArray("steps") ?: JSONArray()
             val sg = r.optJSONArray("signals") ?: JSONArray()
+            val cf = r.optJSONArray("cameraFlat") ?: JSONArray()
             return Route(r.str("name"), r.optDouble("distanceMeters", 0.0), r.optInt("expectedTime"), lat, lng,
                 List(st.length()) { step(st.getJSONObject(it)) },
-                List(sg.length()) { i -> sg.getJSONArray(i).let { a -> DoubleArray(a.length()) { a.optDouble(it) } } })
+                List(sg.length()) { i -> sg.getJSONArray(i).let { a -> DoubleArray(a.length()) { a.optDouble(it) } } },
+                List(cf.length()) { i -> cf.getJSONArray(i).let { a -> DoubleArray(a.length()) { a.optDouble(it) } } })
         }
         private fun step(o: JSONObject): Step {
             val ls = o.optJSONArray("lanes") ?: JSONArray()
@@ -66,7 +69,8 @@ class NavModel(val version: Int, val routes: List<Route>) {
                     }
                     SignEvent(x.optInt("start"), x.optInt("end"), x.optInt("rank"), if (x.isNull("title")) null else x.optString("title"),
                         x.str("detail"), x.str("arrow"), map)
-                })
+                },
+                o.optInt("maneuverNumber"), o.optBoolean("endsOnFreeway"), o.optBoolean("toFreeway"))
         }
     }
 }

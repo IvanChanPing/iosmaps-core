@@ -2,6 +2,7 @@
 #include "core.hpp"
 #include "apple_directions.hpp"
 #include "nav_session.hpp"
+#include "nav_camera.hpp"
 #include "flyover.hpp"
 #include "diag.hpp"
 #include "text_engine.hpp"
@@ -176,6 +177,24 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_flyTo(JNIEnv*
 // project(latLon pairs, out xy pairs): returns the presented frame id the points were projected with (0 = none yet).
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_followTo(JNIEnv*, jobject, jdouble lat, jdouble lon, jdouble zoom,
         jdouble bearing, jdouble tilt, jdouble row, jdouble seconds) { iosmaps::core::followTo(lat, lon, zoom, bearing, tilt, row, seconds); }
+// Nav follow camera (nav_camera.hpp): route once, then one update per position. Main thread.
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navCameraRoute(JNIEnv* env, jobject, jdoubleArray line, jdoubleArray steps, jdoubleArray flat) {
+    const auto read = [env](jdoubleArray a) {
+        std::vector<jdouble> v(static_cast<std::size_t>(env->GetArrayLength(a)));
+        env->GetDoubleArrayRegion(a, 0, static_cast<jsize>(v.size()), v.data());
+        return v;
+    };
+    const auto l = read(line), s = read(steps), f = read(flat);
+    iosmaps::core::nav::cameraRoute(l.data(), l.size() / 2, s.data(), s.size() / 5, f.data(), f.size() / 2);
+}
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_navCameraUpdate(JNIEnv* env, jobject, jdoubleArray in) {
+    std::vector<jdouble> v(static_cast<std::size_t>(env->GetArrayLength(in)));
+    env->GetDoubleArrayRegion(in, 0, static_cast<jsize>(v.size()), v.data());
+    const auto o = iosmaps::core::nav::cameraUpdate(v.data(), v.size());
+    jdoubleArray out = env->NewDoubleArray(static_cast<jsize>(o.size()));
+    if (out) env->SetDoubleArrayRegion(out, 0, static_cast<jsize>(o.size()), o.data());
+    return out;
+}
 extern "C" JNIEXPORT jlong JNICALL Java_com_iosmaps_core_NativeCore_project(JNIEnv* env, jobject, jdoubleArray latLon, jfloatArray xy) {
     const jsize n = env->GetArrayLength(latLon) / 2;
     if (env->GetArrayLength(xy) < 2 * n) return 0;

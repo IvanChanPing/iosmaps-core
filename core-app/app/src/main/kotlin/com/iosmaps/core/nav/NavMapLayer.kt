@@ -37,10 +37,8 @@ import kotlin.math.sin
  *  roadCallout      — white rounded label with the next road's name (blue) at the next turn.
  *  carPuck          — iOS puck art (assets ios_puck_circle.png tinted #007AFF + ios_puck_arrow.png white) at the car,
  *                     rotated to course before pitch compression. Behind buildings, use the test app's muted artwork.
- * Follow camera (iOS presets by distance to the next maneuver, decoded from VectorKit scene stylesheets): far > 310 m
- * pitch 58 z17.92 car row 0.93, near pitch 20 z17.92 row 0.9, turn <= 100 m pitch 0 z18.24 row 0.885 (rows = fraction of
- * the viewable rect between the sign and the road pill); arrived pitch 0 z18.24 centred. Each fix glides there in
- * NAV_FOLLOW_GLIDE_MS (1 s; Core's own animation curve, the test app's was linear). Touching the map pauses following.
+ * Follow camera: Apple's own table of cameras (tilt, height range, car spot, how much road ahead to show) per situation, worked out
+ * in Rust (core-app/navcam) and applied by [camera]. Each fix glides there in NAV_FOLLOW_GLIDE_MS (1 s). Touching the map pauses following.
  * Every number is a live hook (FlyoverRules NAV_*), same keys as the test app.
  * Threading: main thread only. Status: compile-only on CI; phone UNVERIFIED.
  */
@@ -64,7 +62,7 @@ object NavMapLayer {
     private val usedMarks = HashSet<Long>()
     private val images = HashMap<String, Int>()
     private var nextImage = IMG
-    private var lastPreset = Double.NaN
+    private var cameraRoute: NavModel.Route? = null   // the route navCameraRoute was given
 
     fun init(ctx: Context) {
         if (::app.isInitialized) return
@@ -119,39 +117,28 @@ object NavMapLayer {
     }
 
     // ---------------- camera ----------------
-    private fun presetFor(s: NavTrip.State): DoubleArray {
-        val to = s.status?.optDouble("toManeuver", Double.POSITIVE_INFINITY) ?: Double.POSITIVE_INFINITY
-        return when {
-            to <= r.dbl("NAV_CAM_TURN_M", 100.0) -> doubleArrayOf(r.dbl("NAV_CAM_TURN_PITCH_DEG", 0.0), r.dbl("NAV_CAM_TURN_Z", 18.24), r.dbl("NAV_CAM_TURN_Y", 0.885))
-            to <= r.dbl("NAV_CAM_NEAR_M", 310.0) -> doubleArrayOf(r.dbl("NAV_CAM_NEAR_PITCH_DEG", 20.0), r.dbl("NAV_CAM_NEAR_Z", 17.92), r.dbl("NAV_CAM_NEAR_Y", 0.9))
-            else -> doubleArrayOf(r.dbl("NAV_CAM_FAR_PITCH_DEG", 58.0), r.dbl("NAV_CAM_FAR_Z", 17.92), r.dbl("NAV_CAM_FAR_Y", 0.93))
-        }
-    }
-
-    /** Car row as a fraction of the screen height: inside the viewable rect, clamped by half the puck. */
-    private fun carRow(fraction: Double, h: Double): Double {
-        if (h <= 0) return 0.68
-        val top = chromeTop.toDouble().coerceAtLeast(0.0)
-        val bottom = if (chromeBottom > chromeTop) chromeBottom.toDouble() else h
-        val half = puckBox() / 2.0
-        return (top + fraction * (bottom - top)).coerceIn(top + half, max(top + half, bottom - half)) / h
-    }
-
+    /** Follow camera: Apple's camera for this moment (NativeCore.navCameraUpdate) as the glide target. */
     private fun camera() {
         val s = state ?: return
         val st = s.status ?: return
+        val rt = model?.route ?: return
         if (!following) return
         if (s.stepsOnly) return   // Steps: the screen frames each maneuver (frameStep)
         val cam = NativeCore.mapCamera()
-        val arrived = s.phase == "ARRIVED"
-        val p = presetFor(s)
-        val pitch = if (arrived) r.dbl("NAV_ARRIVAL_PITCH_DEG", 0.0) else if (flat) 0.0 else p[0]
-        val zoom = if (arrived) 18.24 else p[1]
-        val row = carRow(if (arrived) 0.5 else p[2], if (cam.size >= 9) cam[7] else 0.0)
-        if (lastPreset != p[0]) { lastPreset = p[0]; DiagLog.post("iosnav cam preset pitch=${p[0]} z=${p[1]} f=${p[2]} row=$row toManeuver=${st.optDouble("toManeuver").roundToInt()}") }
+        if (cam.size < 9 || !(cam[7] > 0)) return   // no map frame yet; the next position tries again
+        if (cameraRoute !== rt) {
+            cameraRoute = rt
+            NativeCore.navCameraRoute(DoubleArray(2 * rt.size) { if (it % 2 == 0) rt.lat[it / 2] else rt.lng[it / 2] },
+                rt.steps.flatMap { listOf(it.endIndex.toDouble(), it.maneuverNumber.toDouble(), it.distanceMeters, if (it.endsOnFreeway) 1.0 else 0.0, if (it.toFreeway) 1.0 else 0.0) }.toDoubleArray(),
+                rt.cameraFlat.filter { it.size == 2 }.flatMap { it.toList() }.toDoubleArray())
+        }
+        val c = NativeCore.navCameraUpdate(doubleArrayOf(st.optDouble("lat"), st.optDouble("lng"), st.optDouble("course"), st.optDouble("along"),
+            st.optDouble("toManeuver"), st.optInt("step").toDouble(), if (s.phase == "ARRIVED") 1.0 else 0.0, if (flat) 1.0 else 0.0, cam[6], cam[7], cam[8],
+            chromeTop.toDouble().coerceAtLeast(0.0), if (chromeBottom > chromeTop) (cam[7] - chromeBottom).coerceAtLeast(0.0) else 0.0, puckBox() / 2.0, cam[3]))
+        if (c.size < 5) return
         val ms = if (!entered) r.dbl("NAV_ENTER_CAMERA_MS", 1000.0) else r.dbl("NAV_FOLLOW_GLIDE_MS", 1000.0)
         entered = true
-        NativeCore.followTo(st.optDouble("lat"), st.optDouble("lng"), zoom, st.optDouble("course"), pitch, row, ms / 1000.0)
+        NativeCore.followTo(c[0], c[1], c[2], c[3], c[4], 0.5, ms / 1000.0)
     }
 
     /** "Recenter" / "Turn-by-Turn Mode": back to the follow camera (enter glide again). */

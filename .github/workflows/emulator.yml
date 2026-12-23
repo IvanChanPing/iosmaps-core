@@ -46,6 +46,16 @@ jobs:
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.2" "build-tools;36.0.0" "cmake;3.22.1" "ndk;28.2.13676358"
+          # Nav camera maths (core-app/navcam) is Rust: latest stable compiler, its tests, and the Android targets CMake builds for.
+          rustup update --no-self-update stable && rustup default stable
+          rustup target add aarch64-linux-android x86_64-linux-android
+          CARGO_TARGET_DIR="$RUNNER_TEMP/navcam" cargo test --release --locked --manifest-path core-app/navcam/Cargo.toml
+          # The same camera through the app's own map camera: the car must land where it was put (core-app/hostcheck/nav_camera_check.cpp).
+          CARGO_TARGET_DIR="$RUNNER_TEMP/navcam" cargo build --release --locked --manifest-path core-app/navcam/Cargo.toml
+          c="$PWD/core-app/app/src/main/cpp"
+          g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/nav_camera_check.cpp "$c"/{nav_camera,globe}.cpp \
+            "$RUNNER_TEMP/navcam/release/libnavcam.a" -lpthread -ldl -o "$RUNNER_TEMP/nav_camera_check"
+          "$RUNNER_TEMP/nav_camera_check"
 
       - name: Prepare fixed signing keystore
         env:

@@ -555,6 +555,13 @@ std::vector<double> pathCum(const std::vector<Point>& pts) {
     return cum;
 }
 
+// "STEP_MANEUVER_TYPE_LEFT_TURN" -> 1, Apple's own number (nav camera's maneuver classes); 0 = unknown.
+int maneuverNumber(const Json& name) {
+    const auto& e = schema().enums.at("geo.StepManeuverType").numbers;
+    const auto it = name.is_string() ? e.find(name.get<std::string>()) : e.end();
+    return it == e.end() ? 0 : it->second;
+}
+
 void enrich(Json& route) {
     const Json& basics = list(route, "basicPoints");
     if (!basics.empty()) route["polyline"] = basicPoints(unbase64(javaString(basics[0])));
@@ -752,6 +759,7 @@ Json compact(const Json& j, const std::map<const Json*, EventLines>& ph) {
                          {"list", first(list(object(ins, "drivingWalkingListInstruction"), "normalCommands"))},
                          {"names", names}, {"shield", shields.empty() ? Json(nullptr) : shields[0]},
                          {"exit", opt(object(s, "exitNumber"), "name")}, {"toFreeway", value(s, "toFreeway", false)},
+                         {"endsOnFreeway", value(s, "endsOnFwy", false)}, {"maneuverNumber", maneuverNumber(value(s, "maneuverType", ""))},
                          {"distanceMeters", value(s, "distanceMeters", 0)}, {"expectedTime", value(s, "expectedTime", 0)},
                          {"endIndex", value(s, "pathEndIndex", opt(s, "maneuverEndBasicIndex"))}, {"signposts", opt(s, "signposts")}};
             const auto it = ph.find(sp);
@@ -776,6 +784,11 @@ Json compact(const Json& j, const std::map<const Json*, EventLines>& ph) {
             arrival = {{"endOfRouteDistance", opt(*ap, "endOfRouteDistanceThreshold")}, {"gateDistance", opt(*ap, "arrivalParametersEndOfRouteDistanceThreshold")},
                        {"points", points}, {"regions", regions}};
         }
+        // Stretches where Apple asks for an untilted nav camera: style attribute 0x10067 of the route's camera inputs, {from, to} metres.
+        Json cameraFlat = Json::array();
+        for (const Json* c : objects(leg, "routeCameraInputInfos")) for (const Json* a : objects(object(*c, "styleAttributes"), "attributes"))
+            if (numberL(*a, "key", 0) == 0x10067 && numberL(*a, "value", 0) == 1)
+                cameraFlat.push_back(Json::array({numberD(*c, "startOffsetCm", 0) / 100, numberD(*c, "endOffsetCm", 0) / 100}));
         Json signals = Json::array();
         for (const Json* s : objects(w, "trafficSignals")) {
             const Json& pos = object(*s, "position");
@@ -788,7 +801,7 @@ Json compact(const Json& j, const std::map<const Json*, EventLines>& ph) {
                           {"staticTravelTime", opt(leg, "staticTravelTime")}, {"historicTravelTime", opt(leg, "historicTravelTime")},
                           {"trafficColors", opt(leg, "trafficColors")}, {"trafficColorOffsets", opt(leg, "trafficColorOffsets")},
                           {"polyline", value(leg, "polyline", Json::array())}, {"elevationCm", opt(leg, "elevationCm")},
-                          {"spoken", value(leg, "spokenText", Json::array())}, {"steps", steps}, {"arrival", arrival}, {"signals", signals}});
+                          {"spoken", value(leg, "spokenText", Json::array())}, {"steps", steps}, {"arrival", arrival}, {"signals", signals}, {"cameraFlat", cameraFlat}});
     }
     return {{"status", opt(j, "status")}, {"routes", routes}};
 }

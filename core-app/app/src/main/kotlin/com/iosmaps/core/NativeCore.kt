@@ -94,6 +94,10 @@ object NativeCore {
     external fun flyTo(lat: Double, lon: Double, zoom: Double, bearing: Double, tilt: Double, seconds: Double)
     /** [flyTo], but the point lands on screen row [row] (0 top .. 1 bottom) of the camera it ends at (nav follow camera). */
     external fun followTo(lat: Double, lon: Double, zoom: Double, bearing: Double, tilt: Double, row: Double, seconds: Double)
+    /** Nav follow camera (nav_camera.hpp), main thread. Route: lat/lng pairs, 5 numbers per step, {from, to} metres of untilted stretches. */
+    external fun navCameraRoute(line: DoubleArray, steps: DoubleArray, flat: DoubleArray)
+    /** One position -> {centre lat, lng, zoom, bearing, tilt, ...} for [followTo] with row 0.5; empty = no camera yet. */
+    external fun navCameraUpdate(input: DoubleArray): DoubleArray
     /** [latLon] pairs -> [xy] pairs in map-surface pixels for the last frame on screen; NaN where not visible.
      *  Returns that frame's id (0 = no frame yet); the id changes whenever the map moves. */
     external fun project(latLon: DoubleArray, xy: FloatArray): Long

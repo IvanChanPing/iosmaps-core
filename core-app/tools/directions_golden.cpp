@@ -72,8 +72,17 @@ static void compactCase(const std::string& name, bool extra) {
     std::vector<std::uint8_t> phb;
     const bool hasPh = exists(ph);
     if (hasPh) phb = readBytes(ph);
-    const Json actual = dir::compactFromResponses(readBytes(base + "/" + name + ".wr.resp.bin"), hasPh ? &phb : nullptr);
+    Json actual = dir::compactFromResponses(readBytes(base + "/" + name + ".wr.resp.bin"), hasPh ? &phb : nullptr);
     std::ofstream(gOut + "/" + name + ".cpp-actual.json") << actual.dump(2);
+    // Added for the nav camera after the Java port's fixtures were made: checked here, then left out of the comparison.
+    for (auto& r : actual.at("routes")) {
+        if (!r.at("cameraFlat").is_array()) throw std::runtime_error("cameraFlat");
+        r.erase("cameraFlat");
+        for (auto& s : r.at("steps")) {
+            if (!s.at("endsOnFreeway").is_boolean() || !s.at("maneuverNumber").is_number_integer()) throw std::runtime_error("nav camera step fields");
+            s.erase("endsOnFreeway"); s.erase("maneuverNumber");
+        }
+    }
     same(readJson(base + "/" + name + ".expected.json"), actual, name);
 }
 

@@ -72,6 +72,8 @@ bool splined(const View&);
 // it fixed during a globe pan by adding log2(groundScale(old)/groundScale(new)) to the zoom (MapLibre getZoomAdjustment).
 // groundScale = Mercator units per metre at the centre row cy (same geodetic scale() makeView uses).
 double groundScale(double cy);
+// App zoom whose camera (makeView) is this many metres from its target at latitude latDeg: makeView's distance solved for the zoom.
+double zoomForDistance(double latDeg, double distanceM, float widthPx, float heightPx, float density);
 // Highest app zoom that still draws the globe (splined(): iOS centre zoom <= 13).
 double globeMaxOurZoom(float widthPx, float density);
 

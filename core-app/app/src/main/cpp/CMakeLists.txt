@@ -165,12 +165,30 @@ file(WRITE "${IOSMAPS_SHADER_OUT}/egm96_grid.bin.inc" "${IOSMAPS_EGM96_BYTES}")
 set(IOSMAPS_RENDERER "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../renderer-core")
 add_library(iosmapscore SHARED
     core_jni.cpp core.cpp camera.cpp globe.cpp diag.cpp net.cpp vmp4.cpp elevation_raster.cpp scene.cpp mesh.cpp solid_mesh.cpp vk_renderer.cpp vertex_pool.cpp apple_tiles.cpp style.cpp text_engine.cpp label_gpu.cpp ground.cpp ground_gpu.cpp landmark.cpp landmark_gpu.cpp satellite.cpp sat_gpu.cpp flyover.cpp flyover_gpu.cpp marks_gpu.cpp
-    apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp nav_engine.cpp nav_session.cpp geoid.cpp geoid_data.cpp
+    apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp nav_engine.cpp nav_session.cpp nav_camera.cpp geoid.cpp geoid_data.cpp
     third_party/libtess2/Source/bucketalloc.c third_party/libtess2/Source/dict.c third_party/libtess2/Source/geom.c
     third_party/libtess2/Source/mesh.c third_party/libtess2/Source/priorityq.c third_party/libtess2/Source/sweep.c third_party/libtess2/Source/tess.c
     third_party/volk/volk.c third_party/meshoptimizer/indexgenerator.cpp third_party/meshoptimizer/allocator.cpp
     "${IOSMAPS_RENDERER}/dv3d.cpp" "${IOSMAPS_RENDERER}/tmesh.cpp" "${IOSMAPS_RENDERER}/bldg142.cpp" "${IOSMAPS_RENDERER}/dvas.cpp")
 add_dependencies(iosmapscore iosmaps_core_shaders)
+# Nav follow camera maths in Rust (core-app/navcam, no crates): cargo builds one static library per ABI.
+set(IOSMAPS_NAVCAM "${CMAKE_CURRENT_SOURCE_DIR}/../../../../navcam")
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+  set(IOSMAPS_RUST_TARGET aarch64-linux-android)
+elseif(ANDROID_ABI STREQUAL "x86_64")
+  set(IOSMAPS_RUST_TARGET x86_64-linux-android)
+else()
+  message(FATAL_ERROR "navcam: no Rust target for ${ANDROID_ABI}")
+endif()
+find_program(IOSMAPS_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin" REQUIRED)
+set(IOSMAPS_NAVCAM_LIB "${CMAKE_CURRENT_BINARY_DIR}/navcam/${IOSMAPS_RUST_TARGET}/release/libnavcam.a")
+add_custom_command(OUTPUT "${IOSMAPS_NAVCAM_LIB}"
+    COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/navcam"
+            "${IOSMAPS_CARGO}" build --release --locked --target ${IOSMAPS_RUST_TARGET} --manifest-path "${IOSMAPS_NAVCAM}/Cargo.toml"
+    DEPENDS "${IOSMAPS_NAVCAM}/Cargo.toml" "${IOSMAPS_NAVCAM}/Cargo.lock" "${IOSMAPS_NAVCAM}/src/lib.rs" "${IOSMAPS_NAVCAM}/src/table.rs"
+    VERBATIM)
+add_custom_target(iosmaps_navcam DEPENDS "${IOSMAPS_NAVCAM_LIB}")
+add_dependencies(iosmapscore iosmaps_navcam)
 target_compile_features(iosmapscore PRIVATE cxx_std_17)
 target_compile_options(iosmapscore PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -ffp-contract=off>)
 target_compile_definitions(iosmapscore PRIVATE VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
@@ -178,4 +196,4 @@ target_include_directories(iosmapscore PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libtess2/Include"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/volk" "${IOSMAPS_SHADER_OUT}" "${iosmaps_curl_SOURCE_DIR}/include"
     "${iosmaps_json_SOURCE_DIR}/single_include")
-target_link_libraries(iosmapscore PRIVATE CURL::libcurl_static ssl crypto z android jnigraphics log dl)
+target_link_libraries(iosmapscore PRIVATE "${IOSMAPS_NAVCAM_LIB}" CURL::libcurl_static ssl crypto z android jnigraphics log dl)

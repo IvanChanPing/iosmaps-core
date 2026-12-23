@@ -211,6 +211,11 @@ double groundScale(double cy) {
     return scale(std::clamp(latitude(1-std::clamp(cy, 0.0, 1.0)), -maxLat, maxLat));
 }
 
+double zoomForDistance(double latDeg, double distanceM, float widthPx, float heightPx, float density) {
+    const double tx = tanHalfV()*widthPx/heightPx, s = scale(std::clamp(latDeg*pi/180, -maxLat, maxLat));
+    return zoomOffset(widthPx, density) - std::log2(distanceM*2*tx*s);
+}
+
 double globeMaxOurZoom(float widthPx, float density) {
     if (!(widthPx > 0 && density > 0)) return 0;
     return 13 + zoomOffset(widthPx, density);
