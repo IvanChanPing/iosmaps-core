@@ -3,26 +3,35 @@
 // each whole zoom it is shown at, and puts the lines on the raised ground. Runs on the transit worker (core.cpp), shown in Map Modes > Transit.
 // Station dots: which and where = transit_layout.rs; sizes, zooms and order = the stylesheet; the pictures are drawn here and shown as map
 // pins by core.cpp. From zoom 15 on Apple shows station badges instead of dots; those come with the map's own places, not from here.
+// Line badges: rows and places are worked out here, the pictures come from CoreShields.kt (Apple's art, the line's colour and text).
 // Checks: cargo test; tools-notes/transit/transit_cmp.py and tpic.py on the build box (Apple's own decoder, pictures).
 #pragma once
 #include "camera.hpp"   // TileKey
 #include "mesh.hpp"
 #include "scene.hpp"
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 namespace iosmaps::core::transit {
 struct Ground { TileKey key; std::shared_ptr<const ElevationRaster> raster; };   // street tiles whose ground height is known
-struct Stats { std::size_t lines = 0, unstyled = 0, strips = 0, raised = 0, stations = 0, plain = 0; bool readable = false, curves = false; };
+struct Stats { std::size_t lines = 0, unstyled = 0, strips = 0, raised = 0, stations = 0, plain = 0, rows = 0, noPicture = 0; bool readable = false, curves = false; };
+// Draws a badge: type, text, colour 0xAARRGGBB; null = no art for it.
+using BadgeArt = std::function<std::shared_ptr<const Picture>(std::uint32_t type, const std::string& text, std::uint32_t argb)>;
 // A tile without transit chapters gives an empty mesh (readable = true).
 TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::shared_ptr<const style::Sheet> sheet, const std::vector<Ground>& ground,
-               Stats& stats);
+               const BadgeArt& art, Stats& stats);
 // The batches of a kind-8 mesh at a style zoom: outlines first, then the lines, higher groups (Apple PID 104) on top.
 StyledTile style(const MeshStyle& mesh, int zoom);
 // Dots to show from the tiles in view, `key` with each: `zoom` = the map's own zoom, `styleZoom` = that of the lines, pixelsPerWorld and
 // density of the camera. In drawing order; a station that would touch one of a better rank is left out (OURS: iOS lets all labels compete).
 struct Dot { const StationMark* mark; int size; };
-std::vector<Dot> dots(const std::vector<const MeshStyle*>& tiles, double zoom, int styleZoom, double pixelsPerWorld, float density);
-struct Picture { int w = 0, h = 0; std::vector<std::uint8_t> rgba; };   // premultiplied, the station in its middle, a white mark lying flat
+// `taken` gets the room every shown station needs (world pixels).
+struct Taken { double x, y; float reach; };
+std::vector<Dot> dots(const std::vector<const MeshStyle*>& tiles, double zoom, int styleZoom, double pixelsPerWorld, float density, std::vector<Taken>& taken);
+// Badges to show between the stations; x, y = world pixels. OURS: a row stands in the middle of one track piece and must fit on it.
+struct Shown { std::shared_ptr<const Picture> picture; double x, y; };
+std::vector<Shown> badges(const std::vector<const MeshStyle*>& tiles, double zoom, int styleZoom, double pixelsPerWorld, float density, double bearing, std::vector<Taken> taken);
+// The station in its middle, a white mark lying flat.
 Picture picture(const StationMark& mark, int size, float density);
 }  // namespace iosmaps::core::transit

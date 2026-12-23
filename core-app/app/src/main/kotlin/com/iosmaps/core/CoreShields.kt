@@ -162,6 +162,51 @@ internal object CoreShields {
             putFloat(caption?.x ?: 0f); putFloat(caption?.baseline ?: 0f); putInt(if(caption == null) 0 else 1); flip()
         }
     }
+    /** Transit line badge ("A" in a circle): Apple's background with the line's colour where the source has its red placeholder
+     * (the pack stores FF0000 there), and the text in the source font, size, ink and baseline. The pictures are made once per
+     * badge by the transit worker. OURS: a text wider than the badge stretches the background's middle column (Apple switches to
+     * a wider icon that is not in our assets). Null = no art. */
+    fun transitBadge(payload: String, argb: Int, density: Float): ByteBuffer? {
+        val layout = layout(payload) ?: return null
+        val raster = 2f   // pixels per point of the backgrounds (raster_scale)
+        val w = layout.width; val h = layout.height
+        val bytes = pixels(layout.style.id)
+        val colors = IntArray(w * h)
+        for (i in colors.indices) {
+            val r = bytes[4 * i].toInt() and 255; val g = bytes[4 * i + 1].toInt() and 255; val b = bytes[4 * i + 2].toInt() and 255
+            val a = bytes[4 * i + 3].toInt() and 255
+            val line = r >= 250 && kotlin.math.abs(g - b) <= 2   // red with g parts of white mixed in
+            fun mix(own: Int, tint: Int) = if (line) tint + (255 - tint) * g / 255 else own
+            colors[i] = android.graphics.Color.argb(a, mix(r, argb ushr 16 and 255), mix(g, argb ushr 8 and 255), mix(b, argb and 255))
+        }
+        val caption = layout.style.captions.firstOrNull()
+        val text = if (caption != null) layout.text else ""
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG)
+        if (caption != null) { paint.typeface = face(caption.font); paint.textSize = caption.size; paint.color = caption.ink; paint.textAlign = android.graphics.Paint.Align.CENTER }
+        val own = w / raster; val high = h / raster
+        val wide = maxOf(own, if (text.isEmpty()) 0f else paint.measureText(text) + 4f)
+        val outW = kotlin.math.ceil(wide * density).toInt().coerceIn(1, 1024); val outH = kotlin.math.ceil(high * density).toInt().coerceIn(1, 1024)
+        val art = android.graphics.Bitmap.createBitmap(colors, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val out = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = android.graphics.Canvas(out)
+            canvas.scale(density, density)
+            val smooth = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+            fun part(x0: Int, x1: Int, to0: Float, to1: Float) =
+                canvas.drawBitmap(art, android.graphics.Rect(x0, 0, x1, h), android.graphics.RectF(to0, 0f, to1, high), smooth)
+            if (wide <= own) part(0, w, 0f, own) else {
+                val side = w / 2 - 1
+                part(0, side, 0f, side / raster)
+                part(side, w - side, side / raster, wide - side / raster)
+                part(w - side, w, wide - side / raster, wide)
+            }
+            if (caption != null && text.isNotEmpty())
+                canvas.drawText(text, wide / 2 + caption.x, if (caption.baseline > 0) caption.baseline else high / 2 + caption.size * 0.36f, paint)
+            return ByteBuffer.allocateDirect(8 + outW * outH * 4).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putInt(outW); putInt(outH); out.copyPixelsToBuffer(this); flip()
+            }
+        } finally { art.recycle(); out.recycle() }
+    }
     /** Page, x, y, width, height of a background (test access: TextContractTest crop identity). */
     fun rect(id: Int): IntArray = requireNotNull(requireNotNull(source).styles[id.toLong()]).background.copyOf()
     fun ids(): List<Int> = requireNotNull(source).styles.keys.map { it.toInt() }

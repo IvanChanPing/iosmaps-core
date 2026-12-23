@@ -7,7 +7,8 @@
 extern "C" {   // core-app/navcam/src/transit_layout.rs, same field order
 struct TransitTile;
 struct TransitLayout;
-struct TransitLine { std::uint32_t system, rgb, first, count; };
+struct TransitLine { std::uint32_t system, rgb, first, count, badge, text; std::uint64_t muid; };
+struct TransitPlace { std::uint32_t piece, line; float offset; };
 struct TransitLook { float width, gap, outline; std::uint32_t group, mergeColour, mergeOver; };
 struct TransitStrip { std::uint32_t line, first, count; float ends[4]; };
 struct TransitStation { std::uint64_t muid; float x, y, from, to; std::uint32_t first, count; };
@@ -18,6 +19,8 @@ TransitLayout* transit_layout(const TransitTile*, const TransitLook* looks, std:
 const TransitStrip* transit_strips(const TransitLayout*, const float** xy, const float** offset, std::size_t* count);
 const TransitStation* transit_stations(const TransitTile*, std::size_t* count);
 const TransitMark* transit_marks(const TransitLayout*, std::size_t* count);
+const TransitPlace* transit_places(const TransitLayout*, std::size_t* count);
+std::size_t transit_track(const TransitTile*, std::size_t piece, float* xy, std::size_t room);
 void transit_layout_free(TransitLayout*);
 void transit_free(TransitTile*);
 }
@@ -88,11 +91,12 @@ struct Free { void operator()(TransitTile* t) const { transit_free(t); } void op
 }  // namespace
 
 TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::shared_ptr<const style::Sheet> sheet, const std::vector<Ground>& ground,
-               Stats& stats) {
+               const BadgeArt& art, Stats& stats) {
     const auto systems = readTileChapter(tile.data(), tile.size(), 128), network = readTileChapter(tile.data(), tile.size(), 129);
     std::vector<OffsetRun> runs;
     std::vector<float> xy, z, offset;
     std::vector<StationMark> marks;
+    std::vector<BadgeRow> rows;
     std::uint32_t curves = 0;
     std::unique_ptr<TransitTile, Free> read;
     stats.readable = systems.empty() || network.empty();
@@ -131,6 +135,26 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             m.lat = std::atan(std::sinh(3.141592653589793 * (1 - 2 * (key.y + 1 - double(s.y)) / n))) * 180 / 3.141592653589793;
             ++stats.stations; stats.plain += std::all_of(m.size.begin(), m.size.end(), [](auto v) { return v == 0; });
         }
+        // Badges: the look of the LINE says from which zoom (iOS LabelLineStyleGroup 0x1b6911148: PID 128 on, default yes; 121 first zoom).
+        const auto names = readTileChapter(tile.data(), tile.size(), 10);
+        const auto textAt = [&](std::uint32_t at) {
+            std::string s;
+            for (std::size_t k = at; k < names.size() && names[k] && s.size() < 64; ++k) s.push_back(char(names[k]));
+            return s;
+        };
+        std::vector<std::uint32_t> badgeZooms(count), badgeRank(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (styles[i].first < 0 || lines[i].badge == 0xFFFFFFFFu) continue;
+            for (int z = 8; z < 24; ++z) {
+                const auto v = sheet->resolve(styles[i].first, styles[i].second, z);
+                float first = 0;
+                v.number(121, first);
+                if (float(z) >= first && !(v.has(128) && !v.integer(128)) && !(v.has(91) && !v.integer(91))) badgeZooms[i] |= 1u << z;
+                if (z == 13) badgeRank[i] = v.has(157) ? v.integer(157) : 0xFFFF;
+            }
+        }
+        using BadgeKey = std::tuple<std::uint32_t, std::string, std::uint32_t>;   // type, text, colour
+        std::map<BadgeKey, std::shared_ptr<const Picture>> drawn;
         const auto range = zoomsOf(key.z);
         for (int zoom = range.from; zoom <= range.to; ++zoom) {
             std::vector<Paint> paint(count);
@@ -150,6 +174,42 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
                 m.zoom = zoom; m.white = p.white != 0; m.offset = p.offset; m.length = p.length; m.dir[0] = p.dir[0]; m.dir[1] = p.dir[1];
                 m.argb = m.white ? 0xFFFFFFFFu : paint[p.line].fill >> 24 ? paint[p.line].fill : 0xFF000000u | lines[p.line].rgb;
                 marks.push_back(m);
+            }
+            // One row per track piece (iOS TransitLineLabelFeature::newRootPart 0x1b7355aa8): lines of the first line's system, or at its place;
+            // the same badge once; 8 at most (PID 132 default).
+            std::size_t places = 0;
+            const TransitPlace* place = transit_places(laid.get(), &places);
+            for (std::size_t i = 0, next = 0; i < places; i = next) {
+                for (next = i; next < places && place[next].piece == place[i].piece;) ++next;
+                BadgeRow row;
+                const TransitPlace* main = nullptr;
+                std::vector<BadgeKey> have;
+                std::vector<std::uint64_t> muids;
+                for (std::size_t k = i; k < next; ++k) {
+                    const auto& p = place[k];
+                    const auto& l = lines[p.line];
+                    muids.push_back(l.muid);
+                    if (!badgeZooms[p.line] || row.badges.size() >= 8) continue;
+                    if (!main) { main = &p; row.rank = badgeRank[p.line]; }
+                    if (l.system != lines[main->line].system && p.offset != main->offset) continue;
+                    const BadgeKey want{l.badge, l.text == 0xFFFFFFFFu ? std::string() : textAt(l.text), paint[p.line].fill >> 24 ? paint[p.line].fill : 0xFF000000u | l.rgb};
+                    if (std::find(have.begin(), have.end(), want) != have.end()) continue;
+                    have.push_back(want);
+                    const auto made = drawn.try_emplace(want);
+                    if (made.second) { if (art) made.first->second = art(std::get<0>(want), std::get<1>(want), std::get<2>(want)); stats.noPicture += !made.first->second; }
+                    if (made.first->second) row.badges.push_back({made.first->second, p.offset, badgeZooms[p.line]});
+                }
+                if (row.badges.empty()) continue;
+                std::sort(muids.begin(), muids.end());
+                for (const auto m : muids) row.lines = row.lines * 1099511628211ull ^ m;
+                std::vector<float> track(transit_track(read.get(), place[i].piece, nullptr, 0));
+                transit_track(read.get(), place[i].piece, track.data(), track.size());
+                if (track.size() < 4) continue;
+                for (std::size_t k = 0; k + 1 < track.size(); k += 2)
+                    row.track.push_back({(key.x + double(track[k])) / std::exp2(key.z), (key.y + 1 - double(track[k + 1])) / std::exp2(key.z)});
+                row.zoom = zoom;
+                rows.push_back(std::move(row));
+                ++stats.rows;
             }
             const float *points = nullptr, *offsets = nullptr;
             std::size_t strips = 0;
@@ -183,11 +243,11 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
         }
     }
     auto mesh = buildOffsetStrokeMesh(8, std::move(sheet), xy, z, offset, runs);
-    if (!marks.empty()) { auto own = std::make_shared<MeshStyle>(*mesh.style); own->stations = std::move(marks); mesh.style = std::move(own); }
+    if (!marks.empty() || !rows.empty()) { auto own = std::make_shared<MeshStyle>(*mesh.style); own->stations = std::move(marks); own->badges = std::move(rows); mesh.style = std::move(own); }
     return mesh;
 }
 
-std::vector<Dot> dots(const std::vector<const MeshStyle*>& tiles, double zoom, int styleZoom, double pixelsPerWorld, float density) {
+std::vector<Dot> dots(const std::vector<const MeshStyle*>& tiles, double zoom, int styleZoom, double pixelsPerWorld, float density, std::vector<Taken>& taken) {
     struct Stop { std::uint32_t rank; std::uint64_t muid; std::vector<Dot> dots; double x = 0, y = 0; float reach = 0; };
     std::vector<Stop> all;
     std::map<std::uint64_t, std::size_t> of;
@@ -217,8 +277,80 @@ std::vector<Dot> dots(const std::vector<const MeshStyle*>& tiles, double zoom, i
     std::vector<const Stop*> kept;
     for (const auto& s : all)
         if (std::none_of(kept.begin(), kept.end(), [&](const auto* k) { return std::hypot(k->x - s.x, k->y - s.y) < k->reach + s.reach; })) kept.push_back(&s);
+    for (const auto* k : kept) taken.push_back({k->x, k->y, k->reach});
     std::vector<Dot> out;
     for (auto it = kept.rbegin(); it != kept.rend(); ++it) out.insert(out.end(), (*it)->dots.begin(), (*it)->dots.end());   // the best on top
+    return out;
+}
+
+// iOS MultipleShieldLabelPart::placeShieldsOnPath 0x1b67bb6e4: one after another along the track, each moved sideways onto its own line
+// (TransitShieldIconLabelPart::layoutForStaging 0x1b6fcd5e8), upright on screen.
+std::vector<Shown> badges(const std::vector<const MeshStyle*>& tiles, double zoom, int styleZoom, double pixelsPerWorld, float density, double bearing, std::vector<Taken> taken) {
+    constexpr float kGap = 2.5f, kRepeat = 250;   // points: PID 227 of the transit lines, PID 226 default
+    struct Candidate { const BadgeRow* row; double length; };
+    std::vector<Candidate> all;
+    const auto label = std::uint32_t(1) << std::clamp(int(std::floor(zoom)), 0, 23);
+    for (const auto* tile : tiles) {
+        if (!tile || tile->badges.empty()) continue;
+        int from = 99, to = 0;
+        for (const auto& r : tile->badges) { from = std::min(from, r.zoom); to = std::max(to, r.zoom); }
+        const int use = std::clamp(styleZoom, from, to);
+        for (const auto& r : tile->badges) {
+            if (r.zoom != use || std::none_of(r.badges.begin(), r.badges.end(), [&](const auto& b) { return b.zooms & label; })) continue;
+            double length = 0;
+            for (std::size_t i = 1; i < r.track.size(); ++i) length += std::hypot(r.track[i][0] - r.track[i - 1][0], r.track[i][1] - r.track[i - 1][1]);
+            all.push_back({&r, length});
+        }
+    }
+    // Long pieces first; ties by place, so that the choice does not depend on the order the tiles arrived in.
+    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.row->rank, b.length, a.row->lines, a.row->track[0]) < std::tie(b.row->rank, a.length, b.row->lines, b.row->track[0]); });
+    std::map<std::uint64_t, std::vector<std::array<double, 2>>> centres;
+    std::vector<Shown> out;
+    for (const auto& candidate : all) {
+        const BadgeRow* row = candidate.row;
+        const double length = candidate.length * pixelsPerWorld;
+        float width = -kGap * density;
+        for (const auto& b : row->badges) if (b.zooms & label) width += float(b.picture->w) + kGap * density;
+        if (width > length) continue;
+        const auto at = [&](double t) {   // distance from the start, world pixels -> place and direction there
+            for (std::size_t i = 1;; ++i) {
+                const auto &a = row->track[i - 1], &b = row->track[i];
+                const double d = std::hypot(b[0] - a[0], b[1] - a[1]) * pixelsPerWorld;
+                if ((t <= d && d > 0) || i + 1 == row->track.size()) {
+                    const double f = d > 0 ? t / d : 0;
+                    return std::array<double, 4>{(a[0] + (b[0] - a[0]) * f) * pixelsPerWorld, (a[1] + (b[1] - a[1]) * f) * pixelsPerWorld,
+                                                 d > 0 ? (b[0] - a[0]) * pixelsPerWorld / d : 1, d > 0 ? (b[1] - a[1]) * pixelsPerWorld / d : 0};
+                }
+                t -= d;
+            }
+        };
+        const auto middle = at(length / 2);
+        auto& same = centres[row->lines];
+        if (std::any_of(same.begin(), same.end(), [&](const auto& c) { return std::hypot(c[0] - middle[0], c[1] - middle[1]) < kRepeat * density; })) continue;
+        // A track that runs to the left on screen is read the other way round. Screen x of a direction (east, south) on the turned map.
+        const double way = middle[2] * std::cos(bearing) + middle[3] * std::sin(bearing) < 0 ? -1 : 1;
+        std::vector<Shown> mine;
+        std::vector<Taken> room;
+        double t = length / 2 - way * width / 2;
+        bool free = true;
+        for (const auto& b : row->badges) {
+            if (!(b.zooms & label)) continue;
+            const float w = float(b.picture->w);
+            const auto p = at(t + way * w / 2);
+            t += way * (w + kGap * density);
+            // Right of the track: y runs down here, so (x, y) turned by a quarter to the right is (-y, x).
+            const double x = p[0] - p[3] * b.offset * density, y = p[1] + p[2] * b.offset * density;
+            const float reach = float(std::max(b.picture->w, b.picture->h)) / 2;
+            free = free && std::none_of(taken.begin(), taken.end(), [&](const auto& o) { return std::hypot(o.x - x, o.y - y) < o.reach + reach; });
+            mine.push_back({b.picture, x, y});
+            room.push_back({x, y, reach});
+        }
+        if (!free) continue;
+        same.push_back({middle[0], middle[1]});
+        taken.insert(taken.end(), room.begin(), room.end());
+        out.insert(out.end(), std::make_move_iterator(mine.begin()), std::make_move_iterator(mine.end()));
+    }
     return out;
 }
 

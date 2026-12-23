@@ -24,7 +24,19 @@ int main(int argc, char** a) {
         ground.push_back({key, r});
     }
     transit::Stats s;
-    const auto m = transit::build(tile, key, sheet, ground, s);
+    // Stand-in for CoreShields.kt: a box in the line's colour with a black rim, as wide as the text asks for.
+    const float perPoint = float(size * std::exp2(key.z - zoom) / 512);
+    const auto m = transit::build(tile, key, sheet, ground, [&](std::uint32_t, const std::string& text, std::uint32_t argb) {
+        auto p = std::make_shared<Picture>();
+        p->w = int(std::max(11.f, 4.6f * float(text.size()) + 4) * perPoint); p->h = int(11 * perPoint);
+        for (int i = 0; i < p->w * p->h; ++i) {
+            const int x = i % p->w, y = i / p->w;
+            const bool rim = x < 2 || y < 2 || x + 2 >= p->w || y + 2 >= p->h;
+            for (int k = 0; k < 3; ++k) p->rgba.push_back(rim ? 0 : argb >> (16 - 8 * k) & 255);
+            p->rgba.push_back(255);
+        }
+        return std::shared_ptr<const Picture>(p);
+    }, s);
     const auto styled = transit::style(*m.style, zoom);
     std::printf("readable %d lines %zu unstyled %zu strips %zu raised %zu vertices %zu features %zu gpu %zu KB, zoom %d: batches %zu\n", s.readable, s.lines, s.unstyled, s.strips,
                 s.raised, m.vertices.size(), m.style->features.size(), m.gpuBytes() >> 10, zoom, styled.batches.size());
@@ -63,7 +75,8 @@ int main(int argc, char** a) {
     }
     // Station dots on top, 1 pixel per screen point times the picture's scale; the map zoom is one more than the style zoom.
     const float scale = float(size) * point;
-    const auto shown = transit::dots({m.style.get()}, zoom + 1.01, zoom, 512 * std::exp2(zoom) * scale, scale);
+    std::vector<transit::Taken> taken;
+    const auto shown = transit::dots({m.style.get()}, zoom + 1.01, zoom, 512 * std::exp2(zoom) * scale, scale, taken);
     std::size_t white = 0;
     for (const auto& d : shown) {
         const auto& k = *d.mark;
@@ -81,6 +94,14 @@ int main(int argc, char** a) {
             for (int i = 0; i < 3; ++i) { auto& t = img[3 * (std::size_t(y) * size + x) + i]; t = static_cast<unsigned char>(q[i] + t * (255 - q[3]) / 255); }
         }
     }
+    const double world = 512 * std::exp2(zoom) * scale, tiles = std::exp2(key.z);
+    const auto badges = transit::badges({m.style.get()}, zoom + 1.01, zoom, world, scale, 0, taken);
+    for (const auto& b : badges) {
+        const int x0 = int(b.x - key.x * world / tiles - b.picture->w / 2), y0 = int(b.y - key.y * world / tiles - b.picture->h / 2);
+        for (int y = 0; y < b.picture->h; ++y) for (int x = 0; x < b.picture->w; ++x) if (x + x0 >= 0 && y + y0 >= 0 && x + x0 < size && y + y0 < size)
+            for (int i = 0; i < 3; ++i) img[3 * (std::size_t(y + y0) * size + std::size_t(x + x0)) + i] = b.picture->rgba[4 * (std::size_t(y) * b.picture->w + x) + i];
+    }
+    std::printf("badge rows %zu, badges shown %zu\n", s.rows, badges.size());
     std::printf("stations %zu, no dots at any zoom %zu, marks %zu, shown %zu (white %zu)\n", s.stations, s.plain, m.style->stations.size(), shown.size(), white);
     std::ofstream out(a[8], std::ios::binary); out << "P6\n" << size << ' ' << size << "\n255\n"; out.write(reinterpret_cast<char*>(img.data()), std::streamsize(img.size()));
     return !s.readable || bad;

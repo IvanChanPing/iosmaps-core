@@ -75,6 +75,16 @@ struct StationMark {
     float from = 0, to = 100;                 // map zooms it is shown at
     std::array<std::uint8_t, 24> size{};      // icon size 2..5 by label zoom, 0 = no dot at that zoom (Apple shows a badge or nothing)
 };
+struct Picture { int w = 0, h = 0; std::vector<std::uint8_t> rgba; };   // premultiplied pixels, shown around its middle
+// Badges of the lines on one track piece of a transit tile ("A" "C" "E"), at one whole zoom of the lines (transit.hpp).
+struct BadgeRow {
+    struct Badge { std::shared_ptr<const Picture> picture; float offset = 0; std::uint32_t zooms = 0; };   // points right of the track; bit z = shown at label zoom z
+    std::int32_t zoom = 0;
+    std::uint32_t rank = 0;
+    std::uint64_t lines = 0;                              // equal = the same lines: such rows keep their distance
+    std::vector<std::array<double, 2>> track;             // world 0..1, y down
+    std::vector<Badge> badges;                            // left to right beside the track
+};
 struct MeshStyle {
     std::uint8_t kind = 0;                          // 0 = base, 1 = roads, 2 = flat style-58 detail, 3 = footprints, 4 = source13 points
     std::shared_ptr<const style::Sheet> sheet;      // the sheet the style indices belong to
@@ -94,6 +104,7 @@ struct MeshStyle {
     std::vector<MeshLabel> labels;
     std::vector<LabelPoint> labelPoints;
     std::vector<StationMark> stations;
+    std::vector<BadgeRow> badges;
     // Purpose: publish optional platform lettering after drawable geometry, without a shared-field race.
     // Invocation: core's text result queue; only the render thread reads/writes these two members.
     // Contract: workers read immutable source metadata and return LabelData; no worker mutates this slot.

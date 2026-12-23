@@ -26,7 +26,7 @@
 namespace iosmaps::core {
 namespace {
 JavaVM* vm=nullptr; jclass platform=nullptr;jobject textAssets=nullptr;
-jmethodID bootMethod=nullptr,appearanceMethod=nullptr,rasterMethod=nullptr,shieldMethod=nullptr;
+jmethodID bootMethod=nullptr,appearanceMethod=nullptr,rasterMethod=nullptr,shieldMethod=nullptr,badgeMethod=nullptr;
 jmethodID shapeMethod=nullptr,glyphMethod=nullptr,bitmapClose=nullptr,iconColourMethod=nullptr,artworkMethod=nullptr;
 AAssetManager* artworkAssets=nullptr;   // item 9: native artwork sheets (same AssetManager as textAssets)
 jfieldID bitmapLow=nullptr,bitmapHigh=nullptr,bitmapMetrics=nullptr;
@@ -268,6 +268,7 @@ void initTextBridge(JNIEnv* e,jobject assets){
     bitmapMetrics=e->GetFieldID(bitmapClass,"metrics","[F");bitmapClose=e->GetMethodID(bitmapClass,"close","()V");
     e->DeleteLocalRef(bitmapClass);checked(e,"glyph bridge signatures");
     shieldMethod=e->GetStaticMethodID(platform,"shieldStyle","(Ljava/lang/String;)Ljava/nio/ByteBuffer;");checked(e,"shield recipe signature");
+    badgeMethod=e->GetStaticMethodID(platform,"transitBadge","(Ljava/lang/String;IF)Ljava/nio/ByteBuffer;");checked(e,"transit badge signature");
     iconColourMethod=e->GetStaticMethodID(platform,"iconTextColours","(I)[I");checked(e,"icon text colour signature");
     textAssets=e->NewGlobalRef(assets);checked(e,"text assets reference");
     artworkMethod=e->GetStaticMethodID(platform,"artworkSource","(II)Ljava/lang/String;");checked(e,"artwork source signature");
@@ -277,6 +278,20 @@ void initializeTextWorker(){
     auto* e=workerEnv();
     sourceStyleCount=e->CallStaticIntMethod(platform,bootMethod,textAssets);checked(e,"text assets initialization");
     diag::log("text engine ready styles=%d textFormat=RG8 artworkFormat=RGBA8",sourceStyleCount);
+}
+std::shared_ptr<const Picture> badgePicture(std::uint32_t type,const std::string& text,std::uint32_t argb,float density){
+    static std::mutex guard;static std::map<std::string,std::weak_ptr<const Picture>> known;   // gone when no tile or picture sheet uses it
+    const std::string payload=std::to_string(type)+"\n"+text,key=std::to_string(argb)+":"+std::to_string(density)+":"+payload;
+    {std::lock_guard<std::mutex> l(guard);if(auto p=known[key].lock())return p;}
+    auto* e=workerEnv();
+    auto input=managed(e,payload);auto packet=e->CallStaticObjectMethod(platform,badgeMethod,input,jint(argb),jfloat(density));
+    e->DeleteLocalRef(input);checked(e,"transit badge");if(!packet)return {};
+    const auto* data=static_cast<const std::uint8_t*>(e->GetDirectBufferAddress(packet));const auto bytes=e->GetDirectBufferCapacity(packet);
+    auto out=std::make_shared<Picture>();
+    if(data&&bytes>8){std::int32_t size[2];std::memcpy(size,data,8);out->w=size[0];out->h=size[1];}
+    if(out->w<=0||out->h<=0||out->w>1024||out->h>1024||bytes!=8+jlong(out->w)*out->h*4)throw std::runtime_error("transit badge packet");
+    out->rgba.assign(data+8,data+bytes);e->DeleteLocalRef(packet);
+    std::lock_guard<std::mutex> l(guard);known[key]=out;return out;
 }
 int glyphPadding(){return rasterPadding;}
 void configureGlyphRaster(int padding){

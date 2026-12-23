@@ -37,6 +37,8 @@ internal object MapTextPlatform {
     /** POI caption ink sources from the icon (VectorKit iconPackColor); [source5, source6] ARGB, 0 = none. */
     @JvmStatic fun iconTextColours(type: Int): IntArray { worker();return CoreArtwork.textColours(type) }
     @JvmStatic fun shieldStyle(payload: String): ByteBuffer? { worker();return CoreShields.recipe(payload) }
+    /** A transit line badge as premultiplied pixels (width, height, then RGBA); null = no Apple art for this type. */
+    @JvmStatic fun transitBadge(payload: String,argb: Int,density: Float): ByteBuffer? { worker();return CoreShields.transitBadge(payload,argb,density) }
     /** Purpose: shape once per live font/width/case/tracking-bucket key; metadata only.
      * Invocation: tile workers. Contract: 32px shaping size; SF optical size = source point bucket (VectorKit
      * fontForKey opsz = key size); source-point optical tracking exactly once in Paint; integer neighbours are

@@ -1334,12 +1334,15 @@ void transitWorker() {
                     transitSources.erase(std::min_element(transitSources.begin(), transitSources.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; }));
             }
             transit::Stats stats;
-            auto mesh = std::make_shared<TileMesh>(transit::build(*raw, id.key, styles, work.ground, stats));
+            auto mesh = std::make_shared<TileMesh>(transit::build(*raw, id.key, styles, work.ground, [](std::uint32_t type, const std::string& text, std::uint32_t argb) {
+                try { return badgePicture(type, text, argb, camera.snapshot().density); }
+                catch (const std::exception& e) { diag::log("transit badge %u '%s' failed: %s", type, text.c_str(), e.what()); return std::shared_ptr<const Picture>(); }   // the lines still show
+            }, stats));
             const int zoom = [] { const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
             auto styled = transit::style(*mesh->style, zoom);
-            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu",
+            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu badge rows=%zu badges without art=%zu",
                       id.key.z, id.key.x, id.key.y, raw->size(), stats.readable ? 1 : 0, stats.curves ? 1 : 0, stats.lines, stats.unstyled, stats.strips, styled.batches.size(), zoom,
-                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size());
+                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size(), stats.rows, stats.noPicture);
             {
                 std::lock_guard<std::mutex> l(mutex);
                 auto style = mesh->style;
@@ -2803,19 +2806,22 @@ void renderLoop() {
             static std::map<std::array<std::uint32_t, 4>, int> dotImages;   // size and shape, colour, length, density
             static int dotImage = 0x40000000;                               // image numbers far above the app's own
             static std::map<int, std::array<float, 2>> dotSizes;            // by image number, pixels
+            static std::map<std::shared_ptr<const Picture>, int> badgeImages;   // keeps the pictures alive while their numbers are in use
             std::vector<MarkPinState> mapPins;
-            if (newRenderer) dotImages.clear();
+            if (newRenderer) { dotImages.clear(); badgeImages.clear(); }
             if (transitOn.load() && !satelliteMode) {
                 std::vector<std::shared_ptr<const MeshStyle>> owners;
                 std::vector<const MeshStyle*> tiles;
                 std::set<TileId> seen;
                 for (const auto& item : fallback) if (item.id.layer == kTransitLayer && seen.insert(item.id).second)
-                    if (auto owner = renderer->styleOf(item.id); owner && !owner->stations.empty()) { tiles.push_back(owner.get()); owners.push_back(std::move(owner)); }
+                    if (auto owner = renderer->styleOf(item.id); owner && (!owner->stations.empty() || !owner->badges.empty())) { tiles.push_back(owner.get()); owners.push_back(std::move(owner)); }
                 if (dotImages.size() > 512) { for (const auto& [k, id] : dotImages) renderer->markImageRelease(id); dotImages.clear(); dotSizes.clear(); }
+                if (badgeImages.size() > 512) { for (const auto& [k, id] : badgeImages) renderer->markImageRelease(id); badgeImages.clear(); }
                 const float density = float(cam.density);
                 const double cs = std::cos(cam.bearing), sn = std::sin(cam.bearing);
                 std::size_t white = 0;
-                for (const auto& d : transit::dots(tiles, cam.zoom + cam.zoomShift, targetZoom, cam.pixelsPerWorld(), density)) {
+                std::vector<transit::Taken> taken;
+                for (const auto& d : transit::dots(tiles, cam.zoom + cam.zoomShift, targetZoom, cam.pixelsPerWorld(), density, taken)) {
                     const auto& m = *d.mark;
                     const auto [at, fresh] = dotImages.try_emplace({std::uint32_t(d.size) * 2 + m.white, m.argb, std::uint32_t(std::lround(m.length * 4)), std::uint32_t(std::lround(density * 100))}, dotImage);
                     auto& image = dotSizes[at->second];
@@ -2833,12 +2839,22 @@ void renderLoop() {
                     mapPins.push_back(p);
                     white += m.white;
                 }
-                static std::array<std::size_t, 3> logged{};
-                const std::array<std::size_t, 3> now{tiles.size(), mapPins.size(), white};
+                const std::size_t dotCount = mapPins.size();
+                for (const auto& b : transit::badges(tiles, cam.zoom + cam.zoomShift, targetZoom, cam.pixelsPerWorld(), density, cam.bearing, std::move(taken))) {
+                    const auto [at, fresh] = badgeImages.try_emplace(b.picture, dotImage);
+                    if (fresh) renderer->markImage(dotImage++, b.picture->w, b.picture->h, b.picture->rgba);
+                    MarkPinState p;
+                    p.image = at->second; p.u = p.v = .5f;
+                    p.lon = b.x / cam.pixelsPerWorld() * 360 - 180;
+                    p.lat = std::atan(std::sinh(3.141592653589793 * (1 - 2 * b.y / cam.pixelsPerWorld()))) * 180 / 3.141592653589793;
+                    mapPins.push_back(p);
+                }
+                static std::array<std::size_t, 4> logged{};
+                const std::array<std::size_t, 4> now{tiles.size(), dotCount, white, mapPins.size() - dotCount};
                 static auto loggedAt = Clock::time_point{};
                 if (now != logged && Clock::now() - loggedAt > std::chrono::seconds(2)) {
                     logged = now; loggedAt = Clock::now();
-                    diag::log("transit dots tiles=%zu dots=%zu interchanges=%zu pictures=%zu zoom=%.2f", now[0], now[1], now[2], dotImages.size(), cam.zoom + cam.zoomShift);
+                    diag::log("transit dots tiles=%zu dots=%zu interchanges=%zu badges=%zu pictures=%zu zoom=%.2f", now[0], now[1], now[2], now[3], dotImages.size() + badgeImages.size(), cam.zoom + cam.zoomShift);
                 }
             }
             mapPins.insert(mapPins.end(), pinSnap.begin(), pinSnap.end());

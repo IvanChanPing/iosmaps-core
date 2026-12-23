@@ -3,7 +3,7 @@
 //!
 //! Read from GeoServices 24B156: _readTransitSystems, _readTransitNetwork, decodeSectionEncodingWithHeader 0x192f9083c,
 //! decodeAttributeSet, _readTransitSystemsChapterIDSet / LabelSet, _convertTransitLineKeys. Stations: the same reader plus
-//! _decodeTransitLabelsFromStream, decodeZoomRanks, _decodeLabelTextPlacementsFromStream. Left out: names and shields (their bits are skipped).
+//! _decodeTransitLabelsFromStream, decodeZoomRanks, _decodeLabelTextPlacementsFromStream. Left out: names (their bits are skipped).
 //!
 //! A tile that ends early or makes no sense gives None, never a panic (the library is built with panic = abort).
 //! Check against Apple's own decoder output on a real tile: examples/transit_dump.rs (run on the build box, tiles are not in the repo).
@@ -40,9 +40,10 @@ impl<'a> Bits<'a> {
     }
 }
 
+/// `badge`: type of the line's badge and where its text starts in the string chapter (10), if it has one.
 /// A line: `system` counts Apple's systems (subway, a railway, ...), `attrs` are its style attributes, sorted by key.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Line { pub system: u32, pub rgb: [u8; 3], pub muid: u64, pub attrs: Vec<(u32, u32)> }
+pub struct Line { pub system: u32, pub rgb: [u8; 3], pub muid: u64, pub attrs: Vec<(u32, u32)>, pub badge: Option<(u32, Option<u32>)> }
 
 /// A piece of track: ranges of points, and the lines on it in Apple's side by side order.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,7 +113,7 @@ pub fn read(systems: &[u8], network: &[u8]) -> Option<Network> {
         first.push(out.lines.len());
         let lines = b.count()?;
         if out.lines.len() + lines > LIMIT { return None; }
-        out.lines.extend((0..lines).map(|_| Line { system, rgb: [0; 3], muid: 0, attrs: Vec::new() }));
+        out.lines.extend((0..lines).map(|_| Line { system, rgb: [0; 3], muid: 0, attrs: Vec::new(), badge: None }));
     }
     for l in &mut out.lines { l.rgb = [b.get(8)? as u8, b.get(8)? as u8, b.get(8)? as u8]; }
     let attrs = attributes(b, out.lines.len(), 1)?;
@@ -120,6 +121,7 @@ pub fn read(systems: &[u8], network: &[u8]) -> Option<Network> {
     if b.flag()? { let w = b.width()?; for _ in 0..out.lines.len() { if b.flag()? { b.get(w)?; } } }   // names
     let muids = b.ids(out.lines.len())?;
     for (l, id) in out.lines.iter_mut().zip(muids) { l.muid = id; }
+    badges(b, &mut out.lines);
 
     let b = &mut Bits { data: network, at: 0 };
     let links = b.count()?;
@@ -148,6 +150,17 @@ pub fn read(systems: &[u8], network: &[u8]) -> Option<Network> {
     // OURS: a tile whose stations cannot be read still shows its lines.
     out.stations = stations_of(b, stations, &out, at as usize, &first, [count, system, line], &entries).unwrap_or_default();
     Some(out)
+}
+
+/// Badge types, then their texts. OURS: a block that ends early leaves the rest of the lines without a badge.
+fn badges(b: &mut Bits, lines: &mut [Line]) -> Option<()> {
+    if !b.flag()? { return Some(()); }
+    let w = b.width()?;
+    b.sized()?;
+    for l in lines.iter_mut() { if b.flag()? { l.badge = Some((b.get(w)?, None)); } }
+    let w = b.width()?;
+    for l in lines.iter_mut() { if b.flag()? { let at = b.get(w)?; if let Some(x) = &mut l.badge { x.1 = Some(at); } } }
+    Some(())
 }
 
 /// Offsets of names in the string chapter: skipped.
@@ -332,6 +345,7 @@ mod tests {
         s.bits(1, 2).bits(7, 4).bits(3, 4).bits(0, 1).bits(0, 2).bits(0, 1).bits(1, 2).bits(2, 4).bits(8, 4).bits(1, 1).bits(7, 4);
         s.bits(1, 1).bits(2, 5).bits(1, 1).bits(5, 3).bits(0, 1).bits(0, 1);             // one name
         s.bits(1, 1).bits(6, 6).bits(100, 7).bits(101, 7).bits(102, 7);
+        s.bits(1, 1).bits(3, 5).sized(2).bits(1, 1).bits(9, 4).bits(0, 1).bits(1, 1).bits(8, 4).bits(2, 5).bits(1, 1).bits(5, 3).bits(0, 2);   // badges 9 (text at 5) and 8
         let mut n = Out::default();
         n.sized(2).sized(0).sized(2).sized(5).bits(4, 5).bits(2, 5).bits(3, 4).bits(5, 5).bits(1, 1);   // points in 15ths, runs 2 bits, 5 bit signed starts
         n.bits(0, 5).bits(0b11111, 5).bits(2, 2).bits(5, 3);                                            // starts at 0, -1
@@ -346,9 +360,9 @@ mod tests {
         let t = read(&s, &n).unwrap();
         assert_eq!(t.systems, [9, 10]);
         assert_eq!(t.lines, [
-            Line { system: 0, rgb: [255, 60, 60], muid: 100, attrs: vec![(5, 1), (7, 3)] },
-            Line { system: 1, rgb: [46, 155, 248], muid: 101, attrs: vec![(5, 1), (7, 3)] },
-            Line { system: 1, rgb: [1, 2, 3], muid: 102, attrs: vec![(2, 8), (5, 1)] }]);
+            Line { system: 0, rgb: [255, 60, 60], muid: 100, attrs: vec![(5, 1), (7, 3)], badge: Some((9, Some(5))) },
+            Line { system: 1, rgb: [46, 155, 248], muid: 101, attrs: vec![(5, 1), (7, 3)], badge: None },
+            Line { system: 1, rgb: [1, 2, 3], muid: 102, attrs: vec![(2, 8), (5, 1)], badge: Some((8, None)) }]);
         assert_eq!(t.links, [Link { sections: Range { first: 0, count: 1 }, lines: vec![2, 0] }, Link { sections: Range { first: 1, count: 1 }, lines: vec![] }]);
         assert_eq!(t.sections, [Range { first: 0, count: 3 }, Range { first: 3, count: 2 }]);
         assert_eq!(t.control, [false, true, false, false, false]);

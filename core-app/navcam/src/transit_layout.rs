@@ -31,9 +31,14 @@ pub struct Strip { pub line: u32, pub points: Range, pub ends: [f32; 4] }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mark { pub station: u32, pub white: u32, pub line: u32, pub dir: [f32; 2], pub offset: f32, pub length: f32 }
 
+/// A line on a track piece and its place beside the track, for the badges: piece by piece, from left to right.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place { pub piece: u32, pub line: u32, pub offset: f32 }
+
 /// `xy` tile units, `offset` screen points, one per point.
 #[derive(Default)]
-pub struct Layout { pub xy: Vec<f32>, pub offset: Vec<f32>, pub list: Vec<Strip>, pub marks: Vec<Mark> }
+pub struct Layout { pub xy: Vec<f32>, pub offset: Vec<f32>, pub list: Vec<Strip>, pub marks: Vec<Mark>, pub places: Vec<Place> }
 
 type V = [f32; 2];
 fn sub(a: V, b: V) -> V { [a[0] - b[0], a[1] - b[1]] }
@@ -347,6 +352,11 @@ pub fn layout(net: &Network, looks: &[Look], point: f32, slide: f32) -> Layout {
         joined.push((joint, base, places));
     }
     out.marks = marks(net, &pieces, &joined, &end_offset, &cut);
+    for (n, p) in pieces.iter().enumerate().filter(|(_, p)| !p.sections.is_empty()) {
+        let mut here: Vec<Place> = p.slot_of.iter().map(|(l, s)| Place { piece: n as u32, line: *l, offset: p.slots[*s].offset }).collect();
+        here.sort_by(|a, b| a.offset.total_cmp(&b.offset).then(a.line.cmp(&b.line)));
+        out.places.extend(here);
+    }
 
     for (n, p) in pieces.iter().enumerate() {
         if p.sections.is_empty() { continue; }
@@ -396,9 +406,10 @@ pub fn layout(net: &Network, looks: &[Look], point: f32, slide: f32) -> Layout {
 }
 
 // ---- C side: app/src/main/cpp/transit.cpp, called on the transit worker thread.
+/// `badge` type and `text` (offset in chapter 10): all bits set = none.
 /// A line for the stylesheet: `attrs` numbers (key, value pairs) start at `first` in the list `transit_lines` hands out.
 #[repr(C)]
-pub struct LineInfo { pub system: u32, pub rgb: u32, pub first: u32, pub count: u32 }
+pub struct LineInfo { pub system: u32, pub rgb: u32, pub first: u32, pub count: u32, pub badge: u32, pub text: u32, pub muid: u64 }
 /// A station; its attributes as in LineInfo. x, y in tile units, y up.
 #[repr(C)]
 pub struct StationInfo { pub muid: u64, pub x: f32, pub y: f32, pub from: f32, pub to: f32, pub first: u32, pub count: u32 }
@@ -416,7 +427,7 @@ pub unsafe extern "C" fn transit_read(systems: *const u8, systems_bytes: usize, 
     let lines = net.lines.iter().map(|l| {
         let first = attrs.len() as u32;
         for (k, v) in &l.attrs { attrs.extend([*k, *v]); }
-        LineInfo { system: l.system, rgb: u32::from_be_bytes([0, l.rgb[0], l.rgb[1], l.rgb[2]]), first, count: l.attrs.len() as u32 }
+        LineInfo { system: l.system, rgb: u32::from_be_bytes([0, l.rgb[0], l.rgb[1], l.rgb[2]]), first, count: l.attrs.len() as u32, badge: l.badge.map_or(u32::MAX, |x| x.0), text: l.badge.and_then(|x| x.1).unwrap_or(u32::MAX), muid: l.muid }
     }).collect();
     let stations = net.stations.iter().map(|s| {
         let first = attrs.len() as u32;
@@ -425,6 +436,17 @@ pub unsafe extern "C" fn transit_read(systems: *const u8, systems_bytes: usize, 
         StationInfo { muid: s.muid, x, y, from: s.from, to: s.to, first, count: s.attrs.len() as u32 }
     }).collect();
     Box::into_raw(Box::new(Tile { net, lines, stations, attrs }))
+}
+#[no_mangle]
+pub unsafe extern "C" fn transit_places(l: *const Layout, count: *mut usize) -> *const Place { *count = (*l).places.len(); (*l).places.as_ptr() }
+/// The track of a piece, x and y in tile units, y up: writes up to `room` numbers and returns how many there are.
+#[no_mangle]
+pub unsafe extern "C" fn transit_track(tile: *const Tile, piece: usize, out: *mut f32, room: usize) -> usize {
+    let net = &(*tile).net;
+    let Some(k) = net.links.get(piece) else { return 0 };
+    let mut n = 0;
+    for v in sections(net, k.sections).iter().flatten().flatten() { if n < room && !out.is_null() { *out.add(n) = *v; } n += 1; }
+    n
 }
 /// The numbers are in the same list as those of the lines.
 #[no_mangle]
@@ -458,7 +480,7 @@ pub unsafe extern "C" fn transit_free(tile: *mut Tile) { if !tile.is_null() { dr
 mod tests {
     use super::*;
     use crate::transit::{Line, Link};
-    fn line(system: u32, c: u8) -> Line { Line { system, rgb: [c, 0, 0], muid: 0, attrs: vec![] } }
+    fn line(system: u32, c: u8) -> Line { Line { system, rgb: [c, 0, 0], muid: 0, attrs: vec![], badge: None } }
     fn net(lines: Vec<Line>, links: &[(&[V], &[u32])]) -> Network {
         let mut n = Network { lines, ..Default::default() };
         for (p, l) in links {
@@ -476,6 +498,7 @@ mod tests {
         let n = net(vec![line(0, 1), line(0, 2), line(0, 1), line(0, 3)], &[(EAST, &[0, 1, 2, 3])]);   // 0 and 2 have the same colour
         let o = layout(&n, &[L; 4], 0.001, 0.01);
         assert_eq!((0..o.list.len()).map(|i| offsets(&o, i)).collect::<Vec<_>>(), [(0, vec![-3.0, -3.0]), (1, vec![0.0, 0.0]), (3, vec![3.0, 3.0])]);
+        assert_eq!(o.places.iter().map(|p| (p.line, p.offset)).collect::<Vec<_>>(), [(0, -3.0), (2, -3.0), (1, 0.0), (3, 3.0)]);
         let one = layout(&n, &[Look { merge_over: 2, ..L }; 4], 0.001, 0.01);   // three left of one system is more than two
         assert_eq!((one.list.len(), offsets(&one, 0)), (1, (0, vec![0.0, 0.0])));
         let hidden = layout(&n, &[Look::default(), L, Look::default(), L], 0.001, 0.01);
