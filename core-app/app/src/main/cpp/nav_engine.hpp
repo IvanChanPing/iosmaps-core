@@ -89,6 +89,10 @@ private:
     std::vector<std::int64_t> rerouteTimes_;
     std::optional<std::array<double, 2>> lastReroute_;
     std::int64_t lastRealMs_ = 0, projectedAt_ = 0; bool projecting_ = false;
+    // OURS (phone log d70cf33 2026-12-23): projection only after a real fix that matched the route; and when the first
+    // real fix on this route is off it (start off the road network, e.g. a car park), no reroute while the user is not
+    // farther from the route than at that first fix (ArcGIS RouteTracker: no reroute until back on the network).
+    bool lastRealGood_ = false, firstFixSeen_ = false; double startOffM_ = -1;
     double lastSpeed_ = -1;
     std::optional<Status> last_;
 };

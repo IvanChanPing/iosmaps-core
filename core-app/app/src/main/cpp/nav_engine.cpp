@@ -64,7 +64,7 @@ Status NavEngine::onFix(const Fix& f) {
 }
 
 std::optional<Status> NavEngine::onTick(std::int64_t nowMs) {
-    if (!last_ || arrived_ || !last_->onRoute || lastRealMs_ == 0) return std::nullopt;
+    if (!last_ || arrived_ || !last_->onRoute || lastRealMs_ == 0 || !lastRealGood_) return std::nullopt;
     if (nowMs - lastRealMs_ < GPS_OVERDUE_MS) return std::nullopt;
     const double v = lastSpeed_ > 0 ? lastSpeed_ : 0;
     const double dt = double(nowMs - (projecting_ ? projectedAt_ : lastRealMs_)) / 1000.0;
@@ -142,6 +142,12 @@ Status NavEngine::track(const Fix* f, const std::optional<Match>& m, bool projec
     Status s;
     s.projecting = projected;
     s.speed = lastSpeed_;
+    if (f) {
+        lastRealGood_ = m && m->good;
+        if (lastRealGood_) startOffM_ = -1;
+        else if (!firstFixSeen_ && m) startOffM_ = m->distance;
+        firstFixSeen_ = true;
+    }
     if (m && m->good) {
         misses_ = 0; offRoute_ = false;
         prevAlong_ = m->along; prevSeg_ = m->seg;
@@ -172,6 +178,8 @@ Status NavEngine::track(const Fix* f, const std::optional<Match>& m, bool projec
     s.remainingSec = remainingSeconds(along, st);
     if (f && offRoute_ && !arrived_) {
         auto why = rerouteBlockedReason(*f);
+        if (!why && startOffM_ >= 0 && m && m->distance <= startOffM_ + std::max(ACCURACY_PAD_M, f->accuracy))
+            why = "off the road network, not moving away from the route start";
         // iOS _handleOffRouteForLocation: in the pre-arrival region no reroute unless accuracy < 50 m
         // (MinLocationAccuracyForPreArrivalReroute). DESIGN: pre-arrival region = within the server's arrival gate distance.
         if (!why && arrival_ && arrival_->gateDistance >= 0 && s.remaining <= arrival_->gateDistance &&
