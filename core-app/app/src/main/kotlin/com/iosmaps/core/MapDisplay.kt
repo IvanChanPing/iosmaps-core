@@ -20,10 +20,10 @@ object MapDisplay {
     var markings by mutableStateOf(true); private set
     /** "Status box" (owner 2026-12-23: "a setting to turn off the floating box that shows the error"): the small black
      *  status/error text box at the top left of the map (MainActivity CoreStatus). Off = hidden. Prefs key "statusBox". */
-    var statusBox by mutableStateOf(true); private set
+    var statusBox by mutableStateOf(false); private set
 
     /** Values read from storage at start-up (CoreScreen); the caller already applied them to the native core. */
-    fun restore(markings: Boolean, oblique: Boolean, satellite: Boolean, statusBox: Boolean = true) {
+    fun restore(markings: Boolean, oblique: Boolean, satellite: Boolean, statusBox: Boolean = false) {
         this.markings = markings; this.oblique = oblique; this.satellite = satellite; this.statusBox = statusBox
     }
 

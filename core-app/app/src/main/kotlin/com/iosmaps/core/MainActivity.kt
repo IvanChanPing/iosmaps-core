@@ -243,7 +243,7 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         val storedSatellite = withContext(Dispatchers.IO) { stored.first.getBoolean("satellite", false) }
         NativeCore.setSatellite(storedSatellite)
         MapDisplay.restore(markings = stored.second, oblique = stored.third, satellite = storedSatellite,
-            statusBox = withContext(Dispatchers.IO) { stored.first.getBoolean("statusBox", true) })
+            statusBox = withContext(Dispatchers.IO) { stored.first.getBoolean("statusBox", false) })
         preferences = stored.first
     }
     Box(Modifier.fillMaxSize()) {
