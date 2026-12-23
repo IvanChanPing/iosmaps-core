@@ -74,6 +74,15 @@ internal object FrameTrace {
         DiagLog.post("DBG/jank always-on logger started hz=${"%.0f".format(hz)}")
     }
 
+    /** loggingOffStop — "Logging off" (3D hold) really stops the per-frame work: JankStats tracking, our own frame listener
+     * (only registered when jankStats=false) and the main-Looper message timer. startAlways() turns them back on. */
+    fun stopAlways(window: Window) {
+        JankTrace.stop()
+        always?.let { if (!LiveTune.jankStats) runCatching { window.removeOnFrameMetricsAvailableListener(it) } }
+        if (LiveTune.mainMsgLog) android.os.Looper.getMainLooper().setMessageLogging(null)
+        always = null
+    }
+
     /** DBG/frame: adds one timed sample to this window's per-name counter (summary prints n/avg/max). */
     fun acc(name: String, ns: Long) {
         if (listener == null) return

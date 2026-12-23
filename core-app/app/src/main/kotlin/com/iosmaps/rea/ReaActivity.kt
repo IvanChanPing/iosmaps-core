@@ -671,6 +671,7 @@ abstract class ReaActivity : ComponentActivity() {
             DiagLog.enabled = on
             getSharedPreferences("diag", MODE_PRIVATE).edit().putBoolean("enabled", on).apply()
             if (on) { DiagLog.post("logging ON (3D hold)"); FrameTrace.startAlways(window); AppTrace.start(this, "3D hold"); MethodTrace.start(this, "3D hold") }
+            else FrameTrace.stopAlways(window) // per-frame trackers stop too, not just the log lines (5zer d32b003)
             Toast.makeText(this, if (on) "Logging on" else "Logging off", Toast.LENGTH_SHORT).show()
         }
         publishCamera(map)

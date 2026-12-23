@@ -762,6 +762,10 @@ fun MainScreen(
             }
         }
 
+        // airportCategorySheet — "<Category> at JFK" list (AirportCategorySheet.kt), drawn here above the place card in the same
+        // window so map taps outside it reach the map (it used to be a full-screen Dialog that swallowed the first tap).
+        AirportSheetHost.request?.let { (d, c) -> androidx.compose.runtime.key(d, c.label) { AirportCategorySheet(d, c) { AirportSheetHost.request = null } } }
+
         AnimatedVisibility(
             visible = modePickerOpen,
             modifier = Modifier.fillMaxSize(),

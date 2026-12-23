@@ -489,7 +489,8 @@ internal fun AirportCategoryGrid(d: AirportDetails) {
     LaunchedEffect(d, AirportCategoryReturn.reopen) {
         AirportCategoryReturn.reopen?.let { c -> d.browseCategories.firstOrNull { it.label == c.label }?.let { openCat = it; AirportCategoryReturn.reopen = null } }
     }
-    openCat?.let { c -> AirportCategorySheet(d, c) { openCat = null } }
+    // hand the chosen list to MainScreen's AirportSheetHost (non-modal sheet above the card, not inside it)
+    LaunchedEffect(openCat) { openCat?.let { c -> AirportSheetHost.request = d to c; openCat = null } }
     Column(Modifier.fillMaxWidth().padding(horizontal = LiveTune.airportGridSidePadDp.dp)) {
         items.chunked(4).forEach { row ->
             Row(Modifier.fillMaxWidth().height(LiveTune.airportGridRowPitchDp.dp)) {

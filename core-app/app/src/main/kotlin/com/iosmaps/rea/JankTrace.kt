@@ -39,6 +39,12 @@ internal object JankTrace {
         DiagLog.post("DBG/jank jankstats started multiplier=${LiveTune.jankMultiplier}")
     }
 
+    /** Logging off: stop JankStats frame tracking (JankStats.isTrackingEnabled) and drop the state holder. */
+    fun stop() {
+        stats?.isTrackingEnabled = false
+        stats = null; holder = null
+    }
+
     fun state(key: String, value: String) { holder?.state?.putState(key, value) }
     fun frameState(key: String, value: String) { holder?.state?.putSingleFrameState(key, value) }
     fun clear(key: String) { holder?.state?.removeState(key) }

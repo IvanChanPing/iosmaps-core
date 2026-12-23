@@ -468,6 +468,11 @@ object PlaceSearch {
         val prev = categorySaved ?: return
         categorySaved = null
         if (results.map { it.id } != categoryIds) { DiagLog.post("airport category pins kept (place opened)"); return }
+        // a grey dot from this list was tapped (selected, results unchanged): keep the dots like iOS search results,
+        // restoring the old results here would drop the selected dot and close its card
+        if (selectedId != null && selectedId != categoryIds.firstOrNull() && selectedId in categoryIds) {
+            DiagLog.post("airport category pins kept (dot opened)"); return
+        }
         results.clear(); results.addAll(prev)
         DiagLog.post("airport category pins cleared restore=${prev.size}")
         onResultsShown(prev, false)

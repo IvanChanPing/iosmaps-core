@@ -43,10 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.window.DialogProperties
 import com.example.applemaps.map.AirportBrowseCategory
 import com.example.applemaps.map.AirportDetails
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +57,8 @@ import kotlinx.coroutines.withContext
  * frames airport-frames/C_terminals_tap + G/H in tracker-bridge/static/maps-ui-20261206).
  *  - Opens when a round icon of AirportCategoryGrid is tapped (only with LiveTune.airportSheet=true; default false until the
  *    iOS data source exists). Slides up OVER the place card (no dim) to the compact height (top at 56 % of the screen in
- *    frame C), grabber drag up = full height, drag down / X / tap outside = slides down and closes.
+ *    frame C), grabber drag up = full height, drag down / X / Back = slides down and closes. Non-modal: map taps outside the card reach
+ *    the map; a grey dot tapped there selects that place and the list slides away (X/Back on that place returns to the list).
  *  - categorySheetHeader: round category icon (same gradient + glyph as the grid), bold "<Category> at <code>", white round X.
  *  - categoryRow: name (17 sp), grey subtitle ("Airport Terminal · JFK Terminal 5" / "Baggage Carousel · JFK Terminal 1,
  *    Level 1"), rating line ("★ 3.6 (958) Yelp") or "No Reviews", 64 dp rounded photo at the right or a grey placeholder square
@@ -120,6 +119,10 @@ internal object AirportCategorySource {
 /** Screen-pixel Y of the place card's Medium-detent top, written by MainScreen on every layout; NaN until known. */
 internal object AirportSheetAnchor { @Volatile var mediumTopScreenPx = Float.NaN }
 
+/** airportSheetHost — which category list is open (airport details + category); MainScreen draws AirportCategorySheet for it
+ * above the place card. AirportCategoryGrid (in the airport card) sets it; the sheet's dismiss clears it. */
+internal object AirportSheetHost { var request by mutableStateOf<Pair<AirportDetails, AirportBrowseCategory>?>(null) }
+
 private object CategoryCard {
     const val mediumFraction = 0.44999998807907104
     const val detentMs = 300
@@ -151,7 +154,7 @@ internal fun AirportCategorySheet(d: AirportDetails, cat: AirportBrowseCategory,
     var opened by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
     // sheetHeightMatch — Medium opens at the SAME screen height as the place card's Medium (user 2026-12-08: "should sit at
-    // same height as place card"). This Dialog is its own window, so the place card's top is shared in screen pixels
+    // same height as place card"). Shared in screen pixels: the place card publishes its Medium top (AirportSheetAnchor)
     // (AirportSheetAnchor, published by MainScreen) and compared with this box's screen bottom.
     var boxBottomScreen by remember { mutableStateOf(Float.NaN) }
     var anchorsReady by remember { mutableStateOf(false) }
@@ -181,19 +184,30 @@ internal fun AirportCategorySheet(d: AirportDetails, cat: AirportBrowseCategory,
     val showFilter = cat.subCategoryType?.contains("BUILDINGS") == true && terminals.size > 1
     val alphabetic = (shown?.size ?: 0) > LiveTune.airportIndexMinRows
 
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        // iOS leaves the map and card undimmed behind this sheet (frames C/G); same window setup as TransitSheet
-        val window = (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-        SideEffect { window?.run { setDimAmount(0f); clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND); setWindowAnimations(0)
-            // edge to edge: the sheet runs under a clear nav bar (no system scrim over the bottom of the list)
-            navigationBarColor = android.graphics.Color.TRANSPARENT; statusBarColor = android.graphics.Color.TRANSPARENT
-            if (android.os.Build.VERSION.SDK_INT >= 29) { isNavigationBarContrastEnforced = false; isStatusBarContrastEnforced = false } } }
+    // nonModalSheet (2026-12-17) — drawn in the main screen above the place card (AirportSheetHost in MainScreen), NOT a Dialog:
+    // a full-screen Dialog window took every touch, so the first map tap only closed the list and a dot needed a second tap,
+    // and the Dialog window had its own nav-bar handling (grey band). Like iOS / Google-Maps-style non-modal sheets, taps
+    // outside the card now reach the map (nothing here consumes them); the card consumes its own taps (clickable/draggable).
+    androidx.activity.compose.BackHandler(enabled = !closing) { close() }
+    // dotTapCloses — a grey dot tapped on the map selects that place (marker click -> PlaceSearch.select): remember the
+    // airport + list for the place's X/Back (AirportCategoryReturn) and slide this list away so the place card shows.
+    val airportPlace = remember { PlaceSearch.selectedPlace }
+    LaunchedEffect(Unit) {
+        snapshotFlow { PlaceSearch.selectedId }.collect { id ->
+            if (id != airportPlace?.id && !closing) {
+                DiagLog.post("airport sheet: map selected ${id ?: "nothing"} -> close list ${cat.label}")
+                if (id != null) AirportCategoryReturn.remember(airportPlace, cat, id, d.code)
+                close()
+            }
+        }
+    }
+    run {
         androidx.compose.runtime.DisposableEffect(Unit) { AirportCategoryReturn.sheetOpen = true; onDispose { AirportCategoryReturn.sheetOpen = false; PlaceSearch.clearCategoryPins() } }
         val dialogRoot = androidx.compose.ui.platform.LocalView.current.rootView
         BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { c ->
             val loc = IntArray(2); dialogRoot.getLocationOnScreen(loc)
             boxBottomScreen = loc[1] + c.positionInWindow().y + c.size.height
-        }.clickable(interactionSource = null, indication = null, onClick = close)) {
+        }) {
             val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val large = (maxHeight.value - (statusTop.value + CategoryCard.topInset.value)).coerceAtLeast(0f)
             val placeTop = AirportSheetAnchor.mediumTopScreenPx
