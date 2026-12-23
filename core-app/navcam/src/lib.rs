@@ -14,6 +14,7 @@
 #![allow(clippy::too_many_arguments)]
 mod drape;
 mod table;
+pub mod traffic;
 use table::{RULES, STYLES};
 
 pub struct Style {
