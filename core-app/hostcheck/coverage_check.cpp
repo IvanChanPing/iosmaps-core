@@ -25,7 +25,7 @@ struct Process { std::vector<Upload> uploads; std::vector<Eviction> evictions; s
 double area(TileKey key) { return std::ldexp(1.0, -2 * key.z); }
 std::array<std::vector<TileKey>,coverageLayers> demands(const apple::Manifest& manifest, TileKey region) {
     std::array<std::vector<TileKey>,coverageLayers> out;
-    const apple::Tileset* sets[]={&manifest.base,&manifest.roads,&manifest.detail,&manifest.buildings,&manifest.pois,&manifest.geolines,&manifest.geolines};   // 6 = droads (style 66), never parsed from the log here
+    const apple::Tileset* sets[]={&manifest.base,&manifest.roads,&manifest.detail,&manifest.buildings,&manifest.pois,&manifest.geolines,&manifest.geolines,&manifest.skeleton};   // 6 = droads (style 66), 7 = traffic: never parsed from the log here
     for (std::size_t layer=0;layer<coverageLayers;++layer) {
         int z;std::uint32_t x,y;
         if (apple::resourceTile(*sets[layer],region.z,region.x,region.y,z,x,y)) out[layer].push_back({z,x,y});

@@ -76,6 +76,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setMarkingsVi
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setOblique(JNIEnv*, jobject, jboolean enabled) {
     iosmaps::core::setOblique(enabled == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setTraffic(JNIEnv*, jobject, jboolean on) {
+    iosmaps::core::setTraffic(on == JNI_TRUE);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setSatellite(JNIEnv*, jobject, jboolean enabled) {
     iosmaps::core::setSatellite(enabled == JNI_TRUE);
 }

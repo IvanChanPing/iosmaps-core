@@ -17,6 +17,7 @@
 #include "net.hpp"
 #include "scene.hpp"
 #include "style.hpp"
+#include "traffic.hpp"
 #include "vk_renderer.hpp"
 #include "vmp4.hpp"
 #include <android/configuration.h>
@@ -77,7 +78,7 @@ constexpr std::size_t kRawStoreLimit = 512;
 constexpr int kLocalThreads = 2;
 constexpr std::uint64_t kDiskBudget = 256ull << 20;
 constexpr double kUploadBudgetMs = 6.0;
-constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20, 4u << 20, 40u << 20}; // base,roads,detail,buildings,points,geolines (OURS: 4 MB),droads (= roads); shared artwork lives in text budget
+constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20, 4u << 20, 40u << 20, 12u << 20}; // base,roads,detail,buildings,points,geolines (OURS: 4 MB),droads (= roads),traffic (OURS); shared artwork lives in text budget
 
 using Clock = std::chrono::steady_clock;
 double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -139,6 +140,7 @@ struct Entry {
     bool waiting = false;            // wanted while not on screen, since wantedSince (time-to-shown log)
     Clock::time_point wantedSince{};
     std::uint32_t builds = 0;        // geometry builds of this tile in this process (should never exceed 1)
+    Clock::time_point dueAt{};       // traffic only: when its live speeds are old, or when to try again after a failure
 };
 std::map<TileId, Entry> store;
 // Purpose: capture immutable visited font variants on the render thread, never read a mutable text slot on a worker.
@@ -166,6 +168,13 @@ std::vector<Built> built;          // results waiting for the render thread
 void groundWorker();               // globe ground worker (item 5), defined after globeDataTiles; started by load()
 void landmarkWorker();             // 3D landmark model worker (item 13), defined after groundWorker; started by load()
 void satelliteWorker();            // satellite imagery worker, defined after landmarkWorker; started by load()
+void trafficWorker();              // live traffic (layer 7), defined before load(); started by load(), idle until the Traffic switch is on
+constexpr std::uint8_t kTrafficLayer = 7;
+constexpr auto kTrafficLife = std::chrono::seconds(120);   // Apple: lifetime of the style-12 tileset in the manifest
+constexpr auto kTrafficRetry = std::chrono::seconds(15);   // OURS: pause after a failed traffic tile
+std::atomic<bool> trafficOn{false};
+std::vector<Job> trafficJobs;                              // under mutex, like netJobs
+Clock::time_point trafficDue = Clock::time_point::max();   // under mutex: the next visible traffic tile that needs new speeds
 std::string cacheDir;              // <app cache>/tiles; empty = disk cache off. Set in start() before any worker exists.
 // Per-second pipeline counters (guarded by mutex; the render thread logs and resets them).
 struct Counters {
@@ -329,7 +338,7 @@ const char* layerName(std::uint8_t layer) { return kMeshLayerNames[layer]; }
 // has empty coverage when absent. Verification: Actions requests, per-layer disk reuse and detail tour counters.
 const apple::Tileset& tilesetFor(const apple::Manifest& svc, std::uint8_t layer) {
     return layer == 0 ? svc.base : layer == 1 ? svc.roads : layer == 2 ? svc.detail : layer == 3 ? svc.buildings :
-           layer == 4 ? svc.pois : svc.geolines;
+           layer == 4 ? svc.pois : layer == kTrafficLayer ? svc.skeleton : svc.geolines;
 }
 std::string tileName(const TileId& id) {
     char t[64];
@@ -345,7 +354,7 @@ bool sameContent(const apple::Manifest& a, const apple::Manifest& b) {
     const auto same = [](const apple::Tileset& x, const apple::Tileset& y) {
         return x.style == y.style && x.version == y.version && x.endpoint == y.endpoint && x.query == y.query;
     };
-    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && a.stylesheetSha1 == b.stylesheetSha1;
+    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && same(a.skeleton,b.skeleton) && a.stylesheetSha1 == b.stylesheetSha1;
 }
 
 // Fetches the manifest (and the stylesheet when its digest changed) and publishes them; load thread only.
@@ -414,7 +423,7 @@ std::uint64_t fnv1a(const std::string& s) {
 // Built-tile file of this tile for the current manifest version + stylesheet (a new version or sheet = new name; old files
 // age out by the LRU trim). Empty when the disk cache is off.
 std::string meshPath(const TileId& id, const apple::Manifest& svc) {
-    if (cacheDir.empty()) return {};
+    if (cacheDir.empty() || id.layer == kTrafficLayer) return {};   // live speeds are never saved
     const apple::Tileset& set = tilesetFor(svc, id.layer);
     std::string key = set.endpoint + ":" + set.query + ":" + set.version + ":" + std::to_string(set.style) + ":";
     for (const auto b : svc.stylesheetSha1) { char t[3]; std::snprintf(t, sizeof t, "%02x", b); key += t; }
@@ -877,7 +886,7 @@ void localWorker(bool textOnly) {
                 continue;
             }
             if (job.work == Work::Restyle) {
-                StyledTile styled = styleMesh(*job.style, zoom);
+                StyledTile styled = job.id.layer == kTrafficLayer ? traffic::style(*job.style, zoom) : styleMesh(*job.style, zoom);
                 {
                     std::lock_guard<std::mutex> l(mutex);
                     ++counters.restyles;
@@ -989,6 +998,7 @@ void load() {
         for (int i = 0; i < kLocalThreads; ++i) std::thread(localWorker, i == kLocalThreads - 1).detach();
         for (int i = 0; i < kGroundThreads; ++i) std::thread(groundWorker).detach();   // globe ground (item 5), idle until wanted
         std::thread(landmarkWorker).detach(); // 3D landmarks (item 13), idle until a tilted frame places a landmark
+        for (int i = 0; i < 2; ++i) std::thread(trafficWorker).detach();   // own threads: a slow traffic answer never delays the map
         std::thread(satelliteWorker).detach(); // satellite mode imagery: two fetch/decode workers (OURS; old app used 4)
         std::thread(satelliteWorker).detach();
         diag::log("tile workers started count=%d local=%d disk cache=%s", kFetchThreads, kLocalThreads,
@@ -1034,7 +1044,7 @@ std::vector<TileKey> sourceKeys(const apple::Tileset& set,std::uint8_t layer,con
                 int z;std::uint32_t rx,ry;if(apple::resourceTile(set,15,x,y,z,rx,ry)&&z==15)out.push_back({z,rx,ry});}}
         if(!out.empty())return out;
     }
-    int z;std::uint32_t x,y;if(apple::resourceTile(set,cell.z,cell.x,cell.y,z,x,y))out.push_back({z,x,y});return out;
+    int z;std::uint32_t x,y;if(apple::resourceTile(set,cell.z,cell.x,cell.y,z,x,y)&&(layer!=kTrafficLayer||z>=8))out.push_back({z,x,y});return out;   // live speeds start at zoom 8
 }
 // iOS raised roads (terrain-on step 2, 2026-12-20): in a flat-map cell where street detail (layer 2) is demanded, the roads
 // come from layer 6 (style-66 DaVinci centre-line roads with heights and road labels, mesh.cpp buildDaVinciRoadMesh)
@@ -1133,6 +1143,123 @@ std::uint32_t detailGround(const apple::Manifest& svc, const TileKey& key) {
     std::uint32_t cx, cy; coverage61::cellOf(*plane, 7, tx, ty, wx, wy, cx, cy);
     return plane->at(cx, cy) ? 1u : 0u;
 }
+// ---- live traffic (owner item 8) ----------------------------------------------------------------------------------------
+// One traffic tile needs three Apple tiles: the skeleton (style 22, this layer's own key), the road tile it counts roads in (same
+// z/x/y: style 20, or style 66 with heights where the raised street map is drawn, so the lines lie on the roads we draw) and the
+// live speeds above it (style 12, zoom 12, or 8 below that). Skeleton and roads stay in memory: a refresh only downloads the speeds.
+struct TrafficSource { Raw roads, skeleton; bool raised = false; std::uint64_t used = 0; };
+struct LiveSpeeds { Raw raw; Clock::time_point at; };
+std::mutex trafficMutex;                             // the two maps
+std::mutex trafficLiveGate;                          // one download per live tile: up to 64 traffic tiles share it
+std::map<TileKey, TrafficSource> trafficSources;
+std::map<TileKey, LiveSpeeds> trafficLive;
+constexpr std::size_t kTrafficSources = 48;          // OURS: road + skeleton tiles kept
+void trafficWorker() {
+    pthread_setname_np(pthread_self(), "core-traffic");
+    struct Stop { bool refused; std::string why; };   // no tile this time (why empty = no longer wanted)
+    for (;;) {
+        Job job;
+        std::shared_ptr<const apple::Manifest> svc;
+        std::shared_ptr<const style::Sheet> styles;
+        {
+            std::unique_lock<std::mutex> l(mutex);
+            changed.wait(l, [] { return !trafficJobs.empty() && service && sheet && !manifestRefreshWanted; });
+            const auto next = takeBestJob(trafficJobs, dropStale, rankOf);
+            if (!next) continue;
+            job = *next; svc = service; styles = sheet;
+        }
+        const TileKey key = job.id.key;
+        const auto cancelled = [id = job.id] {
+            if (!trafficOn.load()) return true;
+            std::lock_guard<std::mutex> l(mutex);
+            const auto it = store.find(id);
+            return id.revision != serviceRevision || it == store.end() || it->second.lastWanted + 2 < renderFrame;
+        };
+        const auto get = [&](const apple::Tileset& set, const TileKey& k) -> Raw {
+            const auto request = apple::tileRequest(set, k.z, int(k.x), int(k.y));
+            char what[64];
+            std::snprintf(what, sizeof what, "traffic %d/%u/%u style %d", k.z, k.x, k.y, set.style);
+            auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, cancelled);
+            if (r.cancelled) throw Stop{false, {}};
+            if (r.status != 200) throw Stop{refusedStatus(r.status), std::string(what) + " HTTP " + std::to_string(r.status) + " " + r.error};
+            return std::make_shared<const std::vector<std::uint8_t>>(std::move(r.body));
+        };
+        const auto finish = [&](Clock::time_point due, bool failed) {   // no mesh to hand over
+            std::lock_guard<std::mutex> l(mutex);
+            Entry& e = store[job.id];
+            e.work = Work::None; e.failed = failed; e.dueAt = due; dirty = true;
+        };
+        const auto t0 = Clock::now();
+        try {
+            TrafficSource src;
+            {
+                std::lock_guard<std::mutex> l(trafficMutex);
+                if (const auto it = trafficSources.find(key); it != trafficSources.end()) src = it->second;
+            }
+            const auto serves = [&](const apple::Tileset& set) {
+                int z; std::uint32_t x, y;
+                return apple::resourceTile(set, key.z, key.x, key.y, z, x, y) && z == key.z;
+            };
+            const bool known = src.skeleton != nullptr;
+            if (!known) {
+                src.raised = serves(svc->detail) && serves(svc->geolines) && detailGround(*svc, key) == 1;   // the daVinciRoads rule
+                src.skeleton = get(svc->skeleton, key);
+                src.roads = get(src.raised ? svc->geolines : svc->roads, key);
+            }
+            const int lz = key.z >= 12 ? 12 : 8;
+            const TileKey up{lz, key.x >> (key.z - lz), key.y >> (key.z - lz)};
+            LiveSpeeds live;
+            {
+                std::lock_guard<std::mutex> gate(trafficLiveGate);
+                { std::lock_guard<std::mutex> l(trafficMutex); if (const auto it = trafficLive.find(up); it != trafficLive.end()) live = it->second; }
+                if (!live.raw || Clock::now() - live.at >= kTrafficLife) {
+                    live = {get(svc->traffic, up), Clock::now()};
+                    std::lock_guard<std::mutex> l(trafficMutex);
+                    for (auto it = trafficLive.begin(); it != trafficLive.end();) it = live.at - it->second.at >= kTrafficLife ? trafficLive.erase(it) : std::next(it);
+                    trafficLive[up] = live;
+                }
+            }
+            auto strokes = traffic::join(decodeVectorTile(src.roads->data(), src.roads->size(), unsigned(key.z)).lines, *src.skeleton, *live.raw);
+            // The skeleton counts roads in the style-20 tile; style 66 has the same list at zoom 14-15 (checked) but not at 12.
+            if (!known && src.raised && strokes.misfits * 10 > strokes.list.size()) {
+                diag::log("traffic %d/%u/%u: %zu pieces do not fit the raised roads, using the flat ones", key.z, key.x, key.y, strokes.misfits);
+                src.raised = false;
+                src.roads = get(svc->roads, key);
+                strokes = traffic::join(decodeVectorTile(src.roads->data(), src.roads->size(), unsigned(key.z)).lines, *src.skeleton, *live.raw);
+            }
+            if (!strokes.readable) throw Stop{false, "traffic tile not readable"};
+            {
+                static std::uint64_t uses = 0;   // under trafficMutex
+                std::lock_guard<std::mutex> l(trafficMutex);
+                src.used = ++uses;
+                trafficSources[key] = src;
+                while (trafficSources.size() > kTrafficSources)
+                    trafficSources.erase(std::min_element(trafficSources.begin(), trafficSources.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; }));
+            }
+            auto mesh = std::make_shared<TileMesh>(buildStrokeMesh(kTrafficLayer, styles, strokes.xy, strokes.z, traffic::runs(strokes)));
+            const int zoom = [] { const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
+            auto styled = traffic::style(*mesh->style, zoom);
+            diag::log("traffic tile %d/%u/%u lines=%zu misfits=%zu raised=%d drawn looks=%zu zoom=%d speeds age=%.0fs refresh=%d ms=%.0f", key.z, key.x, key.y,
+                      strokes.list.size(), strokes.misfits, strokes.z.empty() ? 0 : 1, styled.batches.size(), zoom,
+                      std::chrono::duration<double>(Clock::now() - live.at).count(), known ? 1 : 0, msSince(t0));
+            {
+                std::lock_guard<std::mutex> l(mutex);
+                store[job.id].dueAt = live.at + kTrafficLife;
+                auto style = mesh->style;
+                built.push_back({job.id, Work::Build, std::move(mesh), std::move(style), zoom, std::move(styled.batches), true});
+                dirty = true;
+            }
+        } catch (const Stop& s) {
+            if (!s.why.empty()) diag::log("%s", s.why.c_str());
+            if (s.refused) { std::lock_guard<std::mutex> l(mutex); manifestRefreshWanted = true; }
+            finish(s.why.empty() ? Clock::time_point{} : Clock::now() + kTrafficRetry, !s.why.empty());
+        } catch (const std::exception& ex) {
+            diag::log("ERROR traffic %d/%u/%u: %s", key.z, key.x, key.y, ex.what());
+            finish(Clock::now() + kTrafficRetry, true);
+        }
+        changed.notify_all();
+    }
+}
 bool daVinciRoads(const apple::Manifest& svc,const TileKey& cell,const CameraState& cam,bool globe){
     if(globe||sourceKeys(svc.detail,2,cell,cam).empty()||sourceKeys(svc.geolines,6,cell,cam).empty())return false;
     if(svc.detailCoverage.endpoint.empty())return true;   // manifest without style 61: older tile-presence rule
@@ -1151,7 +1278,7 @@ void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& r
     // Layer 5 (globe latitude lines) is wanted only while the globe is drawn.
     // Layer 1 (style-20 roads) or layer 6 (style-66 DaVinci roads), never both, per daVinciRoads.
     const bool dv=daVinciRoads(svc,key,cam,sphere);   // sphere = the real globe; the 3D-button view uses layer 6 too
-    for(std::uint8_t layer=0;layer<kMeshLayers;++layer)if((layer!=5||globe)&&(layer==1?!dv:layer==6?dv:true))
+    for(std::uint8_t layer=0;layer<kMeshLayers;++layer)if((layer!=5||globe)&&(layer!=kTrafficLayer||trafficOn.load())&&(layer==1?!dv:layer==6?dv:true))
         wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
     CoverageMask required;required.set(0);required.set(dv?6:1);
     const auto plan=planCoverage(key,wanted,required,[&](const CoverageSource& source){
@@ -1705,6 +1832,7 @@ void renderLoop() {
                     diag::log("coverage base pct=%.4f roads pct=%.4f lost still px=%.3f revision=%llu pending=%zu touch=%d idle=1",
                               coveragePct[0], coveragePct[1], lostPixels, static_cast<unsigned long long>(committedRevision),
                               lastPending, touching.load() ? 1 : 0);
+                if (trafficOn.load() && Clock::now() >= trafficDue) { trafficDue = Clock::time_point::max(); dirty = true; }   // plan a frame: it asks for new speeds
                 continue;
             }
             newWindow = pendingWindow; pendingWindow = nullptr;
@@ -2220,7 +2348,7 @@ void renderLoop() {
                 const auto& e = store[b.id];
                 stale = b.id.revision != revision || (!visibleNow(b.id) && e.lastWanted + 2 < renderFrame);
             }
-            if (stale || (b.mesh && renderer->hasTile(b.id))) {
+            if (stale || (b.mesh && b.id.layer != kTrafficLayer && renderer->hasTile(b.id))) {   // new speeds replace the tile on screen
                 if (b.diskSaved) rawDone.push_back(b.id);
                 finished.push_back(b.id);
                 pendingUploads.pop_front();
@@ -2267,6 +2395,7 @@ void renderLoop() {
             for (const auto& k : data) dvCells.push_back(daVinciRoads(*svc, k, cam, globeOn && globeSplined));
             for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer) {
                 if (layer == 5 && !globeOn) continue;   // globe latitude lines: requested only while the globe is drawn
+                if (layer == kTrafficLayer && !trafficOn.load()) continue;
                 const apple::Tileset& set = tilesetFor(*svc, layer);
                 for (std::size_t c = 0; c < data.size(); ++c) {
                     const auto& k = data[c];
@@ -2360,6 +2489,8 @@ void renderLoop() {
             // Timing owns current visible demand only: never coarse prefetch, time away from the view, or pause time.
             for(auto& [id,e]:store)if(!nowCover.count(id))e.waiting=false;
             bool queued = false;
+            trafficDue = Clock::time_point::max();
+            const auto trafficNow = Clock::now();
             for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer) {
                 std::vector<TileKey> demand = cov.blankRegions ? coarse[layer] : wanted[layer];
                 const auto& tail = cov.blankRegions ? wanted[layer] : coarse[layer];
@@ -2373,6 +2504,13 @@ void renderLoop() {
                     e.lastWanted = renderFrame;
                     e.rank = i;
                     const bool onGpu = renderer->hasTile(id);
+                    if (layer == kTrafficLayer && e.work == Work::None) {   // first load, new speeds every 2 minutes, retry after a failure
+                        if (trafficNow >= e.dueAt || (!onGpu && !e.failed)) {
+                            e.work = Work::Fetch; e.failed = false;
+                            trafficJobs.push_back({id, Work::Fetch, -1, nullptr});
+                            queued = true;
+                        } else trafficDue = std::min(trafficDue, e.dueAt);
+                    }
                     if (onGpu) {
                         const int labelZoom=std::clamp(int(std::floor(cam.zoom + cam.zoomShift)),0,23);
                         if (auto owner = renderer->styleOf(id); owner && !owner->labels.empty() &&
@@ -2395,7 +2533,7 @@ void renderLoop() {
                                 }
                                 break;
                             }
-                    } else if (e.work == Work::None && !e.failed) {
+                    } else if (layer != kTrafficLayer && e.work == Work::None && !e.failed) {
                         if (e.raw) { e.work = Work::Build; localJobs.push_back({id, Work::Build, -1, nullptr}); }
                         else if (!e.diskMiss && !cacheDir.empty()) { e.work = Work::Load; localJobs.push_back({id, Work::Load, -1, nullptr}); }
                         else { e.work = Work::Fetch; netJobs.push_back({id, Work::Fetch, -1, nullptr}); }
@@ -3172,6 +3310,11 @@ void setMarkingsVisible(bool visible) {
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map markings visible=%d",visible?1:0);
     changed.notify_all();
+}
+void setTraffic(bool on) {
+    if (trafficOn.exchange(on) == on) return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    diag::log("map traffic enabled=%d",on?1:0);changed.notify_all();
 }
 void setSatellite(bool enabled) {
     if (satelliteMode.exchange(enabled) == enabled) return;

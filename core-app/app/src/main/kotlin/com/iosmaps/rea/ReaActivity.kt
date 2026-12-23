@@ -246,14 +246,15 @@ abstract class ReaActivity : ComponentActivity() {
     }
 
     /** Map Modes -> iOS Maps Core: Satellite = Core satellite imagery; Explore/Transit/Driving = Core's normal map
-     *  (Core has no transit-emphasis style or traffic layer yet; the Labels switch has no Core equivalent yet). */
+     *  with Apple's live traffic lines when the Traffic switch is on (Core has no transit-emphasis style yet; the Labels switch has no Core equivalent yet). */
     private fun applyMapMode() {
         val map = googleMap ?: return
         com.iosmaps.core.NativeCore.setSatellite(mapMode == MapMode.Satellite)
         map.mapType = if (mapMode == MapMode.Satellite) GoogleMap.MAP_TYPE_SATELLITE else GoogleMap.MAP_TYPE_NORMAL
+        com.iosmaps.core.NativeCore.setTraffic(trafficOn)
         map.isTrafficEnabled = trafficOn
         applyAppearance()
-        DiagLog.post("applyMapMode ${mapMode.name} satellite=${mapMode == MapMode.Satellite} traffic=$trafficOn(no core layer) labels=$labelsOn(no core switch)")
+        DiagLog.post("applyMapMode ${mapMode.name} satellite=${mapMode == MapMode.Satellite} traffic=$trafficOn labels=$labelsOn(no core switch)")
     }
 
     /** Profile appearance: the REA chrome follows MapsAppearance; Core's map has no dark style yet (stays light). */

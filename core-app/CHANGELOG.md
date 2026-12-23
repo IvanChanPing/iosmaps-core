@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-23 20:16 — Live traffic: turn on Traffic in Map Modes and the roads show Apple's live speeds, from dark red (slowest) and red to yellow and green, in the iPhone's colours and widths. The lines sit on the road in 3D too and update every 2 minutes. Accident and roadwork icons are not there yet.
 - 2026-12-23 18:53 — The blue route line lies on the road again in 3D instead of under the map. It goes up and down with hills, stays up on bridges, and the line and car arrow no longer look washed out where nothing covers them.
 - 2026-12-23 18:23 — Navigation: the camera now follows the same rules as the iPhone. Its angle changes for turns, U-turns, roundabouts, ramps, highways, curvy roads and arriving, and it zooms so the road ahead and the next turn stay in view.
 - 2026-12-23 17:37 — Live trains: open a line from a station's departures and the next train shows moving on the map, with how long ago it was seen. Tap another departure to follow that one. Only in cities that share train positions (Washington and Boston do, the New York subway does not yet).

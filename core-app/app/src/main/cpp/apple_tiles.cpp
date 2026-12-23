@@ -269,7 +269,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
     m.stylesheetUrl = check.endpoint;
 
     bool haveBase = false, haveRoads = false, haveDetail = false, haveBuildings = false, havePois = false, havePoisV1 = false;
-    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false, haveSatellite = false, haveCoverage = false;
+    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false, haveSatellite = false, haveCoverage = false, haveSkeleton = false, haveTraffic = false;
     m.token = token;
     Tileset poisV1;
     for (const Field& field : records) {
@@ -293,6 +293,8 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
         else if (!havePoles && rec.style == 79) { m.poles = tilesetFrom(rec, 79, token); havePoles = true; }
         else if (!haveModels && rec.style == 59) { m.models = tilesetFrom(rec, 59, token); haveModels = true; }
         else if (!haveCoverage && rec.style == 61) { m.detailCoverage = tilesetFrom(rec, 61, token); haveCoverage = true; }
+        else if (!haveSkeleton && rec.style == 22) { m.skeleton = tilesetFrom(rec, 22, token); haveSkeleton = true; }
+        else if (!haveTraffic && rec.style == 12) { m.traffic = tilesetFrom(rec, 12, token); haveTraffic = true; }
     }
     if (!havePois && havePoisV1) m.pois = poisV1;
     if (!haveBase) throw ServiceError("manifest: no style-1 base tileset");

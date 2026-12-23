@@ -35,8 +35,9 @@ namespace iosmaps::core {
 struct LabelData;
 // 5 = geolines: globe latitude lines (style 66), globe only. 6 = droads: iOS DaVinci centre-line roads (style 66, with
 // heights), used instead of layer 1 (style 20) in flat-map cells where street detail is demanded (core.cpp daVinciRoads).
-inline constexpr std::size_t kMeshLayers = 7;
-inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads"};
+// 7 = traffic: Apple's live speeds on the roads (traffic.hpp), only while the Traffic switch is on; never saved to disk.
+inline constexpr std::size_t kMeshLayers = 8;
+inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic"};
 struct MeshVertex { std::int16_t x, y, nx, ny; };
 static_assert(sizeof(MeshVertex) == 8, "8-byte vertex");
 
@@ -155,6 +156,11 @@ TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::She
 TileMesh buildGeoLineMesh(const VectorTile& lines, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
 // Layer 6: style-66 roads (no key-161 lines) matched with GroundMode 1, per-vertex heights + road labels (kind 6, mesh.cpp).
 TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
+// Ready lines grouped by look, no stylesheet match (live traffic, kind 7): one feature per run, attrs as given, same stroke geometry as roads.
+// xy = tile units (y up), z = metres per point or empty (flat), shapes = point ranges.
+struct StrokeRun { AttrList attrs; std::vector<ShapeRange> shapes; };
+TileMesh buildStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::Sheet> sheet, const std::vector<float>& xy, const std::vector<float>& z,
+                         const std::vector<StrokeRun>& runs);
 // Purpose: retain source13 point anchors/attrs/names once, including unnamed POIs, without a per-tile GPU allocation.
 // Invocation: local worker/cache; contract:4-byte XY and shared source metadata, colored artwork is a shared atlas.
 // Verification: Actions real source13/cache fixture and actual POI submission counters/screenshots.

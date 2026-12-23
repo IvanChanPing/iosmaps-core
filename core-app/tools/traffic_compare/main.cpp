@@ -1,6 +1,7 @@
 // traffic_compare — box tool: joins one Apple traffic tile set with the app's own code and prints the strokes as
 // "speed side roadType lat,lon lat,lon ...". Usage: traffic_compare z x y roads.bin skeleton.bin live.bin
 #include "traffic.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +15,10 @@ int main(int n, char** a) {
     const auto roads = read(a[4]);
     const auto tile = decodeVectorTile(roads.data(), roads.size(), unsigned(z));
     const auto s = traffic::join(tile.lines, read(a[5]), read(a[6]));
-    std::fprintf(stderr, "readable=%d strokes=%zu misfits=%zu curved=%d\n", s.readable, s.list.size(), s.misfits, !tile.lines.origin.empty());
+    float lo = 0, hi = 0;
+    for (std::size_t i = 0; i < s.z.size(); ++i) { lo = i ? std::min(lo, s.z[i]) : s.z[i]; hi = i ? std::max(hi, s.z[i]) : s.z[i]; }
+    std::fprintf(stderr, "readable=%d strokes=%zu misfits=%zu curved=%d heights=%zu of %zu points, %.1f to %.1f m\n", s.readable, s.list.size(), s.misfits,
+                 !tile.lines.origin.empty(), s.z.size(), s.xy.size() / 2, lo, hi);
     for (const auto& t : s.list) {
         std::printf("%u %u %u", t.speed, t.side, t.roadType);
         for (auto i = t.first; i < t.first + t.count; ++i)

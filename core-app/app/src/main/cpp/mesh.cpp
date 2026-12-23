@@ -434,6 +434,49 @@ TileMesh buildAreaMesh(const VectorTile& base, std::shared_ptr<const style::Shee
 }
 
 namespace {
+// One line (xy pairs, pz = metres per point or null) as two vertices per point with miter joins; repeated points are dropped.
+void appendStroke(TileMesh& m, const float* p, const float* pz, std::uint32_t count, std::vector<float>& pts, std::vector<float>& nrm,
+                  std::vector<float>& zs) {
+    pts.clear(); zs.clear();
+    for (std::uint32_t i = 0; i < count; ++i) {   // drop repeated points (zero-length segments)
+        if (pts.size() >= 2 && pts[pts.size() - 2] == p[2 * i] && pts.back() == p[2 * i + 1]) continue;
+        pts.push_back(p[2 * i]); pts.push_back(p[2 * i + 1]);
+        if (pz) zs.push_back(pz[i]);
+    }
+    const std::size_t n = pts.size() / 2;
+    if (n < 2) return;
+    nrm.assign(2 * (n - 1), 0.f);   // left normal of each segment
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        const float dx = pts[2 * i + 2] - pts[2 * i], dy = pts[2 * i + 3] - pts[2 * i + 1];
+        const float len = std::sqrt(dx * dx + dy * dy);
+        nrm[2 * i] = len > 0 ? -dy / len : 0; nrm[2 * i + 1] = len > 0 ? dx / len : 0;
+    }
+    const auto first = static_cast<std::uint32_t>(m.vertices.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        float mx, my;
+        if (i == 0) { mx = nrm[0]; my = nrm[1]; }
+        else if (i + 1 == n) { mx = nrm[2 * i - 2]; my = nrm[2 * i - 1]; }
+        else {
+            // Miter: bisector of the two segment normals, lengthened so the stroke keeps its width; limit 2.
+            const float ax = nrm[2 * i - 2], ay = nrm[2 * i - 1], bx = nrm[2 * i], by = nrm[2 * i + 1];
+            const float sx = ax + bx, sy = ay + by, sl = std::sqrt(sx * sx + sy * sy);
+            if (sl < 1e-4f) { mx = bx; my = by; }   // hairpin: no usable bisector
+            else {
+                const float ux = sx / sl, uy = sy / sl, d = std::max(ux * bx + uy * by, 0.5f);
+                mx = ux / d; my = uy / d;
+            }
+        }
+        pushVertex(m, pts[2 * i], pts[2 * i + 1], mx, my);
+        if (pz) pushHeight(m, zs[i]);
+        pushVertex(m, pts[2 * i], pts[2 * i + 1], -mx, -my);
+        if (pz) pushHeight(m, zs[i]);
+    }
+    for (std::uint32_t i = 0; i + 1 < n; ++i) {
+        const std::uint32_t a = first + 2 * i;   // a = left, a+1 = right, a+2 / a+3 = next point
+        for (const std::uint32_t k : {a, a + 1, a + 2, a + 2, a + 1, a + 3}) m.indices.push_back(k);
+        ++m.segments;
+    }
+}
 // Purpose: share the existing compact two-vertices-per-point stroke builder between styles 1 and 20.
 // Invocation: buildAreaMesh/buildRoadMesh once per source generation. Contract: caller fixes quantization first;
 // casing/fill reuse the same topology, zero-length points and miter rules are unchanged. No uploads or zoom rebuilds.
@@ -454,45 +497,7 @@ void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, con
             const auto& r = layer.shapes[s];
             const float* p = layer.xy.data() + 2 * std::size_t{r.start};
             const float* pz = withHeights ? layer.z.data() + r.start : nullptr;
-            pts.clear(); zs.clear();
-            for (std::uint32_t i = 0; i < r.count; ++i) {   // drop repeated points (zero-length segments)
-                if (pts.size() >= 2 && pts[pts.size() - 2] == p[2 * i] && pts.back() == p[2 * i + 1]) continue;
-                pts.push_back(p[2 * i]); pts.push_back(p[2 * i + 1]);
-                if (pz) zs.push_back(pz[i]);
-            }
-            const std::size_t n = pts.size() / 2;
-            if (n < 2) continue;
-            nrm.assign(2 * (n - 1), 0.f);   // left normal of each segment
-            for (std::size_t i = 0; i + 1 < n; ++i) {
-                const float dx = pts[2 * i + 2] - pts[2 * i], dy = pts[2 * i + 3] - pts[2 * i + 1];
-                const float len = std::sqrt(dx * dx + dy * dy);
-                nrm[2 * i] = len > 0 ? -dy / len : 0; nrm[2 * i + 1] = len > 0 ? dx / len : 0;
-            }
-            const auto first = static_cast<std::uint32_t>(m.vertices.size());
-            for (std::size_t i = 0; i < n; ++i) {
-                float mx, my;
-                if (i == 0) { mx = nrm[0]; my = nrm[1]; }
-                else if (i + 1 == n) { mx = nrm[2 * i - 2]; my = nrm[2 * i - 1]; }
-                else {
-                    // Miter: bisector of the two segment normals, lengthened so the stroke keeps its width; limit 2.
-                    const float ax = nrm[2 * i - 2], ay = nrm[2 * i - 1], bx = nrm[2 * i], by = nrm[2 * i + 1];
-                    const float sx = ax + bx, sy = ay + by, sl = std::sqrt(sx * sx + sy * sy);
-                    if (sl < 1e-4f) { mx = bx; my = by; }   // hairpin: no usable bisector
-                    else {
-                        const float ux = sx / sl, uy = sy / sl, d = std::max(ux * bx + uy * by, 0.5f);
-                        mx = ux / d; my = uy / d;
-                    }
-                }
-                pushVertex(m, pts[2 * i], pts[2 * i + 1], mx, my);
-                if (pz) pushHeight(m, zs[i]);
-                pushVertex(m, pts[2 * i], pts[2 * i + 1], -mx, -my);
-                if (pz) pushHeight(m, zs[i]);
-            }
-            for (std::uint32_t i = 0; i + 1 < n; ++i) {
-                const std::uint32_t a = first + 2 * i;   // a = left, a+1 = right, a+2 / a+3 = next point
-                for (const std::uint32_t k : {a, a + 1, a + 2, a + 2, a + 1, a + 3}) m.indices.push_back(k);
-                ++m.segments;
-            }
+            appendStroke(m, p, pz, r.count, pts, nrm, zs);
         }
         f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
         if (f.indexCount) st.features.push_back(f);
@@ -507,6 +512,30 @@ TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::She
     Interner interner;
     appendRoadGeometry(m, *st, roads.lines, *sheet, orderZoom, interner, m);
     appendLabels(m, *st, roads.lines, roads.roadLabels, false, interner);
+    finishMesh(m, std::move(st), interner);
+    return m;
+}
+
+TileMesh buildStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::Sheet> sheet, const std::vector<float>& xy, const std::vector<float>& z,
+                         const std::vector<StrokeRun>& runs) {
+    TileMesh m;
+    auto st = newStyle(kind, std::move(sheet));
+    setQuant(m, xy);
+    float maxMetres = 0;
+    for (float v : z) maxMetres = std::max(maxMetres, std::abs(v));
+    if (!std::isfinite(maxMetres) || maxMetres > 1e5f || (!z.empty() && z.size() * 2 != xy.size())) throw style::StyleError("strokes: invalid height");
+    if (!z.empty()) m.heightMetres = std::max(1.f, maxMetres);
+    Interner interner;
+    std::vector<float> pts, nrm, zs;
+    for (const auto& run : runs) {
+        MeshFeature f;
+        f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
+        f.attrs = interner.of(run.attrs); f.source = m.featuresIn++;
+        for (const auto& r : run.shapes)
+            appendStroke(m, xy.data() + 2 * std::size_t{r.start}, z.empty() ? nullptr : z.data() + r.start, r.count, pts, nrm, zs);
+        f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
+        if (f.indexCount) st->features.push_back(f);
+    }
     finishMesh(m, std::move(st), interner);
     return m;
 }

@@ -5,7 +5,8 @@
 //! Rules from VectorKit 24B156: md::buildTrafficMesh 0x1b6babda4 (which stretches, gaps keep the piece's own class, class 4 = nothing),
 //! TrafficUtilities::buildStartOffset 0x1b6bad970 (cutting by length), roadFeatureMapOriginalToEvaluatedIndex 0x1b6bae1e4 (curves:
 //! traffic counts the road's original points, the drawn line has more).
-//! Not here: the sideways offset between the two directions, incidents.
+//! Not here: the sideways offset between the two directions (only style-66 zoom 14 tiles carry it), incidents.
+//! `look` is the paint: Apple's "Traffic-Off-Route" styles for the light map (stylesheet 58552, properties 90..93 colour, 94 width).
 use crate::traffic::{flows, pieces, Flow, Piece};
 use std::collections::HashMap;
 
@@ -16,16 +17,17 @@ pub struct Range { pub first: u32, pub count: u32 }
 
 /// The map tile's roads. `sections` are ranges of points, `roads` ranges of sections. `origin` is empty for tiles without curves; else, per
 /// original point (`origin_sections` like `sections`), the number of the drawn point inside its section where it ended up.
-pub struct Roads<'a> { pub xy: &'a [f32], pub sections: &'a [Range], pub roads: &'a [Range], pub origin: &'a [u32], pub origin_sections: &'a [Range] }
+/// `z`: one height in metres per point, or empty (flat).
+pub struct Roads<'a> { pub xy: &'a [f32], pub z: &'a [f32], pub sections: &'a [Range], pub roads: &'a [Range], pub origin: &'a [u32], pub origin_sections: &'a [Range] }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stroke { pub class: u32, pub side: u32, pub road: u32, pub points: Range }
 
 #[derive(Default)]
-pub struct Strokes { pub xy: Vec<f32>, pub list: Vec<Stroke> }
+pub struct Strokes { pub xy: Vec<f32>, pub z: Vec<f32>, pub list: Vec<Stroke> }
 
-type Pt = (f32, f32);
+type Pt = (f32, f32, f32);   // x, y, height
 
 fn range<T>(list: &[T], r: Range) -> Option<&[T]> { let a = r.first as usize; list.get(a..a.checked_add(r.count as usize)?) }
 fn dist(a: Pt, b: Pt) -> f32 { (b.0 - a.0).hypot(b.1 - a.1) }
@@ -35,7 +37,7 @@ fn at(line: &[Pt], t: f32) -> Pt {
     let i = (t.max(0.0) as usize).min(line.len() - 1);
     let (a, b) = (line[i], line[(i + 1).min(line.len() - 1)]);
     let f = t - i as f32;
-    (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
+    (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f)
 }
 
 /// The line from position a to position b, backwards when b < a.
@@ -90,8 +92,10 @@ fn draw(p: &Piece, live: &[Flow], roads: &Roads, out: &mut Strokes) -> Option<()
     let road = *roads.roads.get(p.road as usize)?;
     if p.section >= road.count { return None; }
     let section = (road.first + p.section) as usize;
-    let line: Vec<Pt> = range(roads.xy, { let r = *roads.sections.get(section)?; Range { first: r.first.checked_mul(2)?, count: r.count.checked_mul(2)? } })?
-        .chunks_exact(2).map(|c| (c[0], c[1])).collect();
+    let r = *roads.sections.get(section)?;
+    let mut line: Vec<Pt> = range(roads.xy, Range { first: r.first.checked_mul(2)?, count: r.count.checked_mul(2)? })?
+        .chunks_exact(2).map(|c| (c[0], c[1], 0.0)).collect();
+    if !roads.z.is_empty() { for (p, z) in line.iter_mut().zip(range(roads.z, r)?) { p.2 = *z; } }
     let a = drawn_position(roads, section, &line, p.start)?;
     let b = drawn_position(roads, section, &line, snap(p.start + p.length))?;
     if line.len() < 2 || a.max(b) > (line.len() - 1) as f32 { return None; }
@@ -115,11 +119,12 @@ fn draw(p: &Piece, live: &[Flow], roads: &Roads, out: &mut Strokes) -> Option<()
         if e <= s { continue; }
         let first = (out.xy.len() / 2) as u32;
         for q in cut(&piece, position(s), position(e)) {
-            if out.xy.len() as u32 / 2 > first && dist((out.xy[out.xy.len() - 2], out.xy[out.xy.len() - 1]), q) == 0.0 { continue; }
+            if out.xy.len() as u32 / 2 > first && dist((out.xy[out.xy.len() - 2], out.xy[out.xy.len() - 1], 0.0), q) == 0.0 { continue; }
             out.xy.extend([q.0, q.1]);
+            if !roads.z.is_empty() { out.z.push(q.2); }
         }
         let count = (out.xy.len() / 2) as u32 - first;
-        if count < 2 { out.xy.truncate(2 * first as usize); continue; }
+        if count < 2 { out.xy.truncate(2 * first as usize); out.z.truncate(first as usize); continue; }
         out.list.push(Stroke { class, side: p.side, road: p.road, points: Range { first, count } });
     }
     Some(())
@@ -137,10 +142,36 @@ pub fn join(skeleton: &[u8], live: &[u8], roads: &Roads) -> Option<(Strokes, usi
     Some((out, misfits))
 }
 
-/// Map tile roads as C++ hands them over (ShapeLayer: xy, shapes, features).
+// Line width in points per whole zoom 0..23: {flat map, raised streets} x {local, arterial, highway}.
+const WIDTHS: [[[f32; 24]; 3]; 2] = [
+    [[2., 2., 2., 2., 2., 2., 2., 2., 2., 2., 0., 0., 2., 3., 3., 3., 4., 6., 10., 15., 20., 25., 33., 33.],
+     [1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 2., 3., 3., 4., 7., 10., 13., 18., 23., 28., 33., 33.],
+     [2., 2., 2., 2., 2., 2., 2., 2.5, 2.5, 2.8, 2.8, 2.8, 2.8, 2.8, 3., 4., 6.5, 12., 25., 35., 60., 80., 100., 100.]],
+    [[2., 2., 2., 2., 2., 2., 2., 2., 2., 2., 0., 0., 2., 3., 3., 3., 4., 6., 10., 20., 30., 40., 50., 50.],
+     [1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 2., 3., 3., 4., 7., 10., 13., 25., 35., 45., 60., 60.],
+     [2., 2., 2., 2., 2., 2., 2., 2.5, 2.5, 2.8, 2.8, 2.8, 2.8, 2.8, 3., 4., 10., 15., 30., 60., 80., 100., 100., 100.]]];
+
+/// Colour (ARGB) and width in points of a speed class on a road type (Apple road attribute 1); None = Apple draws no traffic there.
+pub fn look(class: u32, road_type: u32, zoom: u32, raised: bool) -> Option<(u32, f32)> {
+    let group = match road_type { 3 | 4 => 0, 5 | 6 => 1, 7..=10 => 2, _ => return None };
+    let argb = *[0xff72_0a23, 0xffe0_0e27, 0xfff7_be14, 0xff31_c456].get(class as usize)?;
+    let width = WIDTHS[raised as usize][group][zoom.min(23) as usize];
+    (width > 0.0).then_some((argb, width))
+}
+/// Colour of a traffic line, 0 = draw nothing; `width` in points.
+/// # Safety
+/// `width` points to one float.
+#[no_mangle]
+pub unsafe extern "C" fn traffic_look(class: u32, road_type: u32, zoom: u32, raised: bool, width: *mut f32) -> u32 {
+    let (argb, w) = look(class, road_type, zoom, raised).unwrap_or((0, 0.0));
+    *width = w;
+    argb
+}
+
+/// Map tile roads as C++ hands them over (ShapeLayer: xy, shapes, features). z = null for a flat tile, else one height per point.
 #[repr(C)]
 pub struct RoadsIn { xy: *const f32, points: usize, sections: *const Range, section_count: usize, roads: *const Range, road_count: usize,
-                     origin: *const u32, origins: usize, origin_sections: *const Range }
+                     origin: *const u32, origins: usize, origin_sections: *const Range, z: *const f32 }
 
 unsafe fn list<'a, T>(p: *const T, n: usize) -> &'a [T] { if p.is_null() || n == 0 { &[] } else { std::slice::from_raw_parts(p, n) } }
 
@@ -150,7 +181,7 @@ unsafe fn list<'a, T>(p: *const T, n: usize) -> &'a [T] { if p.is_null() || n ==
 #[no_mangle]
 pub unsafe extern "C" fn traffic_join(skeleton: *const u8, skeleton_bytes: usize, live: *const u8, live_bytes: usize, roads: *const RoadsIn, misfits: *mut usize) -> *mut Strokes {
     let Some(r) = roads.as_ref() else { return std::ptr::null_mut() };
-    let roads = Roads { xy: list(r.xy, 2 * r.points), sections: list(r.sections, r.section_count), roads: list(r.roads, r.road_count),
+    let roads = Roads { xy: list(r.xy, 2 * r.points), z: list(r.z, r.points), sections: list(r.sections, r.section_count), roads: list(r.roads, r.road_count),
                         origin: list(r.origin, r.origins), origin_sections: if r.origins > 0 { list(r.origin_sections, r.section_count) } else { &[] } };
     match join(list(skeleton, skeleton_bytes), list(live, live_bytes), &roads) {
         Some((s, m)) => { if !misfits.is_null() { *misfits = m; } Box::into_raw(Box::new(s)) }
@@ -160,8 +191,8 @@ pub unsafe extern "C" fn traffic_join(skeleton: *const u8, skeleton_bytes: usize
 /// # Safety
 /// `s` comes from traffic_join; the lists live until traffic_free.
 #[no_mangle]
-pub unsafe extern "C" fn traffic_strokes(s: *const Strokes, xy: *mut *const f32, points: *mut usize, count: *mut usize) -> *const Stroke {
-    *xy = (*s).xy.as_ptr(); *points = (*s).xy.len() / 2; *count = (*s).list.len();
+pub unsafe extern "C" fn traffic_strokes(s: *const Strokes, xy: *mut *const f32, z: *mut *const f32, points: *mut usize, count: *mut usize) -> *const Stroke {
+    *xy = (*s).xy.as_ptr(); *z = if (*s).z.is_empty() { std::ptr::null() } else { (*s).z.as_ptr() }; *points = (*s).xy.len() / 2; *count = (*s).list.len();
     (*s).list.as_ptr()
 }
 /// # Safety
@@ -176,7 +207,7 @@ mod tests {
     fn one(p: Piece, live: &[Flow], origin: &[u32]) -> Option<Strokes> {
         let all = [Range { first: 0, count: 4 }];
         let o = [Range { first: 0, count: origin.len() as u32 }];
-        let roads = Roads { xy: &LINE, sections: &all, roads: &[Range { first: 0, count: 1 }], origin, origin_sections: &o };
+        let roads = Roads { xy: &LINE, z: &[], sections: &all, roads: &[Range { first: 0, count: 1 }], origin, origin_sections: &o };
         let mut out = Strokes::default();
         draw(&p, live, &roads, &mut out).map(|_| out)
     }
@@ -204,6 +235,22 @@ mod tests {
     #[test] fn curves_count_original_points() {
         // Three original points; the middle one's curve starts at drawn point 1. Half way 1 -> 2 is half the drawn length from 100 to 400.
         assert_eq!(xs(&one(piece(0.0, 1.5, 0.0, 1.0, 4), &[flow(0.0, 1.0, 1)], &[0, 1, 3]).unwrap()), [(1, vec![0, 100, 200, 250])]);
+    }
+    #[test] fn heights_are_cut_like_the_line() {
+        let all = [Range { first: 0, count: 4 }];
+        let roads = Roads { xy: &LINE, z: &[10.0, 20.0, 30.0, 50.0], sections: &all, roads: &[Range { first: 0, count: 1 }], origin: &[], origin_sections: &[] };
+        let mut out = Strokes::default();
+        draw(&piece(3.0, -3.0, 0.0, 1.0, 4), &[flow(0.25, 0.625, 1)], &roads, &mut out).unwrap();
+        assert_eq!(out.z.iter().map(|z| z.round() as i32).collect::<Vec<_>>(), [40, 30, 25]);
+        assert_eq!(out.xy.len(), 2 * out.z.len());
+    }
+    #[test] fn paint_follows_apples_table() {
+        assert_eq!(look(0, 3, 16, false), Some((0xff720a23, 4.0)));
+        assert_eq!(look(3, 9, 18, false), Some((0xff31c456, 25.0)));
+        assert_eq!(look(2, 6, 19, true), Some((0xfff7be14, 25.0)));
+        assert_eq!(look(1, 4, 10, false), None);   // local streets have no width at zoom 10-11
+        assert_eq!(look(1, 12, 16, false), None);  // other road types carry no traffic
+        assert_eq!(look(4, 9, 16, false), None);
     }
     #[test] fn a_piece_that_does_not_fit_is_left_out() {
         assert!(one(piece(0.0, 4.0, 0.0, 1.0, 3), &[], &[]).is_none());

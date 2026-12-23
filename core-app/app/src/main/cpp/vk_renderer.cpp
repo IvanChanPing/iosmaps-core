@@ -1413,7 +1413,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Layer 5 (globe latitude lines) draws only on the globe; the flat map never shows it.
             // Items 11/12 near perspective (not splined): detail streets and POIs draw too; buildings (flat solid
             // pipeline) and the globe latitude lines do not.
-            if (globeOn_ ? (globeNearDraw ? item.id.layer == 5 : item.id.layer >= 2 && item.id.layer != 5)
+            if (globeOn_ ? (globeNearDraw ? item.id.layer == 5 : item.id.layer >= 2 && item.id.layer != 5 && item.id.layer != 7)
                          : item.id.layer == 5) continue;
             auto it = tiles_.find(item.id);
             if (it == tiles_.end() || !it->second.buffer || it->second.styled.empty()) continue;
@@ -1744,7 +1744,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         const bool flatTurned=globeNearDraw&&!(buildings3d_&&camera_.tilted());
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.
-        for (std::uint8_t pass = 1; pass <= 5; ++pass) {
+        // 7 = live traffic, over every road pass (kind 7, traffic.cpp); 6 = land cover, drawn above.
+        for (const std::uint8_t pass : {1, 2, 3, 4, 5, 7}) {
             auto& run=run_;run.clear();
             for (const auto& l : live) {
             if(l.item->paintStage!=paintStage)continue;

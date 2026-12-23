@@ -62,6 +62,9 @@ struct Manifest {
     // Optional style 61 (DVem regional detail coverage, zoom 7 only, detail_coverage.hpp): bit1 decides DaVinci (3D city)
     // mode like iOS (item 4, 2026-12-21). Absent = the older tile-presence rule in core.cpp daVinciRoads.
     Tileset detailCoverage;
+    // Optional live traffic: style 22 = which stretches of road carry which road id (same z/x/y as the road tile), style 12 = the speeds
+    // now (zoom 8 and 12 only, lifetime 120 s in the manifest). traffic.hpp joins them. Absent = no traffic lines.
+    Tileset skeleton, traffic;
     std::string token;         // manifest field 30 (asset access-key signing needs the raw value)
     std::size_t tokenBytes = 0;
     // Standard-map stylesheet (resource type 0, "default-<n>.styl", scale 1): <resource base>stylesheet/<name>, unsigned GET,

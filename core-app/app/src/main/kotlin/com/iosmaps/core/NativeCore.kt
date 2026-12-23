@@ -62,6 +62,8 @@ object NativeCore {
     external fun setBuildings3d(on: Boolean)
     // Satellite map mode (Apple style-7 imagery only); restored from preferences like the 3D switch.
     external fun setSatellite(enabled: Boolean)
+    /** Map Modes > Traffic: Apple's live speeds as coloured lines on the roads (not in Satellite). */
+    external fun setTraffic(on: Boolean)
     /** Flyover (item 13c-S2, FlyoverLoader background threads only). Waits up to 1 s for a plan other than [lastId];
      *  returns {planId, wanted keys packed z shl 56 or x shl 28 or y} (keys only when the plan changed). */
     external fun flyoverAwaitPlan(lastId: Long): LongArray
