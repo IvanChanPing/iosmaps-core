@@ -10,7 +10,7 @@
 #include "ground.hpp"
 #include "landmark.hpp"
 #include "flyover.hpp"
-#include "geoid.hpp"
+#include "route_drape.hpp"
 #include "satellite.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
@@ -2451,57 +2451,67 @@ void renderLoop() {
             for (int id : released) renderer->markImageRelease(id);
             MarkFrame mf;
             mf.width = static_cast<float>(cam.widthPx); mf.height = static_cast<float>(cam.heightPx);
-            // Same camera and depth as solid_globe.vert. Vector ground and labels do not
-            // write depth, so only buildings and landmarks can hide the navigation marks.
+            // Same camera and depth as solid_globe.vert. The raised street ground writes depth too,
+            // so marks on it are lifted a little in this test (globe::liftDepth).
             if (globeOn && !satelliteMode && buildings3d.load() && cam.tilted() && cam.zoom > minZoom) {
                 mf.ground = globe::groundDepth(globeView, liftPx);
                 mf.depth = mf.ground.eye[3] > 0;
             }
             const float lineG = renderer->terrainG();   // item 22: route lines follow the raised roads
-            static std::vector<float> lineHeights, drapeMetres;   // render thread only
+            constexpr double kLiftM = 1.5;   // OURS: how far lines and the car stand above the ground in the hidden test only
+            constexpr double kCarHalfDp = 23;   // half the white car disc (NavMapLayer NAV_PUCK_DP 46), before the tilt flattens it
+            const auto ground = lineG > 0 ? renderer->groundSampler() : VkRenderer::GroundSampler{};
+            std::vector<DrapedLine> routes;   // raised lines with Apple heights: the car stands on them
             mf.lines.reserve(lineSnap.size());
             for (const auto& ln : lineSnap) {
                 MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = ln.argb;
                 o.hidden = ln.hidden;
                 const std::size_t n = ln.latLon.size() / 2;
                 // Allow the round cap and antialias fringe to finish outside the viewport.
-                // Route heights (item 22): with terrain on (G > 0, last frame's) the line rises by height * G like the
-                // raised roads: the 3D-button view projects each point at that height above WGS84 (its own depth for the
-                // depth pass); the flat 3D view lifts it on screen like map.vert (metres * G * px per metre * sin 45).
-                // Lines without Apple point heights (Google routes, other overlays) drape on the raised ground at their
-                // points (height audit overlays-draping: iOS DrapingLogic drapes overlays onto the terrain).
-                const std::vector<float>* metres = &ln.heights;
-                if (lineG > 0 && ln.heights.size() != n) {
-                    drapeMetres.resize(n);
-                    for (std::size_t i = 0; i < n; ++i) drapeMetres[i] = renderer->groundMetresAt(ln.latLon[2 * i], ln.latLon[2 * i + 1]);
-                    metres = &drapeMetres;
-                }
-                {   // DBG/routez (owner 2026-12-23 "in 3D mode route lines are not attached"): route metres vs ground metres
+                // Terrain on (G > 0, last frame's): the line follows the raised map between its points too, hills and bridges
+                // (route_drape.hpp; owner 2026-12-23). The 3D-button view projects each point at height * G with its own depth
+                // for the depth pass; the flat 3D view lifts it on screen like map.vert (metres * G * px per metre * sin 45).
+                // Lines without Apple point heights (Google routes, other overlays) lie on the ground (iOS DrapingLogic).
+                DrapedLine d;
+                if (lineG > 0) d = drapeLine(ln.latLon, ln.heights, ground.area, [&](double la, double lo) { return ground.at(la, lo); });
+                const std::size_t dn = d.metres.size();
+                if (dn > 1) {   // DBG/routez (owner 2026-12-23 "in 3D mode route lines are not attached"): drawn line vs ground
                     static double lastRouteZLog = 0;
                     const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-                    if (lineG > 0 && ln.heights.size() == n && n > 1 && nowS - lastRouteZLog > 5) {
+                    if (ln.heights.size() == n && nowS - lastRouteZLog > 5) {
                         lastRouteZLog = nowS;
-                        std::string s;
-                        for (std::size_t i = 0; i < n && i < 6; i += std::max<std::size_t>(1, n / 6)) {
-                            char b[96]; std::snprintf(b, sizeof b, " %.5f,%.5f r=%.1f g=%.1f", ln.latLon[2 * i], ln.latLon[2 * i + 1],
-                                ln.heights[i], renderer->groundMetresAt(ln.latLon[2 * i], ln.latLon[2 * i + 1])); s += b;
+                        std::size_t known = 0, hi = 0, lo = 0; float most = -1e9f, least = 1e9f;
+                        for (std::size_t i = 0; i < dn; ++i) {
+                            const float g = ground.at(d.latLon[2 * i], d.latLon[2 * i + 1]), e = d.metres[i] - g;
+                            if (std::isnan(e)) continue;
+                            ++known;
+                            if (e > most) { most = e; hi = i; }
+                            if (e < least) { least = e; lo = i; }
                         }
-                        diag::log("DBG/routez G=%.2f oblique=%d globe=%d n=%zu%s", lineG, cam.oblique ? 1 : 0, globeOn ? 1 : 0, n, s.c_str());
+                        if (known) diag::log("DBG/routez G=%.2f globe=%d n=%zu drawn=%zu on ground=%zu highest %+.1f at %.5f,%.5f h=%.1f lowest %+.1f at %.5f,%.5f h=%.1f",
+                            lineG, globeOn ? 1 : 0, n, dn, known, most, d.latLon[2 * hi], d.latLon[2 * hi + 1], d.metres[hi],
+                            least, d.latLon[2 * lo], d.latLon[2 * lo + 1], d.metres[lo]);
                     }
                 }
-                if (lineG > 0 && metres->size() == n && globeOn) {
-                    lineHeights.resize(n);
-                    for (std::size_t i = 0; i < n; ++i) lineHeights[i] = (*metres)[i] * lineG;
-                    o.xy = globe::projectLineDegrees(globeView, ln.latLon.data(), lineHeights.data(), n, o.halfWidth + 2.f,
-                                                     mf.depth ? &o.depth : nullptr);
+                if (dn > 1 && globeOn) {
+                    std::vector<float> h(d.metres);
+                    for (float& m : h) m *= lineG;
+                    o.xy = globe::projectLineDegrees(globeView, d.latLon.data(), h.data(), dn, o.halfWidth + 2.f, mf.depth ? &o.depth : nullptr);
+                    o.slope.reserve(o.depth.size());
+                    for (std::size_t i = 0; i < o.depth.size(); ++i) {
+                        o.slope.push_back(globe::groundDepthSlope(globeView, o.xy[2 * i + 1], o.depth[i]));
+                        o.depth[i] = globe::liftDepth(globeView, o.xy[2 * i + 1], o.depth[i], kLiftM, o.halfWidth);
+                    }
                 } else {
-                    o.xy = projectLineWith(cam, globeOn, globeView, ln.latLon.data(), n, o.halfWidth + 2.f);
-                    if (lineG > 0 && metres->size() == n && cam.oblique && o.xy.size() == 2 * n)
-                        for (std::size_t i = 0; i < n; ++i) {
-                            const double ppm = cam.pixelsPerWorld() / (40075016.686 * std::cos(ln.latLon[2 * i] * 3.141592653589793 / 180));
-                            if (!std::isnan(o.xy[2 * i + 1])) o.xy[2 * i + 1] -= float((*metres)[i] * lineG * ppm * 0.7071067811865475);
+                    const auto& at = dn > 1 ? d.latLon : ln.latLon;
+                    o.xy = projectLineWith(cam, globeOn, globeView, at.data(), at.size() / 2, o.halfWidth + 2.f);
+                    if (dn > 1 && cam.oblique && o.xy.size() == 2 * dn)
+                        for (std::size_t i = 0; i < dn; ++i) {
+                            const double ppm = cam.pixelsPerWorld() / (40075016.686 * std::cos(at[2 * i] * 3.141592653589793 / 180));
+                            if (!std::isnan(o.xy[2 * i + 1])) o.xy[2 * i + 1] -= float(d.metres[i] * lineG * ppm * 0.7071067811865475);
                         }
                 }
+                if (dn > 1 && ln.heights.size() == n) routes.push_back(std::move(d));
                 mf.lines.push_back(std::move(o));
             }
             mf.pins.reserve(pinSnap.size());
@@ -2516,11 +2526,19 @@ void renderLoop() {
                 // Pins and the location dot follow the raised ground (height audit pins/puck: iOS MercatorTerrainAnchor::
                 // followsTerrain): anchor at ground metres * G; the 3D-button view projects it there with its own depth,
                 // the flat 3D view lifts it on screen like map.vert. G = 0 (flat map, globe, terrain off): as before.
-                const float pinH = lineG > 0 ? renderer->groundMetresAt(p.lat, p.lon) * lineG : 0.f;
-                if (pinH != 0 && globeOn) {
+                // The car (an image lying on the map) takes its route's height within 20 m of it, so it stays on bridges.
+                float pinM = NAN;
+                if (p.ground) for (const auto& route : routes) if (std::isnan(pinM)) pinM = lineHeightNear(route, p.lat, p.lon, 20);
+                if (std::isnan(pinM) && lineG > 0) pinM = ground.at(p.lat, p.lon);
+                const float pinH = std::isnan(pinM) ? 0.f : pinM * lineG;
+                if (!std::isnan(pinM) && globeOn) {
                     bool vis = false; float d = -1;
                     globe::project(globeView, p.lat * 3.141592653589793 / 180, p.lon * 3.141592653589793 / 180, pinH, o.x, o.y, vis, d);
-                    if (!vis) { o.x = NAN; o.y = NAN; } else if (mf.depth) o.depth = d;
+                    if (!vis) { o.x = NAN; o.y = NAN; }
+                    else if (mf.depth) {
+                        o.depth = globe::liftDepth(globeView, o.y, d, kLiftM, p.ground ? kCarHalfDp * o.squash * cam.density : 0);
+                        if (p.ground) o.depthSlope = globe::groundDepthSlope(globeView, o.y, d);
+                    }
                 } else {
                     projectWith(cam, globeOn, globeView, p.lat, p.lon, o.x, o.y);
                     if (pinH != 0 && cam.oblique && !std::isnan(o.y))
@@ -3125,9 +3143,7 @@ void routeHeights(const std::vector<double>& latLon, const std::vector<float>& m
             if (!std::isfinite(metres[i])) continue;
             const std::pair<double, double> k{latLon[2 * i], latLon[2 * i + 1]};
             auto& v = routeHeightAt[k];
-            // iOS StandardRouteElevationSource 0x1b6b20c0c: route point altitude + EGM96 geoid undulation (owner 2026-12-23:
-            // the blue line was not on the road height; Apple altitudes are above the geoid, the raised ground above WGS84).
-            v.first = metres[i] + geoid::undulation(latLon[2 * i], latLon[2 * i + 1]); ++v.second;
+            v.first = metres[i]; ++v.second;
             keys.push_back(k);
         }
         kept = keys.size();

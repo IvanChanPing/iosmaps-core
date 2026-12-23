@@ -215,31 +215,34 @@ void VkMarks::addLine(std::vector<Vertex>& out, const MarkFrame::Line& line, con
     // the rasterizer's interpolation along a segment is exact. -1 = the ground-ray depth of marks.frag, as before.
     const bool raised = line.depth.size() * 2 == line.xy.size();
     const auto dAt = [&](std::size_t pair) { const float d = raised ? line.depth[pair] : -1.f; return std::isfinite(d) ? d : -1.f; };
+    const auto sAt = [&](std::size_t pair) { return raised && pair < line.slope.size() && std::isfinite(line.slope[pair]) ? line.slope[pair] : 0.f; };
+    const auto off = [](float d, float slope, float dy) { return d < 0.f ? d : std::max(0.f, d + slope * dy); };
     const auto vert = [&](float x, float y, float edge, float d) { out.push_back({x, y, wu, wv, c, edge, e, d}); };
     const int discSegments = std::clamp(int(std::ceil(e * 1.5f)) + 8, 8, 32);
-    const auto disc = [&](float x, float y, float d) {
+    const auto disc = [&](float x, float y, float d, float s) {
         for (int i = 0; i < discSegments; ++i) {
             const float a0 = 6.2831853f * i / discSegments, a1 = 6.2831853f * (i + 1) / discSegments;
             vert(x, y, 0.f, d);
-            vert(x + e * std::cos(a0), y + e * std::sin(a0), e, d);
-            vert(x + e * std::cos(a1), y + e * std::sin(a1), e, d);
+            vert(x + e * std::cos(a0), y + e * std::sin(a0), e, off(d, s, e * std::sin(a0)));
+            vert(x + e * std::cos(a1), y + e * std::sin(a1), e, off(d, s, e * std::sin(a1)));
         }
     };
     const auto& p = line.xy;
     for (std::size_t i = 0; i + 1 < p.size(); i += 2) {
         const float ax = p[i], ay = p[i + 1];
         if (std::isnan(ax) || std::isnan(ay)) continue;
-        const float da = dAt(i / 2);
-        disc(ax, ay, da);   // round join / round cap
+        const float da = dAt(i / 2), sa = sAt(i / 2);
+        disc(ax, ay, da, sa);   // round join / round cap
         if (i + 3 >= p.size()) break;
         const float bx = p[i + 2], by = p[i + 3];
         if (std::isnan(bx) || std::isnan(by)) continue;
-        const float db = dAt(i / 2 + 1);
+        const float db = dAt(i / 2 + 1), sb = sAt(i / 2 + 1);
         const float dx = bx - ax, dy = by - ay, len = std::sqrt(dx * dx + dy * dy);
         if (len < 1e-3f) continue;
         const float nx = -dy / len * e, ny = dx / len * e;
-        vert(ax + nx, ay + ny, e, da); vert(bx + nx, by + ny, e, db); vert(bx - nx, by - ny, -e, db);
-        vert(ax + nx, ay + ny, e, da); vert(bx - nx, by - ny, -e, db); vert(ax - nx, ay - ny, -e, da);
+        const float a1 = off(da, sa, ny), a2 = off(da, sa, -ny), b1 = off(db, sb, ny), b2 = off(db, sb, -ny);
+        vert(ax + nx, ay + ny, e, a1); vert(bx + nx, by + ny, e, b1); vert(bx - nx, by - ny, -e, b2);
+        vert(ax + nx, ay + ny, e, a1); vert(bx - nx, by - ny, -e, b2); vert(ax - nx, ay - ny, -e, a2);
     }
 }
 
@@ -255,8 +258,9 @@ void VkMarks::addPin(std::vector<Vertex>& out, const MarkFrame::Pin& pin) const 
     const float rad = pin.rotationDeg * 0.017453293f, cs = std::cos(rad), sn = std::sin(rad);   // clockwise on screen (y down)
     const float u0 = float(img.x) / kSheet, v0 = float(img.y) / kSheet, u1 = float(img.x + img.w) / kSheet, v1 = float(img.y + img.h) / kSheet;
     const auto vert = [&](float lx, float ly, float u, float v) {
-        out.push_back({pin.x + lx * cs - ly * sn, pin.y + (lx * sn + ly * cs) * pin.squash, u, v, tint, 0.f, 0.f,
-                       std::isfinite(pin.depth) ? pin.depth : -1.f});
+        const float dy = (lx * sn + ly * cs) * pin.squash;
+        const float depth = !(pin.depth >= 0.f) ? -1.f : std::max(0.f, pin.depth + pin.depthSlope * dy);
+        out.push_back({pin.x + lx * cs - ly * sn, pin.y + dy, u, v, tint, 0.f, 0.f, depth});
     };
     vert(x0, y0, u0, v0); vert(x1, y0, u1, v0); vert(x1, y1, u1, v1);
     vert(x0, y0, u0, v0); vert(x1, y1, u1, v1); vert(x0, y1, u0, v1);

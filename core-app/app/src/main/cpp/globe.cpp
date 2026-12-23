@@ -573,4 +573,30 @@ std::vector<float> projectLineDegrees(const View& v, const double* latLon, const
     }
     return xy;
 }
+
+namespace {
+// How far down one metre along the view axis goes for the ray of screen row py (1 = straight down, 0 = at the horizon).
+double rowDown(const View& v, float py) {
+    const V up = unit(read3(v.eye));
+    const double cosT = v.view[2]*up[0] + v.view[6]*up[1] + v.view[10]*up[2];
+    return cosT + (2.0*py/v.heightPx - 1)*(-1/v.proj[5])*std::sqrt(std::max(0.0, 1 - cosT*cosT));
+}
+}  // namespace
+
+float liftDepth(const View& v, float py, float depth, double metres, double halfPx) {
+    if (!(depth >= 0) || !(v.proj[14] < 0) || !(v.heightPx > 0)) return depth;
+    const double inv = (double(depth) + v.proj[10])/v.proj[14];   // depth = -proj10 + proj14/w
+    if (!(inv > 0)) return depth;
+    const double w = 1/inv, down = std::max(rowDown(v, py), 0.2), metresPerPx = -2*w/(v.heightPx*v.proj[5]);
+    const double toward = (metres + 0.12*halfPx*metresPerPx/down)/down + 0.001*w;
+    return std::max(0.f, float(-v.proj[10] + v.proj[14]/(w - std::min(toward, 0.5*w))));
+}
+
+float groundDepthSlope(const View& v, float py, float depth) {
+    if (!(depth >= 0) || !(v.proj[14] < 0) || !(v.heightPx > 0)) return 0;
+    const double inv = (double(depth) + v.proj[10])/v.proj[14], down = rowDown(v, py);
+    if (!(inv > 0 && down > 0.02)) return 0;
+    const double perPx = (rowDown(v, py + 1) - rowDown(v, py))/down;   // rowDown is linear in py, and 1/w follows it on level ground
+    return float(v.proj[14]*inv*perPx);
+}
 } // namespace iosmaps::core::globe

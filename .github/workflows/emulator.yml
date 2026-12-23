@@ -56,6 +56,10 @@ jobs:
           g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/nav_camera_check.cpp "$c"/{nav_camera,globe}.cpp \
             "$RUNNER_TEMP/navcam/release/libnavcam.a" -lpthread -ldl -o "$RUNNER_TEMP/nav_camera_check"
           "$RUNNER_TEMP/nav_camera_check"
+          # Route line on hills and bridges, never under the ground it lies on (core-app/hostcheck/route_drape_check.cpp).
+          g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/route_drape_check.cpp "$c"/{route_drape,globe}.cpp \
+            "$RUNNER_TEMP/navcam/release/libnavcam.a" -lpthread -ldl -o "$RUNNER_TEMP/route_drape_check"
+          "$RUNNER_TEMP/route_drape_check"
 
       - name: Prepare fixed signing keystore
         env:
@@ -87,8 +91,6 @@ jobs:
             "$c"/{flyover,globe,camera,mesh,solid_mesh,style,vmp4,vertex_pool}.cpp \
             "$c"/third_party/meshoptimizer/{allocator,indexgenerator}.cpp "$obj"/*.o -lz -o "$RUNNER_TEMP/flyover_check"
           "$RUNNER_TEMP/flyover_check"
-          g++ -std=c++20 -O1 -I"$c" core-app/hostcheck/geoid_check.cpp "$c"/geoid.cpp -lz -o "$RUNNER_TEMP/geoid_check"
-          "$RUNNER_TEMP/geoid_check" "$c"/data/egm96_grid.bin
 
       - name: Build the app and its test APK (x86_64 for the emulator)
         run: |

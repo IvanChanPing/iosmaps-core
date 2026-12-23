@@ -119,4 +119,12 @@ void project(const View&, double lat, double lon, double h, float& px, float& py
 // (clip z / w) per output pair, NaN on the NaN separators: route lines on the raised roads (owner 2026-12-21 item 22).
 std::vector<float> projectLineDegrees(const View&, const double* latLon, const float* heightM, std::size_t count, float margin,
                                       std::vector<float>* depth);
+// Route lines, the car and flat pins lie exactly on ground that writes depth, so rounding and coarse ground would hide parts of them.
+// liftDepth: the depth of the same pixel (row py) moved towards the eye by what `metres` of height is worth there, plus what ground
+// sloping 12 % does to a mark reaching halfPx from its centre, plus 0.1 % of the distance (coarser ground far away). Buildings and
+// tracks further in front than that still hide it. Depth < 0 or NaN is returned unchanged.
+float liftDepth(const View&, float py, float depth, double metres, double halfPx);
+// Change of depth per pixel down the screen on the level ground through a point at screen row py with this depth (exact: depth is affine
+// in screen space on a plane). A wide stroke or a flat image uses it, so its far and near edges lie on the ground too.
+float groundDepthSlope(const View&, float py, float depth);
 }  // namespace iosmaps::core::globe

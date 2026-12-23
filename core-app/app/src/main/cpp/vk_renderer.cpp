@@ -1140,19 +1140,34 @@ bool VkRenderer::physicalScissor(const float rect[4], VkRect2D& out) const {
 }
 
 // Same finest-raster rule as VkLabels::groundMetres (label_gpu.cpp), from lat/lon: Mercator X/Y (y from the north edge),
-// tile u/v with v up, bilinear metres.
-float VkRenderer::groundMetresAt(double lat, double lon) const {
+// tile u/v with v up, bilinear metres. Tiles are listed once per frame, finest first.
+VkRenderer::GroundSampler VkRenderer::groundSampler() const {
+    GroundSampler g;
+    double x0 = 1, x1 = 0, y0 = 1, y1 = 0;
+    for (const auto& [id, t] : tiles_) {
+        if (id.layer != 2 || !t.style || !t.style->elevation || !t.style->elevation->valid()) continue;
+        g.tiles.push_back({id.key, t.style->elevation.get()});
+        const double m = std::ldexp(1.0, id.key.z);
+        x0 = std::min(x0, id.key.x / m); x1 = std::max(x1, (id.key.x + 1) / m);
+        y0 = std::min(y0, id.key.y / m); y1 = std::max(y1, (id.key.y + 1) / m);
+    }
+    std::sort(g.tiles.begin(), g.tiles.end(), [](const auto& a, const auto& b) { return a.key.z > b.key.z; });
+    if (!g.tiles.empty()) {
+        const auto lat = [](double y) { return std::atan(std::sinh(3.141592653589793 * (1 - 2 * y))) * 180 / 3.141592653589793; };
+        g.area[0] = lat(y1); g.area[1] = x0 * 360 - 180; g.area[2] = lat(y0); g.area[3] = x1 * 360 - 180;
+    }
+    return g;
+}
+float VkRenderer::GroundSampler::at(double lat, double lon) const {
     const double pi = 3.141592653589793, s = std::sin(std::clamp(lat, -85.05, 85.05) * pi / 180);
     const double X = (lon + 180.0) / 360.0, Y = 0.5 - std::log((1 + s) / (1 - s)) / (4 * pi);
-    const ElevationRaster* best = nullptr; int bestZ = -1; float bu = 0, bv = 0;
-    for (const auto& [id, t] : tiles_) {
-        if (id.layer != 2 || !t.style || !t.style->elevation || int(id.key.z) <= bestZ) continue;
-        const double m = std::ldexp(1.0, id.key.z), lu = X * m - id.key.x, lv = id.key.y + 1 - Y * m;
+    for (const auto& t : tiles) {
+        const double m = std::ldexp(1.0, t.key.z), lu = X * m - t.key.x, lv = t.key.y + 1 - Y * m;
         if (lu < 0 || lu > 1 || lv < 0 || lv > 1) continue;
-        best = t.style->elevation.get(); bestZ = int(id.key.z); bu = float(lu); bv = float(lv);
+        float metres = 0;
+        return t.raster->metresAt(float(lu), float(lv), metres) ? metres : NAN;
     }
-    float metres = 0;
-    return best && best->metresAt(bu, bv, metres) ? metres : 0.f;
+    return NAN;
 }
 
 VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int styleZoom, std::uint32_t background,

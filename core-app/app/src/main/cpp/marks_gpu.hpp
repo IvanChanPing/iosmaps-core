@@ -26,7 +26,8 @@ namespace iosmaps::core {
 struct MarkFrame {
     // depth: one Vulkan depth per xy pair for a route raised onto the raised roads (globe::projectLineDegrees with heights,
     // owner 2026-12-21 item 22); empty = the ground-ray depth of the depth pass (eye.w), as before.
-    struct Line { std::vector<float> xy, depth; float halfWidth = 0; std::uint32_t argb = 0, hidden = 0; };
+    // slope: depth change per pixel down the screen at each pair (globe::groundDepthSlope), so a wide stroke lies flat on the ground.
+    struct Line { std::vector<float> xy, depth, slope; float halfWidth = 0; std::uint32_t argb = 0, hidden = 0; };
     struct Pin {
         float x = 0, y = 0;
         int image = 0;
@@ -34,7 +35,7 @@ struct MarkFrame {
         int hiddenImage = 0;
         float hiddenAlpha = 1, squash = 1;
         float depth = -1;   // Vulkan depth of an anchor raised onto the raised ground; < 0 = ground-ray depth
-
+        float depthSlope = 0;   // image lying on the ground: depth change per pixel down the screen; 0 = upright
     };
     globe::GroundDepth ground{}; // Shared by visible and covered draws for this camera only.
     bool depth = false;

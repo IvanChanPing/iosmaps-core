@@ -12,6 +12,7 @@
 //! Differences from iOS, on purpose: freeway / ramp come from Apple's route steps (endsOnFwy / toFreeway), not from the matched map road;
 //! road speed, grouped maneuvers, incidents, traffic and the lane-change close-up (Bifurcation.Windshield) are not fed; ground is flat here.
 #![allow(clippy::too_many_arguments)]
+mod drape;
 mod table;
 use table::{RULES, STYLES};
 

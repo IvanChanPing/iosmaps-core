@@ -81,10 +81,16 @@ public:
     void setMarks(MarkFrame frame) { marksFrame_ = std::move(frame); }
     // Terrain-on factor G of the last drawn frame (route lines rise by height * G like the raised roads; one frame behind).
     float terrainG() const { return terrainG_; }
-    // Ground metres at lat/lon (degrees) from the finest loaded street-detail elevation raster (the one point labels use),
-    // 0 without one. Render thread only. Pins / the location dot / draped lines follow the raised ground with it (height
-    // audit: iOS MercatorTerrainAnchor::followsTerrain, DrapingLogic).
-    float groundMetresAt(double lat, double lon) const;
+    // Ground metres at lat/lon (degrees) from the finest loaded street-detail elevation raster (the one point labels use), NaN
+    // where none is loaded (0 is a real height: sea level). Render thread, this frame only. Pins / the location dot / route lines
+    // follow the raised ground with it (height audit: iOS MercatorTerrainAnchor::followsTerrain, DrapingLogic).
+    struct GroundSampler {
+        struct Tile { TileKey key; const ElevationRaster* raster; };
+        std::vector<Tile> tiles;
+        double area[4] = {1, 1, -1, -1};   // south, west, north, east of the loaded ground; inverted = none
+        float at(double lat, double lon) const;
+    };
+    GroundSampler groundSampler() const;
     void markImage(int id, int width, int height, std::vector<std::uint8_t> rgba) { if (marks_) marks_->setImage(id, width, height, std::move(rgba)); }
     void markImageRelease(int id) { if (marks_) marks_->releaseImage(id); }
     std::size_t satelliteBytes() const { return satellite_ ? satellite_->bytes() : 0; }
