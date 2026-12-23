@@ -61,6 +61,27 @@ int main(int argc, char** a) {
             }
         }
     }
+    // Station dots on top, 1 pixel per screen point times the picture's scale; the map zoom is one more than the style zoom.
+    const float scale = float(size) * point;
+    const auto shown = transit::dots({m.style.get()}, zoom + 1.01, zoom, 512 * std::exp2(zoom) * scale, scale);
+    std::size_t white = 0;
+    for (const auto& d : shown) {
+        const auto& k = *d.mark;
+        const auto pic = transit::picture(k, d.size, scale);
+        const double n = std::exp2(key.z), sn = std::sin(k.lat * 3.141592653589793 / 180);
+        const double cx = ((k.lon + 180) / 360 * n - key.x) * size + k.dir[0] * k.offset * scale, cy = ((0.5 - std::log((1 + sn) / (1 - sn)) / (4 * 3.141592653589793)) * n - key.y) * size - k.dir[1] * k.offset * scale;
+        const double turn = k.white ? std::atan2(-k.dir[1], k.dir[0]) : 0, c = std::cos(turn), s2 = std::sin(turn);
+        const int r = pic.w + pic.h;
+        white += k.white;
+        for (int y = int(cy) - r; y <= int(cy) + r; ++y) for (int x = int(cx) - r; x <= int(cx) + r; ++x) {
+            const double dx = x + .5 - cx, dy = y + .5 - cy;
+            const int u = int(std::floor(dx * c + dy * s2 + pic.w * .5)), v = int(std::floor(-dx * s2 + dy * c + pic.h * .5));
+            if (x < 0 || y < 0 || x >= size || y >= size || u < 0 || v < 0 || u >= pic.w || v >= pic.h) continue;
+            const auto* q = &pic.rgba[4 * (std::size_t(v) * std::size_t(pic.w) + std::size_t(u))];
+            for (int i = 0; i < 3; ++i) { auto& t = img[3 * (std::size_t(y) * size + x) + i]; t = static_cast<unsigned char>(q[i] + t * (255 - q[3]) / 255); }
+        }
+    }
+    std::printf("stations %zu, no dots at any zoom %zu, marks %zu, shown %zu (white %zu)\n", s.stations, s.plain, m.style->stations.size(), shown.size(), white);
     std::ofstream out(a[8], std::ios::binary); out << "P6\n" << size << ' ' << size << "\n255\n"; out.write(reinterpret_cast<char*>(img.data()), std::streamsize(img.size()));
     return !s.readable || bad;
 }

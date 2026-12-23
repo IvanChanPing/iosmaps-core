@@ -1337,9 +1337,9 @@ void transitWorker() {
             auto mesh = std::make_shared<TileMesh>(transit::build(*raw, id.key, styles, work.ground, stats));
             const int zoom = [] { const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
             auto styled = transit::style(*mesh->style, zoom);
-            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f",
+            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu",
                       id.key.z, id.key.x, id.key.y, raw->size(), stats.readable ? 1 : 0, stats.curves ? 1 : 0, stats.lines, stats.unstyled, stats.strips, styled.batches.size(), zoom,
-                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0));
+                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size());
             {
                 std::lock_guard<std::mutex> l(mutex);
                 auto style = mesh->style;
@@ -2799,8 +2799,51 @@ void renderLoop() {
                 if (dn > 1 && ln.heights.size() == n) routes.push_back(std::move(d));
                 mf.lines.push_back(std::move(o));
             }
-            mf.pins.reserve(pinSnap.size());
-            for (const auto& p : pinSnap) {
+            // Station dots of the transit lines in view, under the app's own pins (transit.hpp). Render thread only.
+            static std::map<std::array<std::uint32_t, 4>, int> dotImages;   // size and shape, colour, length, density
+            static int dotImage = 0x40000000;                               // image numbers far above the app's own
+            static std::map<int, std::array<float, 2>> dotSizes;            // by image number, pixels
+            std::vector<MarkPinState> mapPins;
+            if (newRenderer) dotImages.clear();
+            if (transitOn.load() && !satelliteMode) {
+                std::vector<std::shared_ptr<const MeshStyle>> owners;
+                std::vector<const MeshStyle*> tiles;
+                std::set<TileId> seen;
+                for (const auto& item : fallback) if (item.id.layer == kTransitLayer && seen.insert(item.id).second)
+                    if (auto owner = renderer->styleOf(item.id); owner && !owner->stations.empty()) { tiles.push_back(owner.get()); owners.push_back(std::move(owner)); }
+                if (dotImages.size() > 512) { for (const auto& [k, id] : dotImages) renderer->markImageRelease(id); dotImages.clear(); dotSizes.clear(); }
+                const float density = float(cam.density);
+                const double cs = std::cos(cam.bearing), sn = std::sin(cam.bearing);
+                std::size_t white = 0;
+                for (const auto& d : transit::dots(tiles, cam.zoom + cam.zoomShift, targetZoom, cam.pixelsPerWorld(), density)) {
+                    const auto& m = *d.mark;
+                    const auto [at, fresh] = dotImages.try_emplace({std::uint32_t(d.size) * 2 + m.white, m.argb, std::uint32_t(std::lround(m.length * 4)), std::uint32_t(std::lround(density * 100))}, dotImage);
+                    auto& image = dotSizes[at->second];
+                    if (fresh) {
+                        auto pic = transit::picture(m, d.size, density);
+                        image = {float(pic.w), float(pic.h)};
+                        renderer->markImage(dotImage++, pic.w, pic.h, std::move(pic.rgba));
+                    }
+                    // East / north turned with the map to right / down on screen.
+                    const double right = m.dir[0] * cs - m.dir[1] * sn, down = -(m.dir[0] * sn + m.dir[1] * cs);
+                    MarkPinState p;
+                    p.image = at->second; p.lat = m.lat; p.lon = m.lon;
+                    p.u = .5f - float(right * m.offset * density) / image[0]; p.v = .5f - float(down * m.offset * density) / image[1];
+                    p.rot = m.white ? float(std::atan2(down, right) * 180 / 3.141592653589793) : 0;
+                    mapPins.push_back(p);
+                    white += m.white;
+                }
+                static std::array<std::size_t, 3> logged{};
+                const std::array<std::size_t, 3> now{tiles.size(), mapPins.size(), white};
+                static auto loggedAt = Clock::time_point{};
+                if (now != logged && Clock::now() - loggedAt > std::chrono::seconds(2)) {
+                    logged = now; loggedAt = Clock::now();
+                    diag::log("transit dots tiles=%zu dots=%zu interchanges=%zu pictures=%zu zoom=%.2f", now[0], now[1], now[2], dotImages.size(), cam.zoom + cam.zoomShift);
+                }
+            }
+            mapPins.insert(mapPins.end(), pinSnap.begin(), pinSnap.end());
+            mf.pins.reserve(mapPins.size());
+            for (const auto& p : mapPins) {
                 MarkFrame::Pin o; o.image = p.image; o.anchorU = p.u; o.anchorV = p.v; o.alpha = p.alpha; o.rotationDeg = p.rot;
                 if (p.hiddenImage) {
                     o.hiddenImage = p.hiddenImage;

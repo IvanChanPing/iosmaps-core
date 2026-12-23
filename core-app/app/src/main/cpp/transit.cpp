@@ -10,10 +10,14 @@ struct TransitLayout;
 struct TransitLine { std::uint32_t system, rgb, first, count; };
 struct TransitLook { float width, gap, outline; std::uint32_t group, mergeColour, mergeOver; };
 struct TransitStrip { std::uint32_t line, first, count; float ends[4]; };
+struct TransitStation { std::uint64_t muid; float x, y, from, to; std::uint32_t first, count; };
+struct TransitMark { std::uint32_t station, white, line; float dir[2], offset, length; };
 TransitTile* transit_read(const std::uint8_t* systems, std::size_t systemsBytes, const std::uint8_t* network, std::size_t networkBytes, std::uint32_t* curves);
 const TransitLine* transit_lines(const TransitTile*, const std::uint32_t** attrs, std::size_t* count);
 TransitLayout* transit_layout(const TransitTile*, const TransitLook* looks, std::size_t count, float point, float slide);
 const TransitStrip* transit_strips(const TransitLayout*, const float** xy, const float** offset, std::size_t* count);
+const TransitStation* transit_stations(const TransitTile*, std::size_t* count);
+const TransitMark* transit_marks(const TransitLayout*, std::size_t* count);
 void transit_layout_free(TransitLayout*);
 void transit_free(TransitTile*);
 }
@@ -62,6 +66,24 @@ bool groundAt(const std::vector<Ground>& ground, const TileKey& key, float x, fl
     }
     return false;
 }
+// How a station looks: icon size per label zoom (0 = no dot) and rank. iOS LabelIconStyleGroup::update 0x1b68ebaf0: PID 170 = what is shown
+// (6 = dots, 7 = badge), 189 = size step; TransitNodeLabelFeature::newIconPart 0x1b73c7a84 adds the step (table 0x1b7739d30) to the normal
+// size 4 (LabelManager). The dot art starts at size 2.
+void stationLook(const style::Sheet& sheet, std::map<std::uint32_t, std::uint32_t> a, StationMark& out) {
+    for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65594, 0}, {65605, 2}, {65612, 1}, {65617, 0}}) a[k] = v;
+    const style::Attrs attrs(a.begin(), a.end());
+    const int s = sheet.match(attrs);
+    out.rank = 0xFFFF;
+    if (s < 0) return;
+    constexpr int kSteps[] = {-1, 2, -2, 3, -3, 4, 5, 1, -4};
+    for (int z = 0; z < int(out.size.size()); ++z) {
+        const auto v = sheet.resolve(s, attrs, z);
+        if (v.has(157)) out.rank = v.integer(157);
+        if (v.integer(170) != 6 || (v.has(91) && v.integer(91) == 0)) continue;
+        const auto step = v.integer(189);
+        out.size[std::size_t(z)] = std::uint8_t(std::clamp(4 + (step >= 1 && step <= 9 ? kSteps[step - 1] : 0), 2, 5));
+    }
+}
 struct Free { void operator()(TransitTile* t) const { transit_free(t); } void operator()(TransitLayout* l) const { transit_layout_free(l); } };
 }  // namespace
 
@@ -70,6 +92,7 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
     const auto systems = readTileChapter(tile.data(), tile.size(), 128), network = readTileChapter(tile.data(), tile.size(), 129);
     std::vector<OffsetRun> runs;
     std::vector<float> xy, z, offset;
+    std::vector<StationMark> marks;
     std::uint32_t curves = 0;
     std::unique_ptr<TransitTile, Free> read;
     stats.readable = systems.empty() || network.empty();
@@ -92,6 +115,22 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             styles.emplace_back(s, std::move(attrs));
         }
         const double metres = 40075016.686 / std::exp2(key.z) / std::cosh(3.141592653589793 * (1 - 2 * (key.y + 0.5) / std::exp2(key.z)));
+        std::size_t stops = 0;
+        const TransitStation* stations = transit_stations(read.get(), &stops);
+        std::vector<StationMark> looksOf(stops);
+        std::map<std::vector<std::uint32_t>, StationMark> known;   // many stations share their attributes
+        for (std::size_t i = 0; i < stops; ++i) {
+            const auto& s = stations[i];
+            const std::uint32_t* at = numbers + s.first;
+            const auto [it, fresh] = known.try_emplace(std::vector<std::uint32_t>(at, at + 2 * std::size_t{s.count}));
+            if (fresh) { std::map<std::uint32_t, std::uint32_t> a; for (std::uint32_t k = 0; k < s.count; ++k) a[at[2 * k]] = at[2 * k + 1]; stationLook(*sheet, std::move(a), it->second); }
+            auto& m = looksOf[i] = it->second;
+            const double n = std::exp2(key.z);
+            m.muid = s.muid; m.from = s.from; m.to = s.to;
+            m.lon = (key.x + double(s.x)) / n * 360 - 180;
+            m.lat = std::atan(std::sinh(3.141592653589793 * (1 - 2 * (key.y + 1 - double(s.y)) / n))) * 180 / 3.141592653589793;
+            ++stats.stations; stats.plain += std::all_of(m.size.begin(), m.size.end(), [](auto v) { return v == 0; });
+        }
         const auto range = zoomsOf(key.z);
         for (int zoom = range.from; zoom <= range.to; ++zoom) {
             std::vector<Paint> paint(count);
@@ -102,6 +141,16 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             }
             // Style zoom z shows the world 512 x 2^z points wide (camera.cpp styleZoom, pixelsPerWorld).
             const std::unique_ptr<TransitLayout, Free> laid(transit_layout(read.get(), looks.data(), count, float(std::exp2(key.z - zoom) / 512), float(25 / metres)));
+            std::size_t found = 0;
+            const TransitMark* placed = transit_marks(laid.get(), &found);
+            for (std::size_t i = 0; i < found; ++i) {
+                const auto& p = placed[i];
+                auto m = looksOf[p.station];
+                if (std::all_of(m.size.begin(), m.size.end(), [](auto v) { return v == 0; })) continue;
+                m.zoom = zoom; m.white = p.white != 0; m.offset = p.offset; m.length = p.length; m.dir[0] = p.dir[0]; m.dir[1] = p.dir[1];
+                m.argb = m.white ? 0xFFFFFFFFu : paint[p.line].fill >> 24 ? paint[p.line].fill : 0xFF000000u | lines[p.line].rgb;
+                marks.push_back(m);
+            }
             const float *points = nullptr, *offsets = nullptr;
             std::size_t strips = 0;
             const TransitStrip* list = transit_strips(laid.get(), &points, &offsets, &strips);
@@ -133,7 +182,72 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             }
         }
     }
-    return buildOffsetStrokeMesh(8, std::move(sheet), xy, z, offset, runs);
+    auto mesh = buildOffsetStrokeMesh(8, std::move(sheet), xy, z, offset, runs);
+    if (!marks.empty()) { auto own = std::make_shared<MeshStyle>(*mesh.style); own->stations = std::move(marks); mesh.style = std::move(own); }
+    return mesh;
+}
+
+std::vector<Dot> dots(const std::vector<const MeshStyle*>& tiles, double zoom, int styleZoom, double pixelsPerWorld, float density) {
+    struct Stop { std::uint32_t rank; std::uint64_t muid; std::vector<Dot> dots; double x = 0, y = 0; float reach = 0; };
+    std::vector<Stop> all;
+    std::map<std::uint64_t, std::size_t> of;
+    const auto label = std::size_t(std::clamp(int(std::floor(zoom)), 0, 23));
+    for (const auto* tile : tiles) {
+        if (!tile || tile->stations.empty()) continue;
+        int from = 99, to = 0;
+        for (const auto& m : tile->stations) { from = std::min(from, m.zoom); to = std::max(to, m.zoom); }
+        const int use = std::clamp(styleZoom, from, to);
+        std::map<std::uint64_t, std::size_t> mine;   // a station near an edge is in both tiles: the first one keeps it
+        for (const auto& m : tile->stations) {
+            if (m.zoom != use || !m.size[label] || zoom < m.from || zoom >= m.to) continue;
+            auto it = mine.find(m.muid);
+            if (it == mine.end()) {
+                if (of.count(m.muid)) continue;
+                const double s = std::sin(m.lat * 3.141592653589793 / 180);
+                of[m.muid] = all.size();
+                it = mine.emplace(m.muid, all.size()).first;
+                all.push_back({m.rank, m.muid, {}, (m.lon + 180) / 360 * pixelsPerWorld, (0.5 - std::log((1 + s) / (1 - s)) / (4 * 3.141592653589793)) * pixelsPerWorld});
+            }
+            auto& stop = all[it->second];
+            stop.dots.push_back({&m, m.size[label]});
+            stop.reach = std::max(stop.reach, (std::fabs(m.offset) + m.length / 2 + (m.size[label] + 1) * 0.5f) * density);
+        }
+    }
+    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.rank != b.rank ? a.rank < b.rank : a.muid < b.muid; });
+    std::vector<const Stop*> kept;
+    for (const auto& s : all)
+        if (std::none_of(kept.begin(), kept.end(), [&](const auto* k) { return std::hypot(k->x - s.x, k->y - s.y) < k->reach + s.reach; })) kept.push_back(&s);
+    std::vector<Dot> out;
+    for (auto it = kept.rbegin(); it != kept.rend(); ++it) out.insert(out.end(), (*it)->dots.begin(), (*it)->dots.end());   // the best on top
+    return out;
+}
+
+// Measured from Apple's own icons (Default_Icons-30752 key 65558, sizes 2..5, 1 pixel per point): a dot is the line's colour with a 1 point
+// white ring; a white mark has a 1 point see-through black edge and, when round, a faint shadow below. OURS: drawn as shapes, not from the file.
+Picture picture(const StationMark& mark, int size, float density) {
+    constexpr float kDot[] = {1, 1, 2, 3.5f}, kRound[] = {1.5f, 2, 2.5f, 5}, kPill[] = {2, 3, 4, 5};   // radius of the inside, points
+    const int i = std::clamp(size, 2, 5) - 2;
+    const bool pill = mark.white && mark.length >= 3;   // iOS: under 3 points of lines side by side it is round
+    const float r = mark.white ? pill ? kPill[i] : kRound[i] : kDot[i], half = pill ? mark.length / 2 : 0;
+    Picture out;
+    out.w = 2 * int(std::ceil((half + r + 2) * density)); out.h = 2 * int(std::ceil((r + 3) * density));
+    out.rgba.resize(std::size_t(out.w) * std::size_t(out.h) * 4);
+    for (int y = 0; y < out.h; ++y) for (int x = 0; x < out.w; ++x) {
+        const float px = (x + .5f - out.w * .5f) / density, py = (y + .5f - out.h * .5f) / density;
+        const auto cover = [&](float radius, float down) { return std::clamp((radius - std::hypot(std::max(std::fabs(px) - half, 0.f), py - down)) * density + .5f, 0.f, 1.f); };
+        float c[4] = {0, 0, 0, 0};
+        const auto put = [&](std::uint32_t argb, float a) { a *= float(argb >> 24) / 255; for (int k = 0; k < 3; ++k) c[k] = c[k] * (1 - a) + float(argb >> (16 - 8 * k) & 255) / 255 * a; c[3] = c[3] * (1 - a) + a; };
+        if (mark.white) {
+            if (!pill) put(0x55000000u, cover(r + 1, 1));
+            put(pill ? 0x99000000u : 0x80000000u, cover(r + 1, 0));
+            put(0xFFFFFFFFu, cover(r, 0));
+        } else {
+            put(0xFFFFFFFFu, cover(r + 1, 0));
+            put(mark.argb, cover(r, 0));
+        }
+        for (int k = 0; k < 4; ++k) out.rgba[4 * (std::size_t(y) * std::size_t(out.w) + std::size_t(x)) + std::size_t(k)] = std::uint8_t(std::lround(c[k] * 255));
+    }
+    return out;
 }
 
 StyledTile style(const MeshStyle& mesh, int zoom) {

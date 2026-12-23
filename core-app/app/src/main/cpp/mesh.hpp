@@ -64,6 +64,17 @@ struct MeshLabel {
     ShapeRange path;  // range in MeshStyle::labelPoints; multilingual refs share the same source shape
 };
 // The zoom-independent description styleMesh needs. Kept with the GPU tile after the vertices are uploaded.
+// A station dot of a transit tile (kind 8 only, transit.hpp), at one whole zoom of the lines.
+struct StationMark {
+    double lat = 0, lon = 0;
+    std::uint64_t muid = 0;
+    std::int32_t zoom = 0;                    // style zoom the place beside the track belongs to
+    std::uint32_t argb = 0, rank = 0;         // rank: Apple PID 157, lower first
+    bool white = false;                       // the one mark of an interchange, else a dot in the line's colour
+    float dir[2] = {1, 0}, offset = 0, length = 0;   // points along dir (east, north) from the station; a white mark is that much longer
+    float from = 0, to = 100;                 // map zooms it is shown at
+    std::array<std::uint8_t, 24> size{};      // icon size 2..5 by label zoom, 0 = no dot at that zoom (Apple shows a badge or nothing)
+};
 struct MeshStyle {
     std::uint8_t kind = 0;                          // 0 = base, 1 = roads, 2 = flat style-58 detail, 3 = footprints, 4 = source13 points
     std::shared_ptr<const style::Sheet> sheet;      // the sheet the style indices belong to
@@ -82,6 +93,7 @@ struct MeshStyle {
     std::shared_ptr<const ElevationRaster> elevation;
     std::vector<MeshLabel> labels;
     std::vector<LabelPoint> labelPoints;
+    std::vector<StationMark> stations;
     // Purpose: publish optional platform lettering after drawable geometry, without a shared-field race.
     // Invocation: core's text result queue; only the render thread reads/writes these two members.
     // Contract: workers read immutable source metadata and return LabelData; no worker mutates this slot.

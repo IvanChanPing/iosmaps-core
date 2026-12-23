@@ -2,12 +2,14 @@
 //! Input: the unpacked chapters 128 (systems and their lines) and 129 (track pieces, "links"). Not drawn yet: this is the reader only.
 //!
 //! Read from GeoServices 24B156: _readTransitSystems, _readTransitNetwork, decodeSectionEncodingWithHeader 0x192f9083c,
-//! decodeAttributeSet, _readTransitSystemsChapterIDSet / LabelSet, _convertTransitLineKeys. Left out: line names, shields, stations.
+//! decodeAttributeSet, _readTransitSystemsChapterIDSet / LabelSet, _convertTransitLineKeys. Stations: the same reader plus
+//! _decodeTransitLabelsFromStream, decodeZoomRanks, _decodeLabelTextPlacementsFromStream. Left out: names and shields (their bits are skipped).
 //!
 //! A tile that ends early or makes no sense gives None, never a panic (the library is built with panic = abort).
 //! Check against Apple's own decoder output on a real tile: examples/transit_dump.rs (run on the build box, tiles are not in the repo).
 use crate::traffic_join::Range;
 
+const MANY: usize = 1 << 16;    // OURS: more stations, entrances or transfers than this are a broken tile (real ones: up to 457)
 const LIMIT: usize = 1 << 20;   // OURS: as in vertex_pool.cpp, more points or pieces than this is a broken tile
 
 /// Highest bit of each byte first (unlike the traffic tiles).
@@ -27,6 +29,10 @@ impl<'a> Bits<'a> {
     fn sized(&mut self) -> Option<u32> { let n = self.width()?; self.get(n) }
     fn count(&mut self) -> Option<usize> { let n = self.sized()? as usize; (n <= LIMIT).then_some(n) }
     fn signed(&mut self, n: u32) -> Option<i32> { let v = self.get(n)?; Some(if n == 0 { 0 } else { (v << (32 - n)) as i32 >> (32 - n) }) }
+    /// n values of w bits each, not needed.
+    fn skip(&mut self, n: usize, w: u32) -> Option<()> { let n = n.checked_mul(w as usize)?; if n > self.data.len() * 8 - self.at { return None; } self.at += n; Some(()) }
+    /// 6 bits of width - 1 (64 bit ids).
+    fn id_width(&mut self) -> Option<u32> { Some(self.get(6)? + 1) }
     fn ids(&mut self, n: usize) -> Option<Vec<u64>> {
         if !self.flag()? { return Some(vec![0; n]); }
         let w = self.get(6)? + 1;
@@ -42,23 +48,29 @@ pub struct Line { pub system: u32, pub rgb: [u8; 3], pub muid: u64, pub attrs: V
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link { pub sections: Range, pub lines: Vec<u32> }
 
+/// A station. `xy` None = not in this tile. `lines`: the lines that stop here. `interchange`: drawn as one white mark instead of a dot per line.
+/// `parent`: id of the station it belongs to, 0 = none. `from`..`to`: the zooms it is shown at, `to` 100 = no end (a big station hands over
+/// to its parts).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Station { pub xy: Option<[f32; 2]>, pub muid: u64, pub parent: u64, pub attrs: Vec<(u32, u32)>, pub lines: Vec<u32>, pub interchange: bool, pub from: f32, pub to: f32 }
+
 /// `xy`: tile units 0..1, y up. `control`: per point, true = a curve's control point; empty = no curves in this tile.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Network { pub systems: Vec<u64>, pub lines: Vec<Line>, pub links: Vec<Link>, pub xy: Vec<f32>, pub control: Vec<bool>, pub sections: Vec<Range> }
+pub struct Network { pub systems: Vec<u64>, pub lines: Vec<Line>, pub links: Vec<Link>, pub xy: Vec<f32>, pub control: Vec<bool>, pub sections: Vec<Range>, pub stations: Vec<Station> }
 
-/// Style attributes: each line starts from the one before, sets some keys (32 at most) and drops some.
-fn attributes(b: &mut Bits, lines: &mut [Line]) -> Option<()> {
+/// Style attributes: key 5 starts as `kind` (1 = line, 3 = point), each item starts from the one before, sets some keys (32 at most) and drops some.
+fn attributes(b: &mut Bits, n: usize, kind: u32) -> Option<Vec<Vec<(u32, u32)>>> {
     let (key, value, adds, drops) = (b.get(5)?, b.get(5)?, b.get(5)?, b.get(5)?);
-    let mut now = vec![(5, 1)];
-    for l in lines {
+    let (mut now, mut out) = (vec![(5, kind)], Vec::new());
+    for _ in 0..n {
         for _ in 0..b.get(adds)? {
             let (k, v) = (b.get(key)?, b.get(value)?);
             match now.binary_search_by_key(&k, |a: &(u32, u32)| a.0) { Ok(i) => now[i].1 = v, Err(i) => if now.len() < 32 { now.insert(i, (k, v)) } }
         }
         for _ in 0..b.get(drops)? { let k = b.get(key)?; now.retain(|a| a.0 != k); }
-        l.attrs = now.clone();
+        out.push(now.clone());
     }
-    Some(())
+    Some(out)
 }
 
 fn points(b: &mut Bits, out: &mut Network) -> Option<()> {
@@ -103,19 +115,20 @@ pub fn read(systems: &[u8], network: &[u8]) -> Option<Network> {
         out.lines.extend((0..lines).map(|_| Line { system, rgb: [0; 3], muid: 0, attrs: Vec::new() }));
     }
     for l in &mut out.lines { l.rgb = [b.get(8)? as u8, b.get(8)? as u8, b.get(8)? as u8]; }
-    attributes(b, &mut out.lines)?;
+    let attrs = attributes(b, out.lines.len(), 1)?;
+    for (l, a) in out.lines.iter_mut().zip(attrs) { l.attrs = a; }
     if b.flag()? { let w = b.width()?; for _ in 0..out.lines.len() { if b.flag()? { b.get(w)?; } } }   // names
     let muids = b.ids(out.lines.len())?;
     for (l, id) in out.lines.iter_mut().zip(muids) { l.muid = id; }
 
     let b = &mut Bits { data: network, at: 0 };
     let links = b.count()?;
-    b.count()?;   // stations
+    let stations = b.count()?;
     points(b, &mut out)?;
     let (count, system, line) = (b.width()?, b.width()?, b.width()?);
-    if links == 0 { return Some(out); }
+    let (mut at, mut entries) = (0u32, Vec::with_capacity(links));
+    if links > 0 {
     let (w, total) = (b.width()?, b.width()?);
-    let mut at = 0u32;
     for _ in 0..links {
         let count = b.get(w)?;
         out.links.push(Link { sections: Range { first: at, count }, lines: Vec::new() });
@@ -124,10 +137,172 @@ pub fn read(systems: &[u8], network: &[u8]) -> Option<Network> {
     }
     b.get(total)?;   // number of line entries of all links together
     for l in &mut out.links {
-        for _ in 0..b.get(count)? {
+        entries.push(b.get(count)? as usize);
+        for _ in 0..entries[entries.len() - 1] {
             let (s, i) = (b.get(system)? as usize, b.get(line)? as usize);
             let end = first.get(s + 1).copied().unwrap_or(out.lines.len());
             if let Some(i) = first.get(s).map(|f| f + i).filter(|i| *i < end) { l.lines.push(i as u32); }   // Apple keeps a dead entry instead
+        }
+    }
+    }
+    // OURS: a tile whose stations cannot be read still shows its lines.
+    out.stations = stations_of(b, stations, &out, at as usize, &first, [count, system, line], &entries).unwrap_or_default();
+    Some(out)
+}
+
+/// Offsets of names in the string chapter: skipped.
+fn labels(b: &mut Bits, n: usize) -> Option<()> {
+    if !b.flag()? { return Some(()); }
+    let w = b.width()?;
+    b.sized()?;
+    for _ in 0..n { if b.flag()? { b.get(w)?; } }
+    Some(())
+}
+
+fn zoom_ranks(b: &mut Bits, n: usize) -> Option<Vec<f32>> {
+    if !b.flag()? { return Some(vec![100.0; n]); }
+    let (scale, base, w) = (b.sized()? as f32, b.sized()? as f32, b.width()?);
+    (0..n).map(|_| Some(if b.flag()? { (b.get(w)? as f32 + base) / scale } else { 100.0 })).collect()
+}
+
+/// Where the names may stand: skipped.
+fn placements(b: &mut Bits, n: usize, points: bool) -> Option<()> {
+    if n == 0 || !b.flag()? { return Some(()); }
+    b.sized()?;
+    let (count, a, c, d, xy) = (b.get(3)? + 1, b.get(3)? + 1, b.get(3)? + 1, b.get(3)? + 1, b.width()?);
+    for _ in 0..n {
+        if !b.flag()? { continue; }
+        b.get(1)?;
+        for _ in 0..b.get(count)? {
+            b.get(a + c)?;
+            if b.flag()? { b.get(d)?; }
+            b.get(1)?;
+            if b.flag()? && points { b.skip(2, xy)?; }
+        }
+    }
+    Some(())
+}
+
+/// The rest of chapter 129, in Apple's order. `used`: point ranges taken by the links; `widths`: of the line lists (count, system, line);
+/// `entries`: line entries of each link. The lines that stop at a station come second to last, so everything before has to be walked.
+/// Blocks Apple reads only above a tile version (8..64) are always present in the tiles served today.
+fn stations_of(b: &mut Bits, n: usize, net: &Network, used: usize, first: &[usize], widths: [u32; 3], entries: &[usize]) -> Option<Vec<Station>> {
+    let [count, system, line] = widths;
+    if n > MANY { return None; }
+    let mut out = Vec::with_capacity(n);
+    let mut section = used;
+    for _ in 0..n {
+        let xy = if b.flag()? {
+            let r = net.sections.get(section)?;
+            if r.count != 1 { return None; }
+            section += 1;
+            Some([net.xy[2 * r.first as usize], net.xy[2 * r.first as usize + 1]])
+        } else { None };
+        out.push(Station { xy, muid: 0, parent: 0, attrs: Vec::new(), lines: Vec::new(), interchange: false, from: 0.0, to: 100.0 });
+    }
+    if n > 0 { for (s, a) in out.iter_mut().zip(attributes(b, n, 3)?) { s.attrs = a; } }
+    labels(b, n)?;
+    for (s, id) in out.iter_mut().zip(b.ids(n)?) { s.muid = id; }
+    // A station by its number, or an id.
+    let either = |b: &mut Bits, station: u32, id: u32| if b.flag()? { b.get(station).map(|_| ()) } else { b.get64(id).map(|_| ()) };
+    if b.flag()? {   // stations at the ends of the links
+        let (id, index) = (b.id_width()?, b.width()?);
+        b.sized()?;
+        for k in entries {
+            either(b, index, id)?;
+            either(b, index, id)?;
+            for _ in 0..*k { b.get(2)?; for _ in 0..2 { if b.flag()? { either(b, index, id)?; } } }
+        }
+    }
+    if b.flag()? {
+        let (a, c) = (b.width()?, b.width()?);
+        b.sized()?;
+        for _ in 0..n { let k = b.get(a)? as usize; b.skip(k, c)?; }
+    }
+    if b.flag()? { let w = b.width()?; b.skip(entries.iter().sum(), w)?; }
+    if !net.links.is_empty() && b.flag()? { return None; }
+    let (mut access, mut access_points) = (0, false);
+    if b.flag()? {   // entrances
+        access = b.count()?;
+        if access > MANY { return None; }
+        let (id, index, id2, w) = (b.id_width()?, b.width()?, b.id_width()?, b.width()?);
+        let mut own = Network::default();
+        points(b, &mut own)?;
+        access_points = !own.xy.is_empty();
+        attributes(b, access, 3)?;
+        for _ in 0..access {
+            b.get64(id)?;
+            either(b, index, id2)?;
+            b.get(2)?;
+            b.get(w)?;
+            if b.flag()? { let w = b.get(4)? + 1; b.get(w)?; }
+        }
+    }
+    if b.flag()? {   // the station a station belongs to
+        let (id, index) = (b.id_width()?, b.width()?);
+        let ids = (0..b.count()?).map(|_| b.get64(id)).collect::<Option<Vec<_>>>()?;
+        for i in 0..n {
+            if !b.flag()? { continue; }
+            let (station, k) = (b.flag()?, b.get(index)? as usize);
+            out[i].parent = if station { out.get(k)?.muid } else { *ids.get(k)? };
+            if b.flag()? { b.get(1 + index)?; }
+        }
+    }
+    if b.flag()? && n > 0 { for (s, r) in out.iter_mut().zip(zoom_ranks(b, n)?) { s.from = if r < 100.0 { r } else { 0.0 }; } }
+    let mut transfers = 0;
+    if b.flag()? {
+        let (c, sections, id, index) = (b.width()?, b.width()?, b.id_width()?, b.width()?);
+        transfers = b.count()?;
+        if transfers > MANY { return None; }
+        for _ in 0..transfers { let k = b.get(c)?; b.get(sections)?; for _ in 0..k { either(b, index, id)?; } }
+        points(b, &mut Network::default())?;
+        if b.flag()? { attributes(b, transfers, 1)?; }
+    }
+    if b.flag()? {
+        let (name, c, w) = (b.width()?, b.width()?, b.width()?);
+        b.sized()?;
+        b.sized()?;
+        for _ in 0..n {
+            b.get(2)?;
+            if b.flag()? { b.skip(3, name)?; }
+            let k = b.get(c)? as usize;
+            b.skip(k, system + line)?;
+            if b.flag()? { b.skip(1, w + c)?; }
+        }
+    }
+    if b.flag()? { b.sized()?; for _ in 0..net.links.len() { if b.flag()? { let k = b.get(count)? as usize; b.skip(k, count)?; } } }
+    for (s, r) in out.iter_mut().zip(zoom_ranks(b, n)?) { s.to = r; }
+    if b.flag()? { for k in entries { if b.flag()? { b.skip(*k, 2)?; } } }   // directions
+    if b.flag()? {   // the part of a link a section covers
+        let w = b.width()?;
+        for l in &net.links { if b.flag()? { for _ in 0..2 * l.sections.count { if b.flag()? { b.get(w)?; } } } }
+    }
+    labels(b, access)?;
+    placements(b, n, !net.xy.is_empty())?;
+    placements(b, access, access_points)?;
+    for k in [transfers, transfers, access, access] { zoom_ranks(b, k)?; }
+    if b.flag()? { for s in &mut out { s.interchange = b.flag()?; } }
+    if b.flag()? {
+        let (c, d) = (b.width()?, b.width()?);
+        b.sized()?;
+        for _ in 0..access { if b.flag()? { b.get(c)?; if b.flag()? { b.get(d)?; } } }
+    }
+    if b.flag()? {
+        let (id, index, c) = (b.id_width()?, b.width()?, b.id_width()?);
+        let k = b.count()?;
+        b.sized()?;
+        for _ in 0..k { b.get(index)?; for _ in 0..b.get64(c)? { either(b, index, id)?; } }
+    }
+    if b.flag()? {
+        let w = b.width()?;
+        b.sized()?;
+        for s in &mut out {
+            if !b.flag()? { continue; }
+            for _ in 0..b.get(w)? {
+                let (k, i) = (b.get(system)? as usize, b.get(line)? as usize);
+                let end = first.get(k + 1).copied().unwrap_or(net.lines.len());
+                if let Some(i) = first.get(k).map(|f| f + i).filter(|i| *i < end) { s.lines.push(i as u32); }
+            }
         }
     }
     Some(out)

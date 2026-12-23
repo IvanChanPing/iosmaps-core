@@ -7,7 +7,9 @@
 //!
 //! OURS: ends are joined when they are at the same point and share a line (iOS: ids further on in the tile; the same joints on all z13-z15
 //! sample tiles, 1833 of 1853 at z10). Tile edges always end along the edge (iOS only when the neighbour's lines differ). Not here: selected
-//! lines, merging by line number (unused in every sample tile), station dots.
+//! lines, merging by line number (unused in every sample tile).
+//!
+//! Station dots: md::TransitConnectedNode (constructor 0x1b7248418, createDots 0x1b7248a08, updateExternalIcon 0x1b7249f18).
 use crate::traffic_join::Range;
 use crate::transit::Network;
 use std::collections::HashMap;
@@ -23,9 +25,15 @@ pub struct Look { pub width: f32, pub gap: f32, pub outline: f32, pub group: u32
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Strip { pub line: u32, pub points: Range, pub ends: [f32; 4] }
 
+/// A dot on a line where a train stops, or (`white`) the one mark of an interchange. It stands `offset` screen points along `dir` (y up) from
+/// its station; a white mark is stretched by `length` points along `dir`. `line` gives the colour.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark { pub station: u32, pub white: u32, pub line: u32, pub dir: [f32; 2], pub offset: f32, pub length: f32 }
+
 /// `xy` tile units, `offset` screen points, one per point.
 #[derive(Default)]
-pub struct Layout { pub xy: Vec<f32>, pub offset: Vec<f32>, pub list: Vec<Strip> }
+pub struct Layout { pub xy: Vec<f32>, pub offset: Vec<f32>, pub list: Vec<Strip>, pub marks: Vec<Mark> }
 
 type V = [f32; 2];
 fn sub(a: V, b: V) -> V { [a[0] - b[0], a[1] - b[1]] }
@@ -220,6 +228,53 @@ fn leaving(p: &Piece, last: bool) -> Vec<V> {
     if last { p.sections[p.sections.len() - 1].iter().rev().take(5).copied().collect() } else { p.sections[0].iter().take(5).copied().collect() }
 }
 
+/// The marks of all stations. `joints`: ends that belong together and the base piece's end; `to`: per joint, the base slot of the others' slots.
+fn marks(net: &Network, pieces: &[Piece], joints: &[(Vec<End>, End, HashMap<(usize, usize), usize>)], end_offset: &[[Vec<f32>; 2]], cut: &[[Vec<Option<V>>; 2]]) -> Vec<Mark> {
+    let mut at: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+    for (i, (joint, _, _)) in joints.iter().enumerate() { at.entry(pieces[joint[0].piece].ends[joint[0].last as usize].map(|v| (v + 0.0).to_bits())).or_default().push(i); }
+    let square = |e: End| pieces[e.piece].dir[e.last as usize].map(|d| [d[1], -d[0]]);   // to the right of the drawing direction
+    let mut out = Vec::new();
+    for (n, s) in net.stations.iter().enumerate() {
+        let (Some(xy), Some(any)) = (s.xy, s.lines.first()) else { continue };
+        let here: Vec<&(Vec<End>, End, HashMap<(usize, usize), usize>)> = at.get(&xy.map(|v| (v + 0.0).to_bits())).into_iter().flatten().map(|i| &joints[*i])
+            .filter(|j| j.0.iter().any(|e| net.links[e.piece].lines.iter().any(|l| s.lines.contains(l)))).collect();
+        let mark = |white: bool, line: u32, dir: V, offset: f32, length: f32| Mark { station: n as u32, white: white as u32, line, dir, offset, length };
+        if s.interchange {
+            // Across the two pieces that carry most lines and run on into each other, else across the piece with most lines.
+            let ends: Vec<End> = here.iter().flat_map(|j| j.0.iter().copied()).collect();
+            let count = |e: &End| net.links[e.piece].lines.len();
+            let (mut most, mut dir) = (0, None);
+            for (i, a) in ends.iter().enumerate() {
+                for b in &ends[i + 1..] {
+                    let Some((into, from, _)) = through(pieces, *a, *b) else { continue };
+                    let sum = count(a) + count(b);
+                    if dot(into, from) >= 0.0 && sum > most { if let Some(d) = unit([into[0] + from[0], into[1] + from[1]]) { most = sum; dir = Some([d[1], -d[0]]); } }
+                }
+            }
+            if dir.is_none() { for e in &ends { if count(e) > most { most = count(e); dir = square(*e); } } }
+            let wide = ends.iter().filter_map(|e| { let k = &pieces[e.piece].slots; Some(k.last()?.offset - k.first()?.offset) }).fold(0.0, f32::max);
+            out.push(mark(true, *any, dir.unwrap_or([1.0, 0.0]), 0.0, if dir.is_some() { wide } else { 0.0 }));
+            continue;
+        }
+        let before = out.len();
+        for (joint, base, to) in here {
+            let mut taken = Vec::new();   // one dot for each place at the joint
+            for e in joint {
+                for l in net.links[e.piece].lines.iter().filter(|l| s.lines.contains(l)) {
+                    let Some(i) = pieces[e.piece].slot_of.get(l).copied() else { continue };
+                    let place = if e == base { i } else { to.get(&(e.piece, i)).copied().unwrap_or(i) };
+                    if taken.contains(&place) { continue; }
+                    taken.push(place);
+                    let Some(dir) = cut[e.piece][e.last as usize][i].and_then(unit).map(neg).or_else(|| square(*e)) else { continue };
+                    out.push(mark(false, pieces[e.piece].slots[i].line, dir, end_offset[e.piece][e.last as usize][i], 0.0));
+                }
+            }
+        }
+        if out.len() == before { out.push(mark(false, *any, [1.0, 0.0], 0.0, 0.0)); }
+    }
+    out
+}
+
 /// Cut along the tile edge, so that the strips of two tiles meet without a gap.
 fn edge_cut(at: V, dir: V) -> Option<V> {
     let left = [-dir[1], dir[0]];
@@ -247,10 +302,13 @@ pub fn layout(net: &Network, looks: &[Look], point: f32, slide: f32) -> Layout {
     let mut end_offset: Vec<[Vec<f32>; 2]> = pieces.iter().map(|p| { let o: Vec<f32> = p.slots.iter().map(|s| s.offset).collect(); [o.clone(), o] }).collect();
     let mut cut: Vec<[Vec<Option<V>>; 2]> = pieces.iter().map(|p| [vec![None; p.slots.len()], vec![None; p.slots.len()]]).collect();
     let mut room = vec![[0.0f32; 2]; pieces.len()];
+    let mut joined = Vec::new();
     for joint in joints(net, &pieces) {
         let base = base(&pieces, &joint);
+        let mut places = HashMap::new();
         if !pieces[base.piece].slots.is_empty() {
-            for ((piece, slot), to) in joint_slots(net, &pieces, &joint, base) {
+            places = joint_slots(net, &pieces, &joint, base);
+            for (&(piece, slot), &to) in &places {
                 let e = *joint.iter().find(|e| e.piece == piece).unwrap();
                 let mut flip = e.last == base.last;
                 if let Some((into, from, _)) = through(&pieces, e, base) {
@@ -286,7 +344,9 @@ pub fn layout(net: &Network, looks: &[Look], point: f32, slide: f32) -> Layout {
                 }
             }
         }
+        joined.push((joint, base, places));
     }
+    out.marks = marks(net, &pieces, &joined, &end_offset, &cut);
 
     for (n, p) in pieces.iter().enumerate() {
         if p.sections.is_empty() { continue; }
@@ -339,7 +399,10 @@ pub fn layout(net: &Network, looks: &[Look], point: f32, slide: f32) -> Layout {
 /// A line for the stylesheet: `attrs` numbers (key, value pairs) start at `first` in the list `transit_lines` hands out.
 #[repr(C)]
 pub struct LineInfo { pub system: u32, pub rgb: u32, pub first: u32, pub count: u32 }
-pub struct Tile { net: Network, lines: Vec<LineInfo>, attrs: Vec<u32> }
+/// A station; its attributes as in LineInfo. x, y in tile units, y up.
+#[repr(C)]
+pub struct StationInfo { pub muid: u64, pub x: f32, pub y: f32, pub from: f32, pub to: f32, pub first: u32, pub count: u32 }
+pub struct Tile { net: Network, lines: Vec<LineInfo>, stations: Vec<StationInfo>, attrs: Vec<u32> }
 
 unsafe fn bytes<'a, T>(p: *const T, n: usize) -> &'a [T] { if p.is_null() || n == 0 { &[] } else { std::slice::from_raw_parts(p, n) } }
 
@@ -355,8 +418,19 @@ pub unsafe extern "C" fn transit_read(systems: *const u8, systems_bytes: usize, 
         for (k, v) in &l.attrs { attrs.extend([*k, *v]); }
         LineInfo { system: l.system, rgb: u32::from_be_bytes([0, l.rgb[0], l.rgb[1], l.rgb[2]]), first, count: l.attrs.len() as u32 }
     }).collect();
-    Box::into_raw(Box::new(Tile { net, lines, attrs }))
+    let stations = net.stations.iter().map(|s| {
+        let first = attrs.len() as u32;
+        for (k, v) in &s.attrs { attrs.extend([*k, *v]); }
+        let [x, y] = s.xy.unwrap_or([0.0; 2]);
+        StationInfo { muid: s.muid, x, y, from: s.from, to: s.to, first, count: s.attrs.len() as u32 }
+    }).collect();
+    Box::into_raw(Box::new(Tile { net, lines, stations, attrs }))
 }
+/// The numbers are in the same list as those of the lines.
+#[no_mangle]
+pub unsafe extern "C" fn transit_stations(tile: *const Tile, count: *mut usize) -> *const StationInfo { *count = (*tile).stations.len(); (*tile).stations.as_ptr() }
+#[no_mangle]
+pub unsafe extern "C" fn transit_marks(l: *const Layout, count: *mut usize) -> *const Mark { *count = (*l).marks.len(); (*l).marks.as_ptr() }
 #[no_mangle]
 pub unsafe extern "C" fn transit_lines(tile: *const Tile, attrs: *mut *const u32, count: *mut usize) -> *const LineInfo {
     *attrs = (*tile).attrs.as_ptr();
@@ -442,6 +516,20 @@ mod tests {
         let e = &o.list[0].ends[2..];
         assert!(e[0] == 0.0 && (e[1] - 1.118).abs() < 1e-3, "{e:?}");
     }
+    fn station(xy: V, lines: &[u32], interchange: bool) -> crate::transit::Station { crate::transit::Station { xy: Some(xy), muid: 1, parent: 0, attrs: vec![], lines: lines.to_vec(), interchange, from: 0.0, to: 100.0 } }
+    #[test] fn a_station_has_a_dot_on_every_line_that_stops() {
+        let mut n = net(vec![line(0, 1), line(0, 2), line(0, 3)], &[(EAST, &[0, 1, 2]), (&[[0.5, 0.5], [0.9, 0.5]], &[0, 1, 2])]);
+        n.stations = vec![station([0.5, 0.5], &[0, 2], false), station([0.5, 0.5], &[0, 1, 2], true), station([0.3, 0.3], &[1], false)];
+        let m = layout(&n, &[L; 3], 0.001, 0.01).marks;
+        assert_eq!(m.iter().map(|m| (m.station, m.white, m.line, m.offset, m.length)).collect::<Vec<_>>(), [(0, 0, 0, -3.0, 0.0), (0, 0, 2, 3.0, 0.0), (1, 1, 0, 0.0, 6.0), (2, 0, 1, 0.0, 0.0)]);
+        assert!(m[..3].iter().all(|m| m.dir == [0.0, -1.0]));   // a train going east has its right side south
+    }
+    /// Drawn the other way round, the second piece gives the same places: still one dot for each line.
+    #[test] fn dots_of_two_pieces_fall_together() {
+        let mut n = net(vec![line(0, 1), line(0, 2)], &[(EAST, &[0, 1]), (&[[0.9, 0.5], [0.5, 0.5]], &[1, 0])]);
+        n.stations = vec![station([0.5, 0.5], &[0, 1], false)];
+        assert_eq!(layout(&n, &[L; 2], 0.001, 0.01).marks.len(), 2);
+    }
     #[test] fn odd_tiles_never_panic() {
         let mut x = 7u64;
         let mut next = |n: u64| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (x >> 33) % n };
@@ -451,9 +539,11 @@ mod tests {
             let links: Vec<(Vec<V>, Vec<u32>)> = (0..next(7)).map(|_| ((0..next(4)).map(|_| [next(4) as f32 / 3.0, next(4) as f32 / 3.0]).collect(), (0..next(5)).map(|_| next(count) as u32).collect())).collect();
             let refs: Vec<(&[V], &[u32])> = links.iter().map(|(a, b)| (a.as_slice(), b.as_slice())).collect();
             let looks: Vec<Look> = (0..count).map(|_| Look { width: next(3) as f32, merge_colour: next(2) as u32, merge_over: next(4) as u32, group: next(2) as u32, ..L }).collect();
-            let n = net(lines, &refs);
+            let mut n = net(lines, &refs);
+            n.stations = (0..next(4)).map(|_| station([next(4) as f32 / 3.0, next(4) as f32 / 3.0], &[next(count) as u32, next(count) as u32], next(2) == 0)).collect();
             let o = layout(&n, &looks, 0.01, next(3) as f32 * 0.2);
             assert!(o.offset.iter().chain(&o.xy).all(|v| v.is_finite()) && o.xy.len() == 2 * o.offset.len());
+            assert!(o.marks.iter().all(|m| m.offset.is_finite() && m.length >= 0.0 && m.dir[0].is_finite() && m.dir[1].is_finite()));
             assert!(o.list.iter().all(|s| s.points.count > 1 && s.ends.iter().all(|v| v.abs() <= 4.001)));
         }
     }

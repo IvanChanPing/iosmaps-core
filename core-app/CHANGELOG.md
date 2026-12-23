@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-23 22:00 — Transit map: stations now show on the train lines. Each line that stops there has a dot in its own colour, and interchanges get one white mark, stretched across lines that run side by side. The dots show up to about zoom 15.
 - 2026-12-23 21:22 — Train and bus lines: choose Transit in Map Modes and the map shows Apple's subway, train, tram and bus lines in their own colours. Lines that share a track run side by side, split smoothly where they part, and follow hills in 3D. Station dots and line badges are not in yet.
 - 2026-12-23 20:31 — The blue dot: the map shows where you are, with the iPhone's size, pulse and shadow. A soft blue wedge shows which way the phone points, and a see-through circle replaces the dot when your location is vague. On a tilted map the dot lies flat like a coin. It is hidden during turn-by-turn.
 - 2026-12-23 20:16 — Live traffic: turn on Traffic in Map Modes and the roads show Apple's live speeds, from dark red (slowest) and red to yellow and green, in the iPhone's colours and widths. The lines sit on the road in 3D too and update every 2 minutes. Accident and roadwork icons are not there yet.
