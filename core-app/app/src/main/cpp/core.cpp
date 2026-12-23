@@ -180,6 +180,10 @@ std::vector<Job> trafficJobs;                              // under mutex, like 
 void transitWorker();              // train and bus lines (layer 8), defined after trafficWorker; started by load(), idle until Map Modes > Transit
 constexpr std::uint8_t kTransitLayer = 8;
 std::atomic<bool> transitOn{false};
+// Style key of a tile's batches in the renderer: the style zoom, + kTransitLook for the look of the map in Transit. Both looks stay in the
+// renderer's small per-tile list, so the switch restyles tiles and never rebuilds them.
+constexpr int kTransitLook = 100;
+int lookKey(int zoom) { return transitOn.load() ? zoom + kTransitLook : zoom; }
 struct TransitJob { Job job; std::vector<transit::Ground> ground; };
 std::vector<TransitJob> transitJobs;                       // under mutex
 Clock::time_point trafficDue = Clock::time_point::max();   // under mutex: the next visible traffic tile that needs new speeds
@@ -883,7 +887,9 @@ void localWorker(bool textOnly) {
             job = *next;
             svc = service; styles = sheet; raw = store[job.id].raw;
         }
-        const int zoom = job.work == Work::Restyle ? job.zoom : [&]{ const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
+        const int key = job.work == Work::Restyle ? job.zoom : [&]{ const CameraState s = camera.snapshot(); return lookKey(styleZoom(s.zoom + s.zoomShift)); }();
+        const int zoom = key % kTransitLook;
+        const bool inTransit = key >= kTransitLook;
         const auto t0 = Clock::now();
         try {
             if (job.work == Work::Text) {
@@ -898,12 +904,12 @@ void localWorker(bool textOnly) {
             }
             if (job.work == Work::Restyle) {
                 StyledTile styled = job.id.layer == kTrafficLayer ? traffic::style(*job.style, zoom) : job.id.layer == kTransitLayer ? transit::style(*job.style, zoom)
-                                                                                                    : styleMesh(*job.style, zoom);
+                                                                                                    : styleMesh(*job.style, zoom, inTransit);
                 {
                     std::lock_guard<std::mutex> l(mutex);
                     ++counters.restyles;
                     counters.restyleMsMax = std::max(counters.restyleMsMax, msSince(t0));
-                    built.push_back({job.id, Work::Restyle, nullptr, job.style, zoom, std::move(styled.batches), false});
+                    built.push_back({job.id, Work::Restyle, nullptr, job.style, key, std::move(styled.batches), false});
                     dirty = true;
                 }
                 changed.notify_all();
@@ -932,13 +938,13 @@ void localWorker(bool textOnly) {
                 }
                 utimensat(AT_FDCWD, path.c_str(), nullptr, 0);   // least-recently-used order: this file was just used
                 colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: material colours (not stored in the disk mesh)
-                StyledTile styled = styleMesh(*mesh->style, zoom);
+                StyledTile styled = styleMesh(*mesh->style, zoom, inTransit);
                 {
                     std::lock_guard<std::mutex> l(mutex);
                     ++counters.diskHits; ++counters.loads;
                     counters.loadMsMax = std::max(counters.loadMsMax, msSince(t0));
                     auto style = mesh->style;
-                    built.push_back({job.id, Work::Load, std::move(mesh), std::move(style), zoom, std::move(styled.batches), true});
+                    built.push_back({job.id, Work::Load, std::move(mesh), std::move(style), key, std::move(styled.batches), true});
                     dirty = true;
                 }
                 changed.notify_all();
@@ -949,6 +955,7 @@ void localWorker(bool textOnly) {
             StyledTile styled;
             double ms = 0;
             auto mesh = buildMesh(job.id, *raw, styles, zoom, styled, ms, job.id.layer == 2 ? detailGround(*svc, job.id.key) : 0);
+            if (inTransit) styled = styleMesh(*mesh->style, zoom, true);   // buildMesh styles and logs the normal look
             bool saved = false;
             const std::string path = meshPath(job.id, *svc);
             if (!path.empty()) {
@@ -967,7 +974,7 @@ void localWorker(bool textOnly) {
                 if (saved) { ++counters.diskWrites; counters.diskWriteBytes += mesh->gpuBytes(); trim = ++diskWritesTotal % 64 == 0; }
                 else if (!path.empty()) ++counters.diskWriteFails;
                 auto style = mesh->style;
-                built.push_back({job.id, Work::Build, std::move(mesh), std::move(style), zoom, std::move(styled.batches), saved});
+                built.push_back({job.id, Work::Build, std::move(mesh), std::move(style), key, std::move(styled.batches), saved});
                 dirty = true;
             }
             changed.notify_all();
@@ -1340,9 +1347,9 @@ void transitWorker() {
             }, stats));
             const int zoom = [] { const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
             auto styled = transit::style(*mesh->style, zoom);
-            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu badge rows=%zu badges without art=%zu",
+            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu badge rows=%zu badges without art=%zu transfers=%zu",
                       id.key.z, id.key.x, id.key.y, raw->size(), stats.readable ? 1 : 0, stats.curves ? 1 : 0, stats.lines, stats.unstyled, stats.strips, styled.batches.size(), zoom,
-                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size(), stats.rows, stats.noPicture);
+                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size(), stats.rows, stats.noPicture, stats.transfers);
             {
                 std::lock_guard<std::mutex> l(mutex);
                 auto style = mesh->style;
@@ -2048,7 +2055,7 @@ void renderLoop() {
             wasFlinging = still;
         }
         const CameraState cam = camera.snapshot();
-        const int targetZoom = styleZoom(cam.zoom + cam.zoomShift);   // zoomShift: globe pan keeps the style zoom
+        const int targetKey = lookKey(styleZoom(cam.zoom + cam.zoomShift)), targetZoom = targetKey % kTransitLook;   // zoomShift: globe pan keeps the style zoom
         // Purpose: the zoomed-out globe (owner 2026-12-16 "Mak it zoom out to the glob", GLOBE_SPEC slice S1).
         // Invocation: every frame, before both draw paths. Contract: iOS Standard type-2 camera (globe.cpp makeView);
         // globe drawing while the iOS centre zoom is <= 13 (daVinciGlobeSplinedMaxZoom), flat path above. OURS: the 3D
@@ -2077,13 +2084,13 @@ void renderLoop() {
         // Invocation: globe frames; recomputed only when the sheet or style zoom changes. Fallback: the z0-3 value.
         if (globeOn) {
             static std::shared_ptr<const style::Sheet> capSheet;   // render thread only
-            static int capZoom = -1;
+            static int capZoom = -1;   // style key
             static std::uint32_t capArgb = 0xFF8DD5F6u;
             std::shared_ptr<const style::Sheet> styleSheet;
             { std::lock_guard<std::mutex> l(mutex); styleSheet = sheet; }
-            if (styleSheet && (styleSheet != capSheet || targetZoom != capZoom)) {
-                capSheet = styleSheet; capZoom = targetZoom; capArgb = 0xFF8DD5F6u;
-                const style::Attrs water{{3, 18}, {5, 2}, {65536, 0}, {65537, 0}, {65605, 2}, {65617, 0}};
+            if (styleSheet && (styleSheet != capSheet || targetKey != capZoom)) {
+                capSheet = styleSheet; capZoom = targetKey; capArgb = 0xFF8DD5F6u;
+                const style::Attrs water{{3, 18}, {5, 2}, {65536, 0}, {65537, 0}, {65605, targetKey >= kTransitLook ? 0u : 2u}, {65617, 0}};
                 const int index = styleSheet->match(water);
                 if (index >= 0) styleSheet->resolve(index, water, targetZoom).colour(style::kFillColour, capArgb);
                 diag::log("globe cap water style=%d zoom=%d argb=%08x", index, targetZoom, capArgb);
@@ -2121,7 +2128,7 @@ void renderLoop() {
         // successful presentation acknowledges Android redraw. Verification: idle/fade/gesture/recreate tour gates.
         if(!sceneChanged&&pendingUploads.empty()&&renderer->fading()){
             std::string error;double cpu=0;VkRenderer::FrameStats stats;
-            const auto result=renderer->drawTiles(satelliteMode?kNoItems:frameItems,targetZoom,satelliteMode?0xFF7F7F7Fu:0xFFF9F5EDu,error,cpu,stats,false);
+            const auto result=renderer->drawTiles(satelliteMode?kNoItems:frameItems,targetKey,satelliteMode?0xFF7F7F7Fu:0xFFF9F5EDu,error,cpu,stats,false);
             redraw=renderer->fading()||stats.labels.retry;
             if(result==VkRenderer::Result::Failed){fail("fade draw: "+error);renderer.reset();releaseResults(pendingUploads);}
             else if(result==VkRenderer::Result::Recreate){refreshFadeScene=true;if(!renderer->recreateSwapchain(error)){fail("fade swapchain: "+error);renderer.reset();}redraw=true;}
@@ -2642,8 +2649,8 @@ void renderLoop() {
                         // others), then the zooms on either side, so a zoom step finds every on-screen tile already styled and
                         // the renderer switches all of them in the same frame (vk_renderer drawTiles frameZoom, owner 2026-12-18).
                         if (e.work == Work::None)
-                            for (const int z : {targetZoom, renderer->frameStyleZoom(), targetZoom + 1, targetZoom - 1}) {
-                                if (z < 0 || z > 23 || renderer->hasStyle(id, z)) continue;
+                            for (const int z : {targetKey, renderer->frameStyleZoom(), targetKey + 1, targetKey - 1}) {
+                                if (z < 0 || z % kTransitLook > 23 || z / kTransitLook != targetKey / kTransitLook || renderer->hasStyle(id, z)) continue;
                                 if (auto st = renderer->styleOf(id)) {
                                     e.work = Work::Restyle;
                                     localJobs.push_back({id, Work::Restyle, z, std::move(st)});
@@ -2897,7 +2904,7 @@ void renderLoop() {
         const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildings3d(buildings3d.load());renderer->setCamera(cam);
         frameItems=fallback;
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
-        const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetZoom,
+        const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetKey,
                                                 satelliteMode ? 0xFF7F7F7Fu : 0xFFF9F5EDu, error, cpuMs, stats);
         // Upload backlog draws another frame; all other arrivals and touches wake the condition variable.
         redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts

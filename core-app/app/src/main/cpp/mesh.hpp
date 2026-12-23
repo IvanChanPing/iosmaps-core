@@ -212,7 +212,9 @@ struct StyledTile {
 // Areas: per visible feature one Fill batch (its own triangles, no stencil), stable-sorted by order.
 // Lines in either source: casing pass then fill pass; opaque features with the same look and adjacent ranges share one batch;
 // translucent ones get LineMask + LineCover over the same range.
-StyledTile styleMesh(const MeshStyle& mesh, int zoom);
+// transit: the look of the whole map in Map Modes > Transit. iOS: map type 8 sets client attribute 65549 = 2 (VKMapView
+// _applyMapDisplayStyle 0x1b674dba0) and the map is in the Muted emphasis (65605 = 0; water in the simulator's Transit map, 2026-12-23).
+StyledTile styleMesh(const MeshStyle& mesh, int zoom, bool transit = false);
 
 // Disk form ("IMC2", little-endian, version 2), immutable UInt16 chunks plus required LBL1 for base/road labels-v1 producers.
 // Detail's existing payload stays compatible. writeMesh flushes and synchronizes the

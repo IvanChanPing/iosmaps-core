@@ -12,11 +12,13 @@ struct TransitPlace { std::uint32_t piece, line; float offset; };
 struct TransitLook { float width, gap, outline; std::uint32_t group, mergeColour, mergeOver; };
 struct TransitStrip { std::uint32_t line, first, count; float ends[4]; };
 struct TransitStation { std::uint64_t muid; float x, y, from, to; std::uint32_t first, count; };
+struct TransitTransfer { std::uint32_t point, points; float from, to; std::uint32_t first, count; };
 struct TransitMark { std::uint32_t station, white, line; float dir[2], offset, length; };
 TransitTile* transit_read(const std::uint8_t* systems, std::size_t systemsBytes, const std::uint8_t* network, std::size_t networkBytes, std::uint32_t* curves);
 const TransitLine* transit_lines(const TransitTile*, const std::uint32_t** attrs, std::size_t* count);
 TransitLayout* transit_layout(const TransitTile*, const TransitLook* looks, std::size_t count, float point, float slide);
 const TransitStrip* transit_strips(const TransitLayout*, const float** xy, const float** offset, std::size_t* count);
+const TransitTransfer* transit_transfers(const TransitTile*, const float** xy, std::size_t* count);
 const TransitStation* transit_stations(const TransitTile*, std::size_t* count);
 const TransitMark* transit_marks(const TransitLayout*, std::size_t* count);
 const TransitPlace* transit_places(const TransitLayout*, std::size_t* count);
@@ -28,6 +30,8 @@ namespace iosmaps::core::transit {
 namespace {
 // Our own attribute numbers on kind-8 features, never sent to the stylesheet. Widths are hundredths of a point.
 constexpr std::uint32_t kZoom = 2000, kGroup = 2001, kFill = 2002, kEdge = 2003, kWidth = 2004, kOutline = 2005;
+// Walks between stations lie over all lines: iOS gives them the last places in the lines' layer (0x1b7400d04, sort keys -3 and -2; taken as unsigned).
+constexpr std::uint32_t kTransferGroup = 10000;
 struct Zooms { int from, to; };
 // Whole zooms one tile is laid out for: those it is shown at (data zooms 10, 13, 14, 15) and one more on each side for the change-over.
 // The looks stay the same from zoom 18 on (stylesheet).
@@ -155,6 +159,39 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
         }
         using BadgeKey = std::tuple<std::uint32_t, std::string, std::uint32_t>;   // type, text, colour
         std::map<BadgeKey, std::shared_ptr<const Picture>> drawn;
+        const float* walks = nullptr;
+        std::size_t walkCount = 0;
+        const TransitTransfer* transfers = transit_transfers(read.get(), &walks, &walkCount);
+        std::vector<std::pair<int, style::Attrs>> walkStyles;   // attributes as for a line (iOS createFeatures 0x1b6fea4c4)
+        for (std::size_t i = 0; i < walkCount; ++i) {
+            std::map<std::uint32_t, std::uint32_t> a;
+            for (std::uint32_t k = 0; k < transfers[i].count; ++k) a[numbers[transfers[i].first + 2 * k]] = numbers[transfers[i].first + 2 * k + 1];
+            for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65605, 2}, {65617, 0}}) a[k] = v;
+            style::Attrs attrs(a.begin(), a.end());
+            const int s = sheet->match(attrs);
+            stats.unstyled += s < 0;
+            walkStyles.emplace_back(s, std::move(attrs));
+        }
+        stats.transfers = walkCount;
+        // Adds a strip of n points to a run; `side` = offset per point, null = none.
+        const auto lay = [&](std::size_t run, const float* ends, const float* points, const float* side, std::uint32_t n) {
+            OffsetStrip out{std::uint32_t(offset.size()), 0, {ends[0], ends[1], ends[2], ends[3]}};
+            const auto add = [&](float x, float y, float o) {
+                float h = 0;
+                if (!ground.empty() && groundAt(ground, key, x, y, h)) ++stats.raised;
+                xy.push_back(x); xy.push_back(y); z.push_back(h); offset.push_back(o); ++out.count;
+            };
+            for (std::uint32_t k = 0; k < n; ++k) {
+                const float *b = points + 2 * std::size_t{k}, ob = side ? side[k] : 0;
+                if (k > 0 && !ground.empty()) {   // more points on long straight pieces, so that they follow the hills (about 20 m; OURS)
+                    const float *a = b - 2, oa = side ? side[k - 1] : 0;
+                    const int steps = std::min(256, int(std::hypot(b[0] - a[0], b[1] - a[1]) * float(metres) / 20));
+                    for (int j = 1; j < steps; ++j) { const float t = float(j) / float(steps); add(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, oa + (ob - oa) * t); }
+                }
+                add(b[0], b[1], ob);
+            }
+            runs[run].strips.push_back(out);
+        };
         const auto range = zoomsOf(key.z);
         for (int zoom = range.from; zoom <= range.to; ++zoom) {
             std::vector<Paint> paint(count);
@@ -223,22 +260,19 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
                 const auto width = std::uint32_t(std::lround(p.look.width * 100)), outline = std::uint32_t(std::lround(p.look.outline * 100));
                 const auto [at, fresh] = of.try_emplace({p.look.group, p.fill, p.edge, width, outline}, runs.size());
                 if (fresh) runs.push_back({{{kZoom, std::uint32_t(zoom)}, {kGroup, p.look.group}, {kFill, p.fill}, {kEdge, p.edge}, {kWidth, width}, {kOutline, outline}}, {}});
-                OffsetStrip out{std::uint32_t(offset.size()), 0, {s.ends[0], s.ends[1], s.ends[2], s.ends[3]}};
-                const auto add = [&](float x, float y, float o) {
-                    float h = 0;
-                    if (!ground.empty() && groundAt(ground, key, x, y, h)) ++stats.raised;
-                    xy.push_back(x); xy.push_back(y); z.push_back(h); offset.push_back(o); ++out.count;
-                };
-                for (std::uint32_t k = s.first; k < s.first + s.count; ++k) {
-                    const float *b = points + 2 * std::size_t{k}, ob = offsets[k];
-                    if (k > s.first && !ground.empty()) {   // more points on long straight pieces, so that they follow the hills (about 20 m; OURS)
-                        const float *a = b - 2, oa = offsets[k - 1];
-                        const int steps = std::min(256, int(std::hypot(b[0] - a[0], b[1] - a[1]) * float(metres) / 20));
-                        for (int j = 1; j < steps; ++j) { const float t = float(j) / float(steps); add(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, oa + (ob - oa) * t); }
-                    }
-                    add(b[0], b[1], ob);
-                }
-                runs[at->second].strips.push_back(out);
+                lay(at->second, s.ends, points + 2 * std::size_t{s.first}, offsets + s.first, s.count);
+            }
+            // OURS: shown by whole style zooms, square ends (iOS: round, PID 252).
+            for (std::size_t i = 0; i < walkCount; ++i) {
+                const auto& t = transfers[i];
+                if (walkStyles[i].first < 0 || float(zoom) < t.from || float(zoom) >= t.to || t.points < 2) continue;
+                const Paint p = paintOf(*sheet, walkStyles[i].first, walkStyles[i].second, 0xFFFFFF, zoom);
+                if (!(p.look.width > 0)) continue;
+                const auto width = std::uint32_t(std::lround(p.look.width * 100)), outline = std::uint32_t(std::lround(p.look.outline * 100));
+                const auto [at, fresh] = of.try_emplace({kTransferGroup, p.fill, p.edge, width, outline}, runs.size());
+                if (fresh) runs.push_back({{{kZoom, std::uint32_t(zoom)}, {kGroup, kTransferGroup}, {kFill, p.fill}, {kEdge, p.edge}, {kWidth, width}, {kOutline, outline}}, {}});
+                constexpr float square[4] = {0, 0, 0, 0};
+                lay(at->second, square, walks + 2 * std::size_t{t.point}, nullptr, t.points);
             }
         }
     }

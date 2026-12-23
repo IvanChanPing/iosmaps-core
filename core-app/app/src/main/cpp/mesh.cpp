@@ -35,6 +35,16 @@ style::Attrs withClient(const AttrList& feature, std::uint32_t ground = 0) {
     return out;
 }
 
+// Changes a feature's client attributes to the Transit look (styleMesh in mesh.hpp).
+style::Attrs transitLook(style::Attrs attrs) {
+    for (const auto& kv : {std::pair<std::uint32_t, std::uint32_t>{65549, 2}, {65605, 0}}) {
+        const auto i = std::lower_bound(attrs.begin(), attrs.end(), kv.first, [](const auto& a, auto key) { return a.first < key; });
+        if (i != attrs.end() && i->first == kv.first) i->second = kv.second;
+        else attrs.insert(i, kv);
+    }
+    return attrs;
+}
+
 std::vector<std::vector<std::uint32_t>> shapesByFeature(const ShapeLayer& layer) {
     std::vector<std::vector<std::uint32_t>> out(layer.attrs.size());
     for (std::uint32_t s = 0; s < layer.shapes.size(); ++s)
@@ -106,8 +116,15 @@ std::vector<Candidate> candidates(const ShapeLayer& layer, const std::vector<std
                                       [&](const auto& kv) { return kv.first == excludeKey; })) continue;
         ++m.featuresIn;
         auto attrs = withClient(layer.attrs[f], ground);
-        const int s = sheet.match(attrs);
-        if (s < 0) { ++m.unmatched; m.unmatchedAttrs.push_back(attrText(layer.attrs[f])); continue; }
+        int s = sheet.match(attrs);
+        if (s < 0) {   // station areas (attribute 3 = 59, 60, 61) have a style only in Transit: kept with style -1 = not drawn otherwise
+            const auto other = transitLook(attrs);
+            const int t = sheet.match(other);
+            if (t < 0) { ++m.unmatched; m.unmatchedAttrs.push_back(attrText(layer.attrs[f])); continue; }
+            if (shapes[f].empty()) continue;
+            out.push_back({sheet.resolve(t, other, orderZoom).integer(style::kOrder), -1, interner.of(std::move(attrs)), f});
+            continue;
+        }
         if (shapes[f].empty()) continue;   // matched but no geometry: nothing to draw at any zoom
         const std::uint32_t a = interner.of(std::move(attrs));
         auto it = orderCache.find({s, a});
@@ -828,14 +845,21 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
 // Invocation: local restyle/build worker. Contract: rings distinguish feature geometry inside a base tile; all area
 // batches precede line passes, and Vulkan sorts casing/fill across both source layers by native PID104.
 // Verification: existing style fixtures plus mixed base restyle/disk checks; no new renderer or data source.
-StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
+StyledTile styleMesh(const MeshStyle& mesh, int zoom, bool transit) {
     StyledTile out;
     out.features = mesh.features.size();
     const style::Sheet& sheet = *mesh.sheet;
     std::map<std::pair<int, std::uint32_t>, style::Sheet::Values> cache;   // one resolve per distinct (style, attrs)
+    // Values of a feature at a zoom in the wanted look; no style there = no values, so nothing is drawn.
+    const auto valuesAt = [&](const MeshFeature& f, int z) {
+        if (!transit) return f.style < 0 ? style::Sheet::Values{} : sheet.resolve(f.style, mesh.attrs[f.attrs], z);
+        const auto attrs = transitLook(mesh.attrs[f.attrs]);
+        const int s = sheet.match(attrs);
+        return s < 0 ? style::Sheet::Values{} : sheet.resolve(s, attrs, z);
+    };
     const auto resolve = [&](const MeshFeature& f) -> const style::Sheet::Values& {
         auto it = cache.find({f.style, f.attrs});
-        if (it == cache.end()) it = cache.emplace(std::make_pair(f.style, f.attrs), sheet.resolve(f.style, mesh.attrs[f.attrs], zoom)).first;
+        if (it == cache.end()) it = cache.emplace(std::make_pair(f.style, f.attrs), valuesAt(f, zoom)).first;
         return it->second;
     };
     if(mesh.kind==3){
@@ -912,7 +936,8 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
             if (!f.rings) continue;
             const auto& v = resolve(f);
             std::uint32_t argb = 0;
-            if (!v.colour(style::kFillColour, argb) || !visible(argb)) { ++out.invisible; continue; }
+            const bool hidden = transit && v.has(91) && !v.integer(91);   // PID 91 as for lines: station areas start at style zoom 13
+            if (hidden || !v.colour(style::kFillColour, argb) || !visible(argb)) { ++out.invisible; continue; }
             areas.push_back({v.integer(style::kOrder), argb, f.firstIndex, f.indexCount});
         }
         std::stable_sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.order < b.order; });
@@ -996,7 +1021,7 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom) {
         for (const auto& [pair, count] : pairs) { n += count; if (count > best) { best = count; top = pair; } }
         // The same feature resolved at zoom 16: the independently decoded table (JOURNAL) is a zoom-16 table.
         const MeshFeature* ex = example.at({cls, top});
-        const auto z16 = sheet.resolve(ex->style, mesh.attrs[ex->attrs], 16);
+        const auto z16 = valuesAt(*ex, 16);
         std::uint32_t fill16 = 0, casing16 = 0;
         z16.colour(style::kFillColour, fill16);
         z16.colour(style::kCasingColour, casing16);
@@ -1020,7 +1045,8 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 10;  // 10 (2026-12-21): 512ccab (reverted) gave many tiles the same downloaded bytes; every cache < 10 may hold a wrong tile
+constexpr std::uint32_t kVersion = 11;  // 11 (2026-12-23): base tiles (kind 0) keep the areas only Transit shows; version-10 files of every other kind still read
+                                         // 10 (2026-12-21): 512ccab (reverted) gave many tiles the same downloaded bytes; every cache < 10 may hold a wrong tile
                                          // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
                                          // 8 (2026-12-21): footprints are triangles grouped per culling cell; kind-3 caches < 8 hold stencil fans
 struct Header {
@@ -1191,7 +1217,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 10 && h.kind != 0) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.version < 10) { error = "cache before v10 (512ccab era: may hold another tile's data)"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
@@ -1227,7 +1253,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     for (auto& feature : st->features) {
         DiskFeature d;
         r.get(&d, sizeof d);
-        if (std::uint64_t{d.first} + d.count > h.indices || d.style < (kind == 2 ? -1 : 0) ||
+        if (std::uint64_t{d.first} + d.count > h.indices || d.style < -1 ||
             (d.style >= 0 && static_cast<std::size_t>(d.style) >= sheet->styleCount()) ||
             d.attrs >= h.attrs) { error = "feature out of range"; return false; }
         feature = {d.first, d.count, d.style, d.attrs, d.source, d.rings};

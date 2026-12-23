@@ -413,7 +413,10 @@ pub struct LineInfo { pub system: u32, pub rgb: u32, pub first: u32, pub count: 
 /// A station; its attributes as in LineInfo. x, y in tile units, y up.
 #[repr(C)]
 pub struct StationInfo { pub muid: u64, pub x: f32, pub y: f32, pub from: f32, pub to: f32, pub first: u32, pub count: u32 }
-pub struct Tile { net: Network, lines: Vec<LineInfo>, stations: Vec<StationInfo>, attrs: Vec<u32> }
+/// A walk between stations: `points` in the list `transit_transfers` hands out (x, y in tile units, y up); its attributes as in LineInfo.
+#[repr(C)]
+pub struct TransferInfo { pub points: Range, pub from: f32, pub to: f32, pub first: u32, pub count: u32 }
+pub struct Tile { net: Network, lines: Vec<LineInfo>, stations: Vec<StationInfo>, transfers: Vec<TransferInfo>, walks: Vec<f32>, attrs: Vec<u32> }
 
 unsafe fn bytes<'a, T>(p: *const T, n: usize) -> &'a [T] { if p.is_null() || n == 0 { &[] } else { std::slice::from_raw_parts(p, n) } }
 
@@ -435,7 +438,15 @@ pub unsafe extern "C" fn transit_read(systems: *const u8, systems_bytes: usize, 
         let [x, y] = s.xy.unwrap_or([0.0; 2]);
         StationInfo { muid: s.muid, x, y, from: s.from, to: s.to, first, count: s.attrs.len() as u32 }
     }).collect();
-    Box::into_raw(Box::new(Tile { net, lines, stations, attrs }))
+    let mut walks = Vec::new();
+    let transfers = net.transfers.iter().map(|t| {
+        let first = attrs.len() as u32;
+        for (k, v) in &t.attrs { attrs.extend([*k, *v]); }
+        let points = Range { first: walks.len() as u32 / 2, count: t.xy.len() as u32 / 2 };
+        walks.extend(&t.xy);
+        TransferInfo { points, from: t.from, to: t.to, first, count: t.attrs.len() as u32 }
+    }).collect();
+    Box::into_raw(Box::new(Tile { net, lines, stations, transfers, walks, attrs }))
 }
 #[no_mangle]
 pub unsafe extern "C" fn transit_places(l: *const Layout, count: *mut usize) -> *const Place { *count = (*l).places.len(); (*l).places.as_ptr() }
@@ -447,6 +458,13 @@ pub unsafe extern "C" fn transit_track(tile: *const Tile, piece: usize, out: *mu
     let mut n = 0;
     for v in sections(net, k.sections).iter().flatten().flatten() { if n < room && !out.is_null() { *out.add(n) = *v; } n += 1; }
     n
+}
+#[no_mangle]
+pub unsafe extern "C" fn transit_transfers(tile: *const Tile, xy: *mut *const f32, count: *mut usize) -> *const TransferInfo {
+    let t = &*tile;
+    *xy = t.walks.as_ptr();
+    *count = t.transfers.len();
+    t.transfers.as_ptr()
 }
 /// The numbers are in the same list as those of the lines.
 #[no_mangle]

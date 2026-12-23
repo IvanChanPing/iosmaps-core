@@ -14,4 +14,5 @@ fn main() {
         }
     }
     for s in &t.stations { println!("N {:?} {} {} {} {}..{} {:?} {:?}", s.xy, s.muid, s.parent, s.interchange as u8, s.from, s.to, s.lines, s.attrs); }
+    for x in &t.transfers { println!("W {:?} {} {} {:?}", x.attrs, x.from, x.to, x.xy); }
 }

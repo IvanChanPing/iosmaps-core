@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-23 23:33 — Map Modes > Transit: the map under the lines is paler and station areas are shaded light red, like iOS.
+- 2026-12-23 23:33 — Map Modes > Transit: walks between two connected stations are drawn as a white line with a grey edge, like iOS.
 - 2026-12-23 22:39 — Map Modes > Transit: train and subway lines now carry their badges (the A, 7 or Q in its line colour) along the track, like iOS.
 - 2026-12-23 22:00 — Transit map: stations now show on the train lines. Each line that stops there has a dot in its own colour, and interchanges get one white mark, stretched across lines that run side by side. The dots show up to about zoom 15.
 - 2026-12-23 21:22 — Train and bus lines: choose Transit in Map Modes and the map shows Apple's subway, train, tram and bus lines in their own colours. Lines that share a track run side by side, split smoothly where they part, and follow hills in 3D. Station dots and line badges are not in yet.

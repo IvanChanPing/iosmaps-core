@@ -55,9 +55,13 @@ pub struct Link { pub sections: Range, pub lines: Vec<u32> }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Station { pub xy: Option<[f32; 2]>, pub muid: u64, pub parent: u64, pub attrs: Vec<(u32, u32)>, pub lines: Vec<u32>, pub interchange: bool, pub from: f32, pub to: f32 }
 
+/// A walk between two stations of one interchange, drawn as a line of its own. `xy` in tile units, y up; shown from zoom `from` to `to`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transfer { pub xy: Vec<f32>, pub attrs: Vec<(u32, u32)>, pub from: f32, pub to: f32 }
+
 /// `xy`: tile units 0..1, y up. `control`: per point, true = a curve's control point; empty = no curves in this tile.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Network { pub systems: Vec<u64>, pub lines: Vec<Line>, pub links: Vec<Link>, pub xy: Vec<f32>, pub control: Vec<bool>, pub sections: Vec<Range>, pub stations: Vec<Station> }
+pub struct Network { pub systems: Vec<u64>, pub lines: Vec<Line>, pub links: Vec<Link>, pub xy: Vec<f32>, pub control: Vec<bool>, pub sections: Vec<Range>, pub stations: Vec<Station>, pub transfers: Vec<Transfer> }
 
 /// Style attributes: key 5 starts as `kind` (1 = line, 3 = point), each item starts from the one before, sets some keys (32 at most) and drops some.
 fn attributes(b: &mut Bits, n: usize, kind: u32) -> Option<Vec<Vec<(u32, u32)>>> {
@@ -148,7 +152,7 @@ pub fn read(systems: &[u8], network: &[u8]) -> Option<Network> {
     }
     }
     // OURS: a tile whose stations cannot be read still shows its lines.
-    out.stations = stations_of(b, stations, &out, at as usize, &first, [count, system, line], &entries).unwrap_or_default();
+    (out.stations, out.transfers) = stations_of(b, stations, &out, at as usize, &first, [count, system, line], &entries).unwrap_or_default();
     Some(out)
 }
 
@@ -199,7 +203,7 @@ fn placements(b: &mut Bits, n: usize, points: bool) -> Option<()> {
 /// The rest of chapter 129, in Apple's order. `used`: point ranges taken by the links; `widths`: of the line lists (count, system, line);
 /// `entries`: line entries of each link. The lines that stop at a station come second to last, so everything before has to be walked.
 /// Blocks Apple reads only above a tile version (8..64) are always present in the tiles served today.
-fn stations_of(b: &mut Bits, n: usize, net: &Network, used: usize, first: &[usize], widths: [u32; 3], entries: &[usize]) -> Option<Vec<Station>> {
+fn stations_of(b: &mut Bits, n: usize, net: &Network, used: usize, first: &[usize], widths: [u32; 3], entries: &[usize]) -> Option<(Vec<Station>, Vec<Transfer>)> {
     let [count, system, line] = widths;
     if n > MANY { return None; }
     let mut out = Vec::with_capacity(n);
@@ -262,14 +266,24 @@ fn stations_of(b: &mut Bits, n: usize, net: &Network, used: usize, first: &[usiz
         }
     }
     if b.flag()? && n > 0 { for (s, r) in out.iter_mut().zip(zoom_ranks(b, n)?) { s.from = if r < 100.0 { r } else { 0.0 }; } }
-    let mut transfers = 0;
+    let (mut transfers, mut walks, mut owner) = (0, Vec::new(), Vec::new());   // owner: which transfer a piece belongs to
     if b.flag()? {
         let (c, sections, id, index) = (b.width()?, b.width()?, b.id_width()?, b.width()?);
         transfers = b.count()?;
         if transfers > MANY { return None; }
-        for _ in 0..transfers { let k = b.get(c)?; b.get(sections)?; for _ in 0..k { either(b, index, id)?; } }
-        points(b, &mut Network::default())?;
-        if b.flag()? { attributes(b, transfers, 1)?; }
+        for i in 0..transfers {
+            let (k, pieces) = (b.get(c)?, b.get(sections)? as usize);
+            if owner.len() + pieces > MANY { return None; }
+            owner.extend(std::iter::repeat(i).take(pieces));
+            for _ in 0..k { either(b, index, id)?; }
+        }
+        let mut own = Network::default();
+        points(b, &mut own)?;
+        let attrs = if b.flag()? { attributes(b, transfers, 1)? } else { vec![vec![(5, 1)]; transfers] };
+        for (r, i) in own.sections.iter().zip(&owner) {
+            let xy = own.xy.get(2 * r.first as usize..2 * (r.first as usize + r.count as usize))?.to_vec();
+            walks.push(Transfer { xy, attrs: attrs[*i].clone(), from: 0.0, to: 100.0 });
+        }
     }
     if b.flag()? {
         let (name, c, w) = (b.width()?, b.width()?, b.width()?);
@@ -293,7 +307,9 @@ fn stations_of(b: &mut Bits, n: usize, net: &Network, used: usize, first: &[usiz
     labels(b, access)?;
     placements(b, n, !net.xy.is_empty())?;
     placements(b, access, access_points)?;
-    for k in [transfers, transfers, access, access] { zoom_ranks(b, k)?; }
+    let (from, to) = (zoom_ranks(b, transfers)?, zoom_ranks(b, transfers)?);
+    for (t, i) in walks.iter_mut().zip(&owner) { t.from = if from[*i] < 100.0 { from[*i] } else { 0.0 }; t.to = to[*i]; }
+    for _ in 0..2 { zoom_ranks(b, access)?; }
     if b.flag()? { for s in &mut out { s.interchange = b.flag()?; } }
     if b.flag()? {
         let (c, d) = (b.width()?, b.width()?);
@@ -318,7 +334,7 @@ fn stations_of(b: &mut Bits, n: usize, net: &Network, used: usize, first: &[usiz
             }
         }
     }
-    Some(out)
+    Some((out, walks))
 }
 
 #[cfg(test)]
