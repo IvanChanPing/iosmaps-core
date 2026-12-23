@@ -152,6 +152,11 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/sky20grey.rgba" IOSMAPS_SKYGREY_HEX HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," IOSMAPS_SKYGREY_BYTES "${IOSMAPS_SKYGREY_HEX}")
 file(WRITE "${IOSMAPS_SHADER_OUT}/sky20grey.rgba.inc" "${IOSMAPS_SKYGREY_BYTES}")
+# EGM96 geoid grid for route-line heights (geoid.cpp): VectorKit 24B156 egm96.bin re-packed as zlib by tools/egm96_convert.py.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/egm96_grid.bin")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/data/egm96_grid.bin" IOSMAPS_EGM96_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," IOSMAPS_EGM96_BYTES "${IOSMAPS_EGM96_HEX}")
+file(WRITE "${IOSMAPS_SHADER_OUT}/egm96_grid.bin.inc" "${IOSMAPS_EGM96_BYTES}")
 
 # --- the app library --------------------------------------------------------------------------------------------------
 # Reuse the retained Apple-specific decoders and pinned MIT meshoptimizer 1.3 indexing only; no Java wire, no new decoder.
@@ -160,7 +165,7 @@ file(WRITE "${IOSMAPS_SHADER_OUT}/sky20grey.rgba.inc" "${IOSMAPS_SKYGREY_BYTES}"
 set(IOSMAPS_RENDERER "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../renderer-core")
 add_library(iosmapscore SHARED
     core_jni.cpp core.cpp camera.cpp globe.cpp diag.cpp net.cpp vmp4.cpp elevation_raster.cpp scene.cpp mesh.cpp solid_mesh.cpp vk_renderer.cpp vertex_pool.cpp apple_tiles.cpp style.cpp text_engine.cpp label_gpu.cpp ground.cpp ground_gpu.cpp landmark.cpp landmark_gpu.cpp satellite.cpp sat_gpu.cpp flyover.cpp flyover_gpu.cpp marks_gpu.cpp
-    apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp nav_engine.cpp nav_session.cpp
+    apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp nav_engine.cpp nav_session.cpp geoid.cpp geoid_data.cpp
     third_party/libtess2/Source/bucketalloc.c third_party/libtess2/Source/dict.c third_party/libtess2/Source/geom.c
     third_party/libtess2/Source/mesh.c third_party/libtess2/Source/priorityq.c third_party/libtess2/Source/sweep.c third_party/libtess2/Source/tess.c
     third_party/volk/volk.c third_party/meshoptimizer/indexgenerator.cpp third_party/meshoptimizer/allocator.cpp

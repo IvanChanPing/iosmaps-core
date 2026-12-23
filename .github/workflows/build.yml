@@ -45,6 +45,9 @@ jobs:
             "$c"/{flyover,globe,camera,mesh,solid_mesh,style,vmp4,vertex_pool}.cpp \
             "$c"/third_party/meshoptimizer/{allocator,indexgenerator}.cpp "$obj"/*.o -lz -o "$RUNNER_TEMP/flyover_check"
           "$RUNNER_TEMP/flyover_check"
+          # Route-line height: EGM96 undulation from Apple's egm96.bin like iOS GeoidModel (core-app/hostcheck/geoid_check.cpp).
+          g++ -std=c++20 -O1 -I"$c" core-app/hostcheck/geoid_check.cpp "$c"/geoid.cpp -lz -o "$RUNNER_TEMP/geoid_check"
+          "$RUNNER_TEMP/geoid_check" "$c"/data/egm96_grid.bin
 
       - name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961

@@ -191,6 +191,8 @@ public:
         tickLater();
     }
     void onFix(const Fix& f) {
+        diag::log("DBG/navfix fix lat=%.6f lng=%.6f acc=%.1f speed=%.2f course=%.1f courseAcc=%.1f t=%lld precise=%d phase=%d",
+                  f.lat, f.lng, f.accuracy, f.speed, f.course, f.courseAccuracy, (long long)f.timeMs, precise ? 1 : 0, phase);
         if (ended || !precise) return;
         lastFix = f; lastFixMs = f.timeMs;
         if (phase == FAILED) return;                 // waiting for Try Again
@@ -242,6 +244,7 @@ public:
     // Runs the route source off the session thread (it blocks on the network) and posts the parsed answer back.
     void fetch(const Fix& from, std::function<void(std::optional<std::vector<Route>>, std::string)> done) {
         const auto me = id; const double fLat = from.lat, fLng = from.lng, tLat = destLat, tLng = destLng, course = courseFor(from);
+        diag::log("DBG/navfix request from=%.6f,%.6f to=%.6f,%.6f course=%.1f", fLat, fLng, tLat, tLng, course);
         const bool tolls = settings.avoidTolls, highways = settings.avoidHighways;
         auto work = [=] {
             std::optional<std::vector<Route>> got; std::string error;
@@ -305,6 +308,13 @@ public:
         const Route& now = routes[0];
         diag::log("nav session install %s name=%s steps=%zu m=%.0f s=%d arrival=%d alternates=%zu", why, now.name.c_str(), n, now.distanceMeters,
                   now.expectedTimeSec, now.arrival ? 1 : 0, routes.size() - 1);
+        {   // DBG/navfix: the installed route's geometry (capped at 40 points) to compare with the fixes
+            std::string pts;
+            for (std::size_t i = 0; i < now.polyline.size() && i < 40; ++i) {
+                char b[48]; std::snprintf(b, sizeof b, "%s%.6f,%.6f", i ? " " : "", now.polyline[i][0], now.polyline[i][1]); pts += b;
+            }
+            diag::log("DBG/navfix route %s points=%zu line=%s", why, now.polyline.size(), pts.c_str());
+        }
         publishRoutes();
         return true;
     }

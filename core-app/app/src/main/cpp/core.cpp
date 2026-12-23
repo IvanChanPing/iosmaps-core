@@ -10,6 +10,7 @@
 #include "ground.hpp"
 #include "landmark.hpp"
 #include "flyover.hpp"
+#include "geoid.hpp"
 #include "satellite.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
@@ -3111,7 +3112,9 @@ void routeHeights(const std::vector<double>& latLon, const std::vector<float>& m
             if (!std::isfinite(metres[i])) continue;
             const std::pair<double, double> k{latLon[2 * i], latLon[2 * i + 1]};
             auto& v = routeHeightAt[k];
-            v.first = metres[i]; ++v.second;
+            // iOS StandardRouteElevationSource 0x1b6b20c0c: route point altitude + EGM96 geoid undulation (owner 2026-12-23:
+            // the blue line was not on the road height; Apple altitudes are above the geoid, the raised ground above WGS84).
+            v.first = metres[i] + geoid::undulation(latLon[2 * i], latLon[2 * i + 1]); ++v.second;
             keys.push_back(k);
         }
         kept = keys.size();
