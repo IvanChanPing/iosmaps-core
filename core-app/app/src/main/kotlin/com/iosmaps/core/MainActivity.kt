@@ -242,7 +242,8 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         NativeCore.setBuildings3d(stored.third)
         val storedSatellite = withContext(Dispatchers.IO) { stored.first.getBoolean("satellite", false) }
         NativeCore.setSatellite(storedSatellite)
-        MapDisplay.restore(markings = stored.second, oblique = stored.third, satellite = storedSatellite)
+        MapDisplay.restore(markings = stored.second, oblique = stored.third, satellite = storedSatellite,
+            statusBox = withContext(Dispatchers.IO) { stored.first.getBoolean("statusBox", true) })
         preferences = stored.first
     }
     Box(Modifier.fillMaxSize()) {
@@ -267,7 +268,7 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
             if (preferences != null) NativeCore.setOblique(MapDisplay.oblique && !navigating)
         }
         if (navigating) return@Box
-        CoreStatus(Modifier.align(Alignment.TopStart))
+        if (MapDisplay.statusBox) CoreStatus(Modifier.align(Alignment.TopStart))   // Preferences > Map > "Status box"
         // The 3D buildings / Satellite / Lanes & crosswalks switches moved to Profile > Preferences > Map (MapDisplay.kt,
         // owner 2026-12-23 "the floating toggles, put them in the settings page").
     }

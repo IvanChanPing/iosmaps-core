@@ -272,12 +272,18 @@ bool Camera::step(double nowS) {
         if (t >= 1) { state_.pitch = settleTo_[0]; state_.bearing = settleTo_[1]; settling_ = false; }
         moved = true;
     }
-    if (animating_) {   // animateTo (UI fly-to): ease-in-out cubic over cx (short way round), cy, zoom
+    if (animating_) {   // animateTo (UI fly-to), iOS VKMapCameraController: kCAMediaTimingFunctionEaseInEaseOut over the eye position
         const double t = animDuration_ > 0 ? std::clamp((nowS - animStart_) / animDuration_, 0.0, 1.0) : 1.0;
-        const double e = t < 0.5 ? 4 * t * t * t : 1 - std::pow(-2 * t + 2, 3) / 2;
+        // cubic-bezier (0.42,0)(0.58,1) (Apple docs JSON): solve bx(u) = t for u by bisection, e = by(u).
+        const auto bez = [](double u, double p1, double p2) { const double v = 1 - u; return 3 * v * v * u * p1 + 3 * v * u * u * p2 + u * u * u; };
+        double lo = 0, hi = 1, u = t;
+        for (int i = 0; i < 30; ++i) { u = (lo + hi) / 2; (bez(u, 0.42, 0.58) < t ? lo : hi) = u; }
+        const double e = t >= 1 ? 1.0 : bez(u, 0.0, 1.0);
         state_.cx = animFrom_[0] + (animTo_[0] - animFrom_[0]) * e;
         state_.cy = animFrom_[1] + (animTo_[1] - animFrom_[1]) * e;
-        state_.zoom = animFrom_[2] + (animTo_[2] - animFrom_[2]) * e;
+        // iOS moves the eye in a straight line: height (proportional to 2^-zoom) changes linearly, zoom = -log2(lerped height).
+        const double h0 = std::exp2(-animFrom_[2]), h1 = std::exp2(-animTo_[2]);
+        state_.zoom = -std::log2(h0 + (h1 - h0) * e);
         state_.bearing = wrapAngle(animFrom_[3] + (animTo_[3] - animFrom_[3]) * e);
         state_.pitch = animFrom_[4] + (animTo_[4] - animFrom_[4]) * e;
         clamp();

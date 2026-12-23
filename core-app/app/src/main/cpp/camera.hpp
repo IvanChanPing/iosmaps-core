@@ -78,7 +78,7 @@ public:
     // route overview). Invocation: core::flyTo from the UI thread; step() advances it on the render thread.
     // Contract: centre in world units (x wraps the short way), zoom < 0 keeps the current zoom, bearing/pitch radians (NaN
     // keeps; the zoom's pitch limit still applies); durationS <= 0 jumps.
-    // Ease-in-out cubic tween (OURS stand-in: iOS's own camera animation curve is not read yet). A touch-down stops it.
+    // iOS EaseInEaseOut curve, eye height linear (camera.cpp step). A touch-down stops it.
     void animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS);
 
 private:

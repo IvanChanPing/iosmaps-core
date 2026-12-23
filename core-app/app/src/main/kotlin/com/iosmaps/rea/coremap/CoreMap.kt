@@ -221,9 +221,9 @@ class CoreMap internal constructor(private val context: Context) {
     val projection: Projection get() = Projection(VisibleRegion(visibleBounds()))
 
     fun moveCamera(update: CameraUpdate) = start(update, 0, null, CoreMap.OnCameraMoveStartedListener.REASON_DEVELOPER_ANIMATION)
-    fun animateCamera(update: CameraUpdate) = start(update, DEFAULT_MS, null, CoreMap.OnCameraMoveStartedListener.REASON_API_ANIMATION)
+    fun animateCamera(update: CameraUpdate) = start(update, AUTO_MS, null, CoreMap.OnCameraMoveStartedListener.REASON_API_ANIMATION)
     fun animateCamera(update: CameraUpdate, callback: CancelableCallback?) =
-        start(update, DEFAULT_MS, callback, CoreMap.OnCameraMoveStartedListener.REASON_API_ANIMATION)
+        start(update, AUTO_MS, callback, CoreMap.OnCameraMoveStartedListener.REASON_API_ANIMATION)
     fun animateCamera(update: CameraUpdate, durationMs: Int, callback: CancelableCallback?) =
         start(update, durationMs, callback, CoreMap.OnCameraMoveStartedListener.REASON_API_ANIMATION)
 
@@ -262,10 +262,18 @@ class CoreMap internal constructor(private val context: Context) {
             val cx = mercX(lon) - (padL - padR) / 2.0 / s; val cy = mercY(lat) - (padT - padB) / 2.0 / s
             val ll = latLonOf(cx, cy); lat = ll.latitude; lon = ll.longitude
         }
-        NativeCore.log("coremap camera reason=$reason ms=$durationMs lat=${"%.5f".format(lat)} lon=${"%.5f".format(lon)} zoom=${"%.2f".format(zoom)}")
+        // AUTO_MS = iOS -[VKMapCameraController durationToAnimateToMapRegion:]: clamp(1300 * |eye move|, 0.2, 1.0) s, eye move in
+        // world units (1 = whole map). OURS: eye height taken as half the visible world height (iOS field of view not read).
+        val ms = if (durationMs >= 0) durationMs else {
+            var dx = mercX(lon) - mercX(c[2]); if (dx > 0.5) dx -= 1.0 else if (dx < -0.5) dx += 1.0
+            val dy = mercY(lat) - mercY(c[1])
+            val dz = h / (512 * density) * (Math.pow(2.0, -c[3]) - Math.pow(2.0, -zoom))
+            (Math.sqrt(dx * dx + dy * dy + dz * dz) * 1300 * 1000).coerceIn(200.0, 1000.0).toInt()
+        }
+        NativeCore.log("coremap camera reason=$reason ms=$ms lat=${"%.5f".format(lat)} lon=${"%.5f".format(lon)} zoom=${"%.2f".format(zoom)}")
         moveStarted?.onCameraMoveStarted(reason)
-        NativeCore.flyTo(lat, lon, zoom, bearing, tilt, durationMs / 1000.0)
-        if (callback != null) { pending = callback; pendingUntilMs = android.os.SystemClock.uptimeMillis() + durationMs }
+        NativeCore.flyTo(lat, lon, zoom, bearing, tilt, ms / 1000.0)
+        if (callback != null) { pending = callback; pendingUntilMs = android.os.SystemClock.uptimeMillis() + ms }
     }
 
     fun setPadding(left: Int, top: Int, right: Int, bottom: Int) { padL = left; padT = top; padR = right; padB = bottom }
@@ -392,7 +400,7 @@ class CoreMap internal constructor(private val context: Context) {
 
     companion object {
         const val MAP_TYPE_NONE = 0; const val MAP_TYPE_NORMAL = 1; const val MAP_TYPE_SATELLITE = 2; const val MAP_TYPE_HYBRID = 4
-        private const val DEFAULT_MS = 750
+        private const val AUTO_MS = -1   // iOS duration from the distance (start())
         internal fun mercX(lon: Double) = (lon + 180.0) / 360.0
         internal fun mercY(lat: Double): Double { val r = Math.toRadians(lat.coerceIn(-85.05112878, 85.05112878)); return 0.5 - ln(tan(Math.PI / 4 + r / 2)) / (2 * Math.PI) }
         internal fun latLonOf(x: Double, y: Double): LatLng {

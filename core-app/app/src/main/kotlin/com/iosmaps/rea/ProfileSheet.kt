@@ -286,6 +286,9 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         SwitchRow("Satellite", MapDisplay.satellite) { MapDisplay.setSatellite(ctx, it) }
         RowDivider()
         SwitchRow("Lanes & crosswalks", MapDisplay.markings) { MapDisplay.setMarkings(ctx, it) }
+        RowDivider()
+        // statusBoxRow — hides the small black status/error text box at the map's top left (MainActivity CoreStatus).
+        SwitchRow("Status box", MapDisplay.statusBox) { MapDisplay.setStatusBox(ctx, it) }
     }
     Spacer(Modifier.height(20.dp))
     SectionHeader("Directions")
