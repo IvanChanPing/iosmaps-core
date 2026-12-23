@@ -291,6 +291,10 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         SwitchRow("Status box", MapDisplay.statusBox) { MapDisplay.setStatusBox(ctx, it) }
     }
     Spacer(Modifier.height(20.dp))
+    // updateCheckRow — green switch: on = look for a newer build when the app opens (core/Updater.kt, owner 2026-12-23).
+    SectionHeader("App")
+    GroupBox { SwitchRow("Check for updates", com.iosmaps.core.Updater.enabled) { com.iosmaps.core.Updater.setEnabled(ctx, it) } }
+    Spacer(Modifier.height(20.dp))
     SectionHeader("Directions")
     GroupBox {
         listOf(TravelMode.Drive, TravelMode.Walk, TravelMode.Transit, TravelMode.Cycle).forEachIndexed { i, m ->

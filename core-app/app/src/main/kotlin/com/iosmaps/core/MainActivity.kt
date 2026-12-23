@@ -101,6 +101,7 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
                     },
                 )
                 ReaContent()
+                UpdateDialog(this@MainActivity)   // "Build N is available" pop-up (Updater.kt)
             }
         }
     }
@@ -111,6 +112,11 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
         super.onResume()
         NativeCore.setResumed(true)
         coreEvents.start()   // camera listeners for the REA screens while in front
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Updater.onOpen(this)   // Check for updates: a newer GitHub build -> pop-up (Updater.kt)
     }
 
     override fun onPause() {

@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Updater.kt: open Android's installer for a downloaded newer build. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
     <!-- IosMapsApp (REA): ACRA crash reports + OpenTelemetry agent + Flyover rules refresh at process start. -->
     <application
@@ -38,5 +40,13 @@
             android:name=".nav.NavService"
             android:exported="false"
             android:foregroundServiceType="location" />
+        <!-- Updater.kt: hands the downloaded APK (cache/updates only) to the installer. -->
+        <provider
+            android:name=".UpdateFileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_file_paths" />
+        </provider>
     </application>
 </manifest>

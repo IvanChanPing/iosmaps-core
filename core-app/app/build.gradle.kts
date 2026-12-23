@@ -14,6 +14,8 @@ val diagBase = providers.environmentVariable("NATIVE_TEST_DIAGNOSTIC_URL").orEls
 require(diagBase.isEmpty() || diagBase.matches(Regex("https://[A-Za-z0-9._:/-]+")))
 val diagUrl = if (diagBase.isEmpty()) "" else diagBase.substringBeforeLast('/') + "/iosmaps-core"
 val buildId = providers.environmentVariable("GITHUB_SHA").orElse("local").get().take(12)
+// Release build number (the N in the release tag build-N-sha), set only by build.yml; emulator and local builds stay 0.
+val buildNumber = providers.environmentVariable("IOSMAPS_BUILD_NUMBER").orElse("0").get().toInt()
 // REA screens port: the REA log/crash/trace uploads need the collector host; taken from the same CI secret, never written
 // into this public repo (empty -> those uploads are off).
 val boxBase = Regex("^https://[^/]+").find(diagBase)?.value ?: ""
@@ -38,6 +40,7 @@ android {
         versionName = "0.1"
         buildConfigField("String", "DIAG_URL", "\"$diagUrl\"")
         buildConfigField("String", "BUILD_ID", "\"$buildId\"")
+        buildConfigField("int", "BUILD_NUMBER", "$buildNumber")   // release number for Updater.kt; 0 = never checks
         buildConfigField("String", "BOX_BASE", "\"$boxBase\"")
         buildConfigField("String", "NAV_TTS_TOKEN", "\"$navTtsToken\"")
         buildConfigField("boolean", "DIAG", (project.findProperty("iosmapsDiag")?.toString() ?: "true"))   // REA DiagLog switch

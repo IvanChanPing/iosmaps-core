@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-14
+- 2026-12-23 16:03 — The app now checks for a newer build when you open it and offers to download and install it, with a list of what changed. Turn it off in Profile > Preferences > App > Check for updates.
 - 2026-12-23 15:45 — Airport lists (Gates, Food, Restrooms and so on) no longer block the map: tapping a dot while a list is open opens that place right away, and the dots stay on the map.
 - 2026-12-23 15:16 — The status box over the map is now off unless you turn it on in Profile > Preferences > Map > Status box.
 - 2026-12-23 15:13 — Navigation no longer keeps rerouting when you start away from the road (car park, driveway): it waits until you head to the route instead of asking for the same route again and again. The arrow also no longer drives on along the route by itself while the GPS shows you off it.
