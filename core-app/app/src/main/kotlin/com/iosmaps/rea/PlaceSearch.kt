@@ -458,18 +458,20 @@ object PlaceSearch {
         DiagLog.post("map place tap byId=${muid != 0L} named=${name.isNotBlank()}")
         val gen = ++generation
         Thread {
+            val place = placeAt(muid, name, lat, lon)
+            main.post { if (gen == generation && place != null) openPlace(place) }
+        }.start()
+    }
+    /** The place behind [openFromMap]'s tap; blocking, null = nothing there. Also used during a trip (NavStops). */
+    internal fun placeAt(muid: Long, name: String, lat: Double, lon: Double): PlaceResult? {
             val byId = if (muid != 0L) AppleSearch.lookup(muid) else null
             val d = FloatArray(1)
             fun metres(p: PlaceResult): Float { android.location.Location.distanceBetween(lat, lon, p.lat, p.lon, d); return d[0] }
             val byName = if (byId == null && name.isNotBlank())
                 AppleSearch.search(name, AppleSearch.Region(lat - 0.004, lon - 0.005, lat + 0.004, lon + 0.005), 10)?.places?.minByOrNull { metres(it) }?.takeIf { metres(it) <= 250f } else null
             val place = byId ?: byName ?: name.takeIf { it.isNotBlank() }?.let { PlaceResult("${AppleSearch.ADDRESS_PREFIX}$lat,$lon", it.replace('\n', ' '), null, null, lat, lon) }
-            main.post {
-                if (gen != generation) return@post
-                DiagLog.post("map place tap result=${if (byId != null) "id" else if (byName != null) "name" else if (place != null) "point" else "none"}")
-                if (place != null) openPlace(place)
-            }
-        }.start()
+            DiagLog.post("map place tap result=${if (byId != null) "id" else if (byName != null) "name" else if (place != null) "point" else "none"}")
+            return place
     }
 
     /** Purpose: select a real place and record its exact ID in history, preserving same-name places.

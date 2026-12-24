@@ -39,6 +39,7 @@ static std::string reply;                  // route text the source returns
 static std::vector<std::string> errors;    // scripted errors, used first (one per call)
 static int calls = 0;
 static std::string lastMode;                // drive / walk / cycle of the last request
+static nav::Places lastStops;                // the stops of the last request
 static bool lastLive = false;               // the last request asked for traffic alerts
 static std::string updateReply;             // what the trip update returns
 static Json lastAsk; static int updateCalls = 0;
@@ -70,8 +71,8 @@ struct Drive {   // scripted GPS along route 0 (a NavEngine is used only for its
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: nav_session_check <dirport fx dir>\n"); return 2; }
-    nav::testHooks([](const std::string& mode, bool live, double, double, double, double, bool, bool, double) -> std::string {
-        lastMode = mode; lastLive = live;
+    nav::testHooks([](const std::string& mode, bool live, double, double, double, double, bool, bool, double, const nav::Places& stops) -> std::string {
+        lastMode = mode; lastLive = live; lastStops = stops;
         ++calls;
         if (!errors.empty()) { const std::string e = errors.front(); errors.erase(errors.begin()); throw std::runtime_error(e); }
         return reply;
@@ -301,6 +302,66 @@ int main(int argc, char** argv) {
             for (double y = 15; y < 400; y += 15) { nav::onFix(d.at(y)); step(1000); }
             CHECK(updateCalls == 1 && calls == 2 && state()["phase"] == "GUIDING", "failed update: updates %d requests %d", updateCalls, calls);
         }
+    }
+    // 10. a stop on the way: Apple's reply for Washington DC -> College Park -> Baltimore (tools-notes etau/stops.py, 2026-12-24)
+    {
+        std::ifstream in(std::string(argv[1]) + "/drive_stop.route.json");
+        std::stringstream ss; ss << in.rdbuf(); const std::string withStop = ss.str();
+        const Json f = Json::parse(withStop); const Json r0 = f["routes"][0], later = r0["next"][0];
+        const Drive one(r0), two(later);
+        const auto dest = two.geo->pointAt(two.total), stop = one.geo->pointAt(one.total);
+        Json plain = f; for (auto& r : plain["routes"]) r.erase("next");   // the same way without the stop
+        const auto begin = [&] {
+            errors.clear(); updateReply = R"({"error":"none"})"; nav::Settings set; set.metric = true; nav::setSettings(set);
+            reply = plain.dump(); calls = 0; nav::start(dest[0], dest[1], "Baltimore", false); step(0); nav::onFix(one.at(0)); step(0);
+        };
+        CHECK(r0["next"].size() == 1 && later["steps"][0]["maneuver"].get<std::string>().find("RESUME_ROUTE") != std::string::npos, "two stretches");
+        CHECK(std::abs(r0["distanceMeters"].get<double>() - one.total) < one.total * 0.01 && std::abs(later["distanceMeters"].get<double>() - two.total) < two.total * 0.01, "metres per stretch %s %.0f", r0["distanceMeters"].dump().c_str(), one.total);
+        begin();
+        CHECK(lastStops.empty() && state()["stops"].empty() && state()["phase"] == "GUIDING", "trip without stops");
+        for (double x = 15; x < 300; x += 15) { nav::onFix(one.at(x)); step(1000); }
+        // Apple has no route: the old one stays and the screen can say so
+        errors = {"HTTP 403"}; nav::addStop(stop[0], stop[1], "College Park"); step(0);
+        Json s = state();
+        CHECK(s["phase"] == "GUIDING" && s["stops"].empty() && s["stopFailures"] == 1 && s["routeVersion"] == 1 && s["changingStops"] == false, "refused stop %s", s.dump().c_str());
+        // a reply that leaves the stop out is refused too
+        nav::addStop(stop[0], stop[1], "College Park"); step(0);
+        CHECK(state()["stops"].empty() && state()["stopFailures"] == 2 && state()["routeVersion"] == 1, "reply without the stop taken");
+        reply = withStop; nav::addStop(stop[0], stop[1], "College Park"); step(0); s = state();
+        CHECK(lastStops.size() == 1 && std::abs(lastStops[0][0] - stop[0]) < 1e-9 && !lastLive, "request with the stop");
+        CHECK(s["phase"] == "GUIDING" && s["routeVersion"] == 2 && s["stops"].size() == 1 && s["stops"][0]["name"] == "College Park" && s["alert"].is_null(), "stop added %s", s.dump().c_str());
+        CHECK(Json::parse(nav::routesJson())["routes"][0]["next"].size() == 1, "the map gets the later stretch");
+        std::string lastText; double x = 300;
+        const auto toStop = [&] {
+            for (; x < one.total + 60; x += 15) { nav::onFix(one.at(std::min(x, one.total))); step(1000); s = state(); if (!s["prompts"].empty()) lastText = s["prompts"].back()["text"]; if (s["phase"] != "GUIDING") break; }
+        };
+        toStop();
+        CHECK(s["phase"] == "AT_STOP" && s["stops"].size() == 1, "at the stop: %s after %.0f of %.0f m", s["phase"].dump().c_str(), x, one.total);
+        CHECK(lastText.find("first stop") != std::string::npos, "said at the stop: %s", lastText.c_str());
+        // parked there for ten minutes, moving about a little: still at the stop
+        for (int i = 0; i < 600; ++i) { nav::Fix p = one.at(one.total); p.lat += 25 * std::sin(i * 0.1) / 111320; p.speed = 0; p.course = -1; nav::onFix(p); step(1000); }
+        CHECK(state()["phase"] == "AT_STOP" && state()["stops"].size() == 1, "left while parked");
+        const int asked = calls; double left = -1;
+        for (double y = 0; y < 2000; y += 10) { nav::onFix(two.at(y)); step(1000); s = state(); if (left < 0 && s["phase"] == "GUIDING") left = y; }
+        CHECK(left > 60 && left < 260 && s["stops"].empty() && s["phase"] == "GUIDING" && s["routeVersion"].get<int>() >= 3, "drove on after %.0f m: %s", left, s["phase"].dump().c_str());
+        CHECK(std::abs(s["status"]["along"].get<double>() - 1990) < 40 && s["status"]["misses"] == 0, "on the second stretch: %s", s["status"].dump().c_str());
+        CHECK(Json::parse(nav::routesJson())["routes"][0]["steps"] == later["steps"], "second stretch's steps");
+        std::printf("stop: arrived %.0f m before the end, drove on %.0f m after it, %d requests\n", one.total - x, left, calls - asked);
+        reply = Json{{"status", f["status"]}, {"routes", Json::array({later})}}.dump();
+        for (double y = 2000; y < two.total + 60; y += 15) { nav::onFix(two.at(std::min(y, two.total))); step(1000); if (phase() == "ARRIVED") break; }
+        CHECK(phase() == "ARRIVED", "end of the trip: %s", phase().c_str());
+        // by hand at the stop; leaving a stop out before it; the same stop added again at the stop
+        begin(); reply = withStop; nav::addStop(stop[0], stop[1], "College Park"); step(0); x = 15; toStop();
+        nav::nextStop(); step(0);
+        CHECK(phase() == "GUIDING" && state()["stops"].empty() && Json::parse(nav::routesJson())["routes"][0]["steps"] == later["steps"], "Next Stop at the stop");
+        begin(); reply = withStop; nav::addStop(stop[0], stop[1], "College Park"); step(0); reply = plain.dump(); nav::removeStop(0); step(0);
+        CHECK(state()["stops"].empty() && state()["phase"] == "GUIDING" && lastStops.empty() && !Json::parse(nav::routesJson())["routes"][0].contains("next"), "stop removed");
+        begin(); reply = withStop; nav::addStop(stop[0], stop[1], "College Park"); step(0); x = 15; toStop(); nav::addStop(stop[0], stop[1], "Again"); step(0);
+        CHECK(state()["stops"].size() == 1 && state()["stops"][0]["name"] == "Again", "stop added while at a stop: %s", state()["stops"].dump().c_str());
+        // before the first position: the first request already has the stop
+        errors.clear(); reply = withStop; nav::start(dest[0], dest[1], "Baltimore", false); step(0); nav::addStop(stop[0], stop[1], "College Park"); step(0);
+        nav::onFix(one.at(0)); step(0);
+        CHECK(lastStops.size() == 1 && state()["phase"] == "GUIDING" && state()["stops"].size() == 1, "stop before the first position: %s", state()["phase"].dump().c_str());
     }
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

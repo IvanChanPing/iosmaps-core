@@ -45,12 +45,14 @@ object NavTrip {
     private const val SAVE = "nav-trip"
     private const val STALE_FIX_MS = 10_000L
 
+    class Stop(val name: String, val lat: Double, val lng: Double)
+
     /** One C++ state snapshot (nav_session.cpp snapshot()). [json] keeps every field for the screens. */
     class State(val version: Long, val json: JSONObject) {
         val active get() = json.optBoolean("active")
         val ended get() = json.optBoolean("ended")
         val trip get() = json.optLong("trip")
-        val phase: String get() = json.optString("phase", "")   // LOCATING LOADING FAILED GUIDING REROUTING ARRIVED
+        val phase: String get() = json.optString("phase", "")   // LOCATING LOADING FAILED GUIDING REROUTING AT_STOP ARRIVED
         val failReason: String get() = json.optString("failReason", "")
         val destName: String get() = json.optString("destName", "")
         val stepsOnly get() = json.optBoolean("stepsOnly")
@@ -59,6 +61,13 @@ object NavTrip {
         val routeVersion get() = json.optInt("routeVersion")
         val lastFixMs get() = json.optLong("lastFixMs")
         val status: JSONObject? get() = json.optJSONObject("status")
+        /** Stops still ahead, in order; at one of them ([atStop]) it is the first. */
+        val stops: List<Stop> = json.optJSONArray("stops").let { a -> List(a?.length() ?: 0) { i -> a!!.getJSONObject(i).let { Stop(it.optString("name"), it.optDouble("lat"), it.optDouble("lng")) } } }
+        val atStop get() = phase == "AT_STOP"
+        /** How often Apple had no route for a changed list of stops. */
+        val stopFailures get() = json.optInt("stopFailures")
+        /** Where the stretch being driven ends: the next stop, else the destination. */
+        val goal: Stop get() = stops.firstOrNull() ?: Stop(destName, json.optDouble("destLat"), json.optDouble("destLng"))
         /** The traffic alert to show now (nav_session.cpp snapshot), or null. */
         val alert: JSONObject? get() = json.optJSONObject("alert")
     }
@@ -116,6 +125,9 @@ object NavTrip {
     }
 
     fun selectAlternate(index: Int) = NativeCore.navSelectAlternate(index)
+    fun addStop(lat: Double, lng: Double, name: String) { DiagLog.post("iosnav trip add stop"); NativeCore.navAddStop(lat, lng, name) }
+    fun removeStop(index: Int) { DiagLog.post("iosnav trip remove stop $index"); NativeCore.navRemoveStop(index) }
+    fun nextStop() { DiagLog.post("iosnav trip next stop"); NativeCore.navNextStop() }
 
     /** Settings changed in the nav settings sheet (or at start): avoid tolls/highways, units, voice level. */
     fun pushSettings() {

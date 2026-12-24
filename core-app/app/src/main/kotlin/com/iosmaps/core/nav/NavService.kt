@@ -169,6 +169,7 @@ internal fun notificationText(ctx: Context, s: NavTrip.State, routes: org.json.J
         "LOADING" -> return dest to "Getting directions…"
         "FAILED" -> return dest to "Directions Not Available"
         "ARRIVED" -> return s.destName to "Arrived"
+        "AT_STOP" -> return s.goal.name to "Arrived"
         "REROUTING" -> return dest to "Rerouting…"
     }
     val st = s.status

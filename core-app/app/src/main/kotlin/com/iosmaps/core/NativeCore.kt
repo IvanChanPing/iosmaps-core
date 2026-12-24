@@ -169,6 +169,11 @@ object NativeCore {
     /** Answer of the traffic alert's card: true = its "Yes" (drive the faster route), false = "No" or X. */
     external fun navAnswerAlert(accept: Boolean)
     external fun navSelectAlternate(index: Int)
+    /** A place on the way: it becomes the next stop once Apple has a route through it. */
+    external fun navAddStop(lat: Double, lng: Double, name: String)
+    external fun navRemoveStop(index: Int)
+    /** At a stop: drive on. Before it: leave it out. */
+    external fun navNextStop()
     /** The voice could not play prompt [seq] (audio focus refused): C++ may pick that line again while its window lasts. */
     external fun navSpokenResult(seq: Long, ok: Boolean)
     external fun navEnd(why: String)

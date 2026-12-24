@@ -126,7 +126,7 @@ import kotlin.math.roundToLong
  *  etaTray        — bottom glass card: arrival time / minutes / distance; tap or drag up = destination row, Add Stop,
  *                   Voice Controls (Steps: Details) and the red "End Route" capsule. Arrival: title + "<d> to <dest>".
  *  failCard       — "Directions Not Available" + reason + Try Again / End Route.
- *  voiceSheet / mapSheet / settingsCard / addStopCard / detailsSheet — as in the test app.
+ *  voiceSheet / mapSheet / settingsCard / detailsSheet — as in the test app; stopSearchSheet / stopPlaceCard: NavStops.kt.
  * Motion: tweens with the iOS curves (UIKit ease-in-out 0.42/0/0.58/1; MapsDesign critically-damped curves played as fixed
  * easing — no physics animation). Logging: DiagLog "iosnav ...". Status: compile-only on CI; phone look and taps UNVERIFIED.
  */
@@ -148,13 +148,13 @@ private fun tune(k: String, d: Double) = FlyoverRules.dbl(k, d)
 
 /** pt -> sp that follows the phone font size, clamped 0.85x..1.35x so iOS's fixed rows still fit (test app label()). */
 @Composable
-private fun pt(v: Float): TextUnit {
+internal fun pt(v: Float): TextUnit {
     val fs = LocalDensity.current.fontScale
     return (v * fs.coerceIn(0.85f, 1.35f) / fs).sp
 }
 
 @Composable
-private fun T(text: String, size: Float, color: Color, weight: FontWeight = FontWeight.Normal, modifier: Modifier = Modifier,
+internal fun T(text: String, size: Float, color: Color, weight: FontWeight = FontWeight.Normal, modifier: Modifier = Modifier,
               maxLines: Int = 1, align: TextAlign? = null) {
     BasicText(text, modifier, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
         style = TextStyle(fontFamily = com.iosmaps.rea.MapsTypography.family, fontSize = pt(size), fontWeight = weight, color = color,
@@ -164,7 +164,7 @@ private fun T(text: String, size: Float, color: Color, weight: FontWeight = Font
 private fun metric(ctx: Context) = NavTrip.isMetric(ctx)
 
 /** Sign distance (test app formatDistance): whole units from NAV_WHOLE_UNITS_FROM (10). */
-private fun formatDistance(ctx: Context, m: Double): String {
+internal fun formatDistance(ctx: Context, m: Double): String {
     val whole = tune("NAV_WHOLE_UNITS_FROM", 10.0)
     if (metric(ctx)) return if (m < 1000) "${max(10, (m / 10).roundToInt() * 10)} m"
         else if (m / 1000 >= whole) "${(m / 1000).roundToInt()} km" else String.format(Locale.US, "%.1f km", m / 1000)
@@ -215,7 +215,7 @@ fun NavScreen(onEnd: () -> Unit) {
     LaunchedEffect(Unit) { NavArrows.load(ctx.assets); NavMapLayer.init(ctx); NavMapLayer.flat = !prefs.getBoolean("nav3D", true) }
     LaunchedEffect(night) { NavMapLayer.setNight(night) }
     LaunchedEffect(s, model) { NavMapLayer.update(s, model) }
-    DisposableEffect(Unit) { onDispose { NavMapLayer.clear(); MapGlass.clear() } }
+    DisposableEffect(Unit) { onDispose { NavMapLayer.clear(); MapGlass.clear(); NavStops.close() } }
 
     // ---- per-frame: map bearing for the compass, puck arrow and route width (NavMapLayer.onFrame) ----
     var glassIos by remember { mutableStateOf(prefs.getBoolean("navGlassIos", false)) }
@@ -242,7 +242,6 @@ fun NavScreen(onEnd: () -> Unit) {
     var voiceOpen by remember { mutableStateOf(false) }
     var mapOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
-    var addStopOpen by remember { mutableStateOf(false) }
     var detailsOpen by remember { mutableStateOf(false) }
     var voiceLevel by remember { mutableIntStateOf(prefs.getInt(NavTrip.KEY_VOICE_LEVEL, 0).coerceIn(0, 2)) }
     var volume by remember { mutableIntStateOf(prefs.getInt(NavTrip.KEY_VOICE_VOLUME, 1).let { if (it in 0..2) it else 1 }) }
@@ -252,7 +251,7 @@ fun NavScreen(onEnd: () -> Unit) {
     val enter = remember { Animatable(0f) }
     LaunchedEffect(s.trip) {
         enter.snapTo(0f); enter.animateTo(1f, tween(ENTER_MS, easing = EASE)); tray.snapTo(0f)
-        listExpanded = false; previewStep = -1; stepsIdx = 0; overviewMode = false
+        listExpanded = false; previewStep = -1; stepsIdx = 0; overviewMode = false; NavStops.close()
         DiagLog.post("iosnav live start dest=${s.destName} phase=${s.phase}")
     }
     LaunchedEffect(previewStep) { if (previewStep >= 0) { delay(5000); previewStep = -1 } }
@@ -265,7 +264,7 @@ fun NavScreen(onEnd: () -> Unit) {
     val shownStep = when { s.stepsOnly -> stepsIdx.coerceIn(0, max(0, steps.size - 1)); previewStep >= 0 -> previewStep; else -> liveStep }
     val toManeuver = st?.optDouble("toManeuver", 0.0) ?: 0.0
     val rerouting = s.phase == "REROUTING"
-    val arrived = s.phase == "ARRIVED"
+    val arrived = s.phase == "ARRIVED" || s.atStop
     val failed = s.phase == "FAILED"
     val gpsQuiet = s.lastFixMs > 0 && System.currentTimeMillis() - s.lastFixMs >= tune("NAV_LOCATING_AFTER_S", 10.0) * 1000
     val precise = s.json.optBoolean("precise", true)
@@ -301,11 +300,11 @@ fun NavScreen(onEnd: () -> Unit) {
         (s.phase == "GUIDING" || rerouting) && gpsQuiet -> "Locating"
         else -> null
     }
-    val parking = route?.steps?.any { it.maneuver.contains("ARRIVE_END_OF_NAVIGATION") } == true
+    val parking = !s.atStop && route?.steps?.any { it.maneuver.contains("ARRIVE_END_OF_NAVIGATION") } == true
     val arrivalSub = if (st != null) {
         val d = if (parking) hav(st.optDouble("lat"), st.optDouble("lng"), s.json.optDouble("destLat"), s.json.optDouble("destLng"))
             else st.optDouble("remaining", 0.0)
-        formatDistance(ctx, d) + " to " + s.destName
+        if (s.atStop) s.goal.name else formatDistance(ctx, d) + " to " + s.destName
     } else s.destName
     val showArrival = arrived && !s.stepsOnly
     LaunchedEffect(showArrival) { if (showArrival) { listExpanded = false; DiagLog.post("iosnav arrival tray \"$arrivalSub\"") } }
@@ -320,11 +319,14 @@ fun NavScreen(onEnd: () -> Unit) {
     val cardFill = if (night) Color(0xFF1C1C1E) else Color.White
     val glassCard = if (night) Color(0xFF1C1C1E) else Color(0xE6FFFFFF)
     val ink = label.toArgbInt()
-    val anySheet = voiceOpen || mapOpen || settingsOpen || addStopOpen || detailsOpen
+    val anySheet = voiceOpen || mapOpen || settingsOpen || detailsOpen
+    // Apple had no route through the new stop: the trip goes on as before, and this says so
+    var failuresSeen by remember(s.trip) { mutableIntStateOf(s.stopFailures) }
+    LaunchedEffect(s.stopFailures) { if (s.stopFailures > failuresSeen) { failuresSeen = s.stopFailures; Toast.makeText(ctx, "The stop could not be changed. No route was found.", Toast.LENGTH_LONG).show() } }
 
     BackHandler(enabled = anySheet || listExpanded) {
         when { detailsOpen -> detailsOpen = false; mapOpen -> mapOpen = false; voiceOpen -> voiceOpen = false
-            addStopOpen -> addStopOpen = false; settingsOpen -> settingsOpen = false; listExpanded -> listExpanded = false }
+            settingsOpen -> settingsOpen = false; listExpanded -> listExpanded = false }
     }
 
     // chrome insets for the follow camera: below the sign, above the road pill (or tray)
@@ -537,19 +539,30 @@ fun NavScreen(onEnd: () -> Unit) {
                         layout(p.width, h) { p.place(0, 0) }
                     }.clip(RoundedCornerShape(0.dp)).alpha(if (showArrival) 1f else 0.3f + 0.7f * frac).padding(start = 6.4.dp, end = 6.4.dp, top = 6.dp, bottom = 10.dp)) {
                         if (!showArrival) {
-                            TrayGroup(night) { TrayRow({ Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0xFF6E6FD8)), contentAlignment = Alignment.Center) { T("★", 20f, Color.White, FontWeight.Bold) } }, s.destName, label) { DiagLog.post("iosnav tray destination row") } }
+                            TrayGroup(night) {
+                                // stopRows — blue circle with the stop's number, name, red circle with a minus that takes it out
+                                s.stops.forEachIndexed { i, stop ->
+                                    TrayRow({ Box(Modifier.size(38.dp).clip(CircleShape).background(SYSTEM_BLUE), contentAlignment = Alignment.Center) { T("${i + 1}", 18f, Color.White, FontWeight.Bold) } }, stop.name, label, {
+                                        Box(Modifier.padding(horizontal = 16.dp).size(28.dp).clip(CircleShape).background(RED).clickable { NavTrip.removeStop(i) }.semantics { contentDescription = "Remove ${stop.name}" }, contentAlignment = Alignment.Center) { T("–", 18f, Color.White, FontWeight.Bold) }
+                                    }) {}
+                                }
+                                TrayRow({ Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0xFF6E6FD8)), contentAlignment = Alignment.Center) { T("★", 20f, Color.White, FontWeight.Bold) } }, s.destName, label) { DiagLog.post("iosnav tray destination row") }
+                            }
                             if (s.stepsOnly) {
                                 Spacer(Modifier.height(10.6.dp))
                                 TrayGroup(night) { TrayRow({ NavGlyph("list", 0xFF8E8E93.toInt(), Modifier.size(38.dp)) }, "Details", label) { detailsOpen = true; DiagLog.post("iosnav details open") } }
                             } else {
                                 Spacer(Modifier.height(10.6.dp))
                                 TrayGroup(night) {
-                                    TrayRow({ Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { T("+", 34f, SYSTEM_BLUE, FontWeight.Light) } }, "Add Stop", label) { addStopOpen = !addStopOpen }
+                                    TrayRow({ Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { T("+", 34f, SYSTEM_BLUE, FontWeight.Light) } }, "Add Stop", label) { scope.launch { tray.animateTo(0f, tween(CARD_MS, easing = CARD)) }; NavStops.show() }
                                     Box(Modifier.fillMaxWidth().padding(start = 64.3.dp, end = 15.dp).height(0.5.dp).background(Color(0x26000000)))
                                     TrayRow({ NavGlyph("audio0", 0xFF8E8E93.toInt(), Modifier.size(38.dp)) }, "Voice Controls", label) { mapOpen = false; voiceOpen = true }
                                 }
                             }
                         }
+                        // continueButton — at a stop: blue capsule, drives on to the next one; leaving the stop does the same by itself
+                        if (s.atStop) Box(Modifier.padding(top = 12.dp).fillMaxWidth().height(60.dp).clip(RoundedCornerShape(30.dp)).background(SYSTEM_BLUE)
+                            .clickable { NavTrip.nextStop() }, contentAlignment = Alignment.Center) { T("Continue", 22f, Color.White, FontWeight.Bold) }
                         // endRouteButton — full-width red capsule "End Route", 60 dp, white bold
                         Box(Modifier.padding(top = 19.6.dp).fillMaxWidth().height(60.dp).clip(RoundedCornerShape(30.dp)).background(RED)
                             .clickable { DiagLog.post("iosnav end tapped"); NavTrip.end("end route tapped"); onEnd() }, contentAlignment = Alignment.Center) {
@@ -572,21 +585,16 @@ fun NavScreen(onEnd: () -> Unit) {
             }
         }
 
-        // ================= addStopCard (stop categories; picking only logs, as the test app: STAND-IN) =================
-        if (addStopOpen) Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { addStopOpen = false })
-        AnimatedVisibility(addStopOpen, Modifier.align(Alignment.Center).padding(horizontal = 16.dp), enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
-            Column(Modifier.shadow(10.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).background(if (night) Color(0xFF1C1C1E) else Color(0xFFF7F7F7)).padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    T("Add Stop", 20f, label, FontWeight.Bold, Modifier.weight(1f))
-                    CloseX(30.dp, Color(0xFFE5E5EA), Color(0xFF8E8E93)) { addStopOpen = false }
-                }
-                listOf(Triple("⛽", "Gas Stations", 0xFF0A84FF), Triple("🍴", "Restaurants", 0xFFFF9F0A), Triple("☕", "Coffee", 0xFFAC8E68), Triple("P", "Parking", 0xFF0A84FF)).forEach { (icon, name, col) ->
-                    Row(Modifier.fillMaxWidth().height(78.dp).clickable { DiagLog.post("iosnav category $name"); addStopOpen = false }.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(54.dp).clip(CircleShape).background(Color(col)), contentAlignment = Alignment.Center) { T(icon, 24f, Color.White, FontWeight.Bold) }
-                        T(name, 17f, label, modifier = Modifier.padding(start = 10.dp))
-                    }
-                }
-            }
+        // ================= stop search and the chosen place (NavStops.kt) =================
+        if (NavStops.open) Box(Modifier.fillMaxSize().background(Color(0x33000000)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { NavStops.close() })
+        AnimatedVisibility(NavStops.open, Modifier.align(Alignment.BottomCenter), enter = slideInVertically(tween(CARD_MS, easing = CARD)) { it }, exit = slideOutVertically(tween(CARD_MS, easing = CARD)) { it }) {
+            StopSearchSheet(night, label, secondary)
+        }
+        var shownPlace by remember { mutableStateOf<com.iosmaps.rea.PlaceResult?>(null) }   // stays while the card slides out
+        NavStops.place?.let { shownPlace = it }
+        AnimatedVisibility(NavStops.place != null, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(8.dp),
+            enter = slideInVertically(tween(CARD_MS, easing = CARD)) { it }, exit = slideOutVertically(tween(CARD_MS, easing = CARD)) { it + 40 }) {
+            shownPlace?.let { StopPlaceCard(it, night, label, secondary, ctx) }
         }
 
         // ================= voiceSheet =================
@@ -749,7 +757,7 @@ private fun RoundButton(kind: String, desc: String, fill: Color, ink: Int, modif
 }
 
 @Composable
-private fun CloseX(size: Dp, fill: Color, ink: Color, onClick: () -> Unit) {
+internal fun CloseX(size: Dp, fill: Color, ink: Color, onClick: () -> Unit) {
     Box(Modifier.size(size).clip(CircleShape).background(fill).clickable(onClick = onClick).semantics { contentDescription = "Close" }, contentAlignment = Alignment.Center) {
         T("✕", if (size > 36.dp) 24f else 14f, ink, FontWeight.Bold)
     }

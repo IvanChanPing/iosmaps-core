@@ -11,6 +11,7 @@
 // 4 captured routes' compact JSON, full ProtoJSON replies, scalar contracts, malformed headers). Live Apple call: phone.
 // Threading: directions() blocks (two HTTPS requests in parallel); call it from a worker thread. Errors throw.
 #include <nlohmann/json.hpp>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -23,6 +24,7 @@ struct Request {
     double fromLat = 0, fromLng = 0, toLat = 0, toLng = 0;
     std::string mode = "drive";       // drive | transit | walk | cycle
     bool avoidTolls = false, avoidHighways = false;
+    std::vector<std::array<double, 2>> stops;   // {lat, lng} on the way, in order: a route then carries the stretches after the first stop as "next"
     double course = -1;               // the car's course 0..360 at the origin, -1 none
     bool live = false;                // a drive with traffic alerts: routes also carry "alerts" and what tripUpdate needs ("update")
 };

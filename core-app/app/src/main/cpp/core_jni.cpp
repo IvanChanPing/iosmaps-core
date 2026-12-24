@@ -383,6 +383,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navCameraInci
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navRetry(JNIEnv*, jobject) { nav::retry(); }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navSelectAlternate(JNIEnv*, jobject, jint index) { nav::selectAlternate(index); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navAddStop(JNIEnv* env, jobject, jdouble lat, jdouble lng, jstring name) { nav::addStop(lat, lng, text(env, name)); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navRemoveStop(JNIEnv*, jobject, jint index) { nav::removeStop(index); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navNextStop(JNIEnv*, jobject) { nav::nextStop(); }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navSpokenResult(JNIEnv*, jobject, jlong seq, jboolean ok) { nav::spokenResult(seq, ok); }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navEnd(JNIEnv* env, jobject, jstring why) { nav::end(text(env, why)); }
 extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_navAwaitState(JNIEnv* env, jobject, jlong lastVersion) {

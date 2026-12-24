@@ -4,6 +4,9 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 15:06 — Navigation: Add Stop now works. Search for a place, or pick gas stations, restaurants, coffee, parking, groceries, pharmacies or a recent place, look at it on a card and add it. The route then goes through it, and you can take stops out again in the arrival card.
+- 2026-12-24 15:06 — Navigation: tap a place on the map while driving to see it and add it as a stop.
+- 2026-12-24 15:06 — At a stop the trip waits. It goes on by itself once you drive away, or when you tap Continue. Live traffic alerts pause while a stop is still ahead.
 - 2026-12-24 13:31 — Navigation: the map is now blurred behind the turn sign, the round buttons, the compass, the traffic alert, the arrival card, Voice Controls and the Map card, instead of only being tinted.
 - 2026-12-24 13:31 — Uses less data: small map pieces for the Equator and the tropic lines were downloaded again every time they came into view. They are now kept.
 - 2026-12-24 12:44 — Live traffic alerts while you drive, from Apple: a card and a spoken line for a crash or hazard ahead, with the distance counting down, and the map shows it together with your car. When there is a faster route, "Yes" switches to it. The card goes away by itself after 20 seconds.

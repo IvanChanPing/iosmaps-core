@@ -19,7 +19,7 @@ permissions:
 jobs:
   emulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 35
     env:
       NATIVE_TEST_DIAGNOSTIC_URL: ${{ secrets.NATIVE_TEST_DIAGNOSTIC_URL }}
       NAV_TTS_TOKEN: ${{ secrets.NAV_TTS_TOKEN }}
@@ -42,6 +42,7 @@ jobs:
           cache-read-only: false
 
       - name: Install the Android toolchain
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
@@ -78,6 +79,7 @@ jobs:
 
       # Same host checks as build.yml (owner 2026-12-21: an emulator pass must not hide a failing build). Copied verbatim.
       - name: Globe maths and area fill host check
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           c="$PWD/core-app/app/src/main/cpp"
@@ -93,6 +95,7 @@ jobs:
           "$RUNNER_TEMP/flyover_check"
 
       - name: Build the app and its test APK (x86_64 for the emulator)
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           bash ./gradlew --no-daemon --max-workers=2 \
@@ -115,6 +118,7 @@ jobs:
           test -r /dev/kvm && test -w /dev/kvm
 
       - name: Run the feature check on the emulator
+        timeout-minutes: 17
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         env:
           CHECK: ${{ inputs.check }}

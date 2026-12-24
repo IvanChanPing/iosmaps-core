@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 25
     env:
       NATIVE_TEST_DIAGNOSTIC_URL: ${{ secrets.NATIVE_TEST_DIAGNOSTIC_URL }}
       NAV_TTS_TOKEN: ${{ secrets.NAV_TTS_TOKEN }}
@@ -33,6 +33,7 @@ jobs:
           fetch-depth: 0
 
       - name: Globe maths and area fill host check
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           c="$PWD/core-app/app/src/main/cpp"
@@ -63,6 +64,7 @@ jobs:
           cache-read-only: false
 
       - name: Install the Android toolchain
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
@@ -98,6 +100,7 @@ jobs:
           echo "546d860da2ea86704965aedc65fdf95a2e5cdbf6c0ff8aa365a8cbd006910154  $RUNNER_TEMP/native-test-cert.der" | sha256sum --check -
 
       - name: Build the app
+        timeout-minutes: 13
         run: |
           set -euo pipefail
           bash ./gradlew --no-daemon --max-workers=2 \
@@ -115,6 +118,7 @@ jobs:
           if [ -n "$SYM" ]; then cp "$SYM" iosmaps-core-arm64-symbols.so; fi
 
       - name: Build the version with logs
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           test -n "$NATIVE_TEST_DIAGNOSTIC_URL" || { echo 'Missing NATIVE_TEST_DIAGNOSTIC_URL repository secret'; exit 1; }
@@ -133,6 +137,7 @@ jobs:
           if holds iosmaps-core.apk; then echo 'The public APK contains the log address'; exit 1; fi
 
       - name: Publish this build as its own release
+        timeout-minutes: 2
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}

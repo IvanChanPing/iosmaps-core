@@ -463,9 +463,10 @@ abstract class ReaActivity : ComponentActivity() {
                 if (result != null) { if (PlaceSearch.results.any { it.id == result.id }) PlaceSearch.select(result) else PlaceSearch.openPlace(result); true } else false
             }
         }
-        // The map's own icons, station dots and names open their place card (owner 2026-12-24), as in iOS; not during a trip or in Directions.
+        // The map's own icons, station dots and names open their place card (owner 2026-12-24), as in iOS; during a trip its card offers "Add Stop"; not in Directions.
         map.onPlaceTap = { id, name, at ->
-            if (navigating || Directions.place != null) false else { MapLine.close(); MapIncident.close(); PlaceSearch.openFromMap(id, name, at.latitude, at.longitude); true }
+            if (navigating) { com.iosmaps.core.nav.NavStops.fromMap(id, name, at.latitude, at.longitude); true }
+            else if (Directions.place != null) false else { MapLine.close(); MapIncident.close(); PlaceSearch.openFromMap(id, name, at.latitude, at.longitude); true }
         }
         // Transit: a tap on a train or bus line highlights it and opens its card; a tap beside every line ends that.
         map.onLineTap = { x, y -> mapMode == MapMode.Transit && !navigating && Directions.place == null && MapLine.tap(x, y) }

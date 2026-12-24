@@ -601,7 +601,7 @@ void enrich(Json& route, bool keepLine = false) {   // keepLine: a trip update s
 // ---- phonetic alignment (_legs / _route_key / _align) ----
 std::vector<const Json*> legs(const Json& j) {
     std::vector<const Json*> out;
-    for (const Json* w : objects(j, "waypointRoutes")) { const auto ls = objects(*w, "routeLegs"); if (!ls.empty()) out.push_back(ls[0]); }
+    for (const Json* w : objects(j, "waypointRoutes")) { const auto ls = objects(*w, "routeLegs"); out.insert(out.end(), ls.begin(), ls.end()); }
     return out.empty() ? objects(j, "routes") : out;
 }
 std::vector<Json> routeKey(const Json& leg) {
@@ -774,10 +774,11 @@ Json alerts(const Json& route, const char* key) {
 
 Json compact(const Json& j, const std::map<const Json*, EventLines>& ph, bool live) {
     Json routes = Json::array();
-    std::vector<std::pair<const Json*, const Json*>> sources;
-    for (const Json* w : objects(j, "waypointRoutes")) { const auto ls = objects(*w, "routeLegs"); if (!ls.empty()) sources.push_back({w, ls[0]}); }
-    if (sources.empty()) for (const Json* r : objects(j, "routes")) sources.push_back({r, r});
-    for (const auto& [wp, legp] : sources) {
+    struct Source { const Json* way; const Json* leg; std::size_t part, parts; };   // one leg per stretch between stops
+    std::vector<Source> sources;
+    for (const Json* w : objects(j, "waypointRoutes")) { const auto ls = objects(*w, "routeLegs"); for (std::size_t i = 0; i < ls.size(); ++i) sources.push_back({w, ls[i], i, ls.size()}); }
+    if (sources.empty()) for (const Json* r : objects(j, "routes")) sources.push_back({r, r, 0, 1});
+    for (const auto& [wp, legp, part, parts] : sources) {
         const Json& w = *wp; const Json& leg = *legp;
         Json steps = Json::array();
         for (const Json* sp : objects(leg, "steps")) {
@@ -838,12 +839,15 @@ Json compact(const Json& j, const std::map<const Json*, EventLines>& ph, bool li
         }
         routes.push_back({{"name", names.empty() ? opt(leg, "name") : names[0]},
                           {"label", first(Json::array({object(object(w, "routePlanningInfo"), "labelDetailText")}))},
-                          {"distanceMeters", value(w, "distanceMeters", opt(leg, "distance"))}, {"expectedTime", opt(leg, "expectedTime")},
+                          {"distanceMeters", parts > 1 ? opt(leg, "distance") : value(w, "distanceMeters", opt(leg, "distance"))}, {"expectedTime", opt(leg, "expectedTime")},
                           {"staticTravelTime", opt(leg, "staticTravelTime")}, {"historicTravelTime", opt(leg, "historicTravelTime")},
                           {"trafficColors", opt(leg, "trafficColors")}, {"trafficColorOffsets", opt(leg, "trafficColorOffsets")},
                           {"polyline", value(leg, "polyline", Json::array())}, {"elevationCm", opt(leg, "elevationCm")},
                           {"spoken", value(leg, "spokenText", Json::array())}, {"steps", steps}, {"arrival", arrival}, {"signals", signals}, {"cameraMarks", cameraMarks}});
-        if (live) {
+        if (part > 0) {   // belongs to the route before it
+            Json later = std::move(routes.back()); routes.erase(routes.size() - 1);
+            routes.back()["next"].push_back(std::move(later));
+        } else if (live && parts == 1) {   // Apple counts an alert's metres to the end of the whole trip
             Json ids = Json::array();
             for (const Json* s : objects(leg, "steps")) ids.push_back(Json::array({numberL(*s, "stepID", 0), numberL(*s, "distanceCm", 0), numberL(*s, "expectedTime", 0)}));
             routes.back()["alerts"] = alerts(w, "rerouteBannerText");
@@ -938,7 +942,10 @@ std::vector<std::uint8_t> envelope(const Request& r, bool phonetic) {
     else if (r.mode == "walk") transport = 2;
     else if (r.mode == "cycle") transport = 3;
     else throw std::invalid_argument("Unsupported mode: " + r.mode);
-    const auto body = encode(REQUEST, {{"waypointTypeds", Json::array({waypoint(place(r.fromLat, r.fromLng, r.course)), waypoint(place(r.toLat, r.toLng, -1))})},
+    Json points = Json::array({waypoint(place(r.fromLat, r.fromLng, r.course))});
+    for (const auto& s : r.stops) points.push_back(waypoint(place(s[0], s[1], -1)));
+    points.push_back(waypoint(place(r.toLat, r.toLng, -1)));
+    const auto body = encode(REQUEST, {{"waypointTypeds", points},
                                        {"routeAttributes", attributes(transport, r.avoidTolls, r.avoidHighways)}, {"mainTransportTypeMaxRouteCount", 3},
                                        {"clientCapabilities", capabilities(phonetic, r.live)}});
     return packet(44, body);

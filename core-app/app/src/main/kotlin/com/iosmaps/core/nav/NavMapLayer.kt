@@ -31,6 +31,8 @@ import kotlin.math.sin
  *                     the part already driven grey #9AA0A6; width from the iOS route-width table by zoom (style 5421).
  *  alternateLines   — the other routes in paler blue (#6EC1FC / #3896F6), only where they leave the main route; tap one
  *                     near the line (24 dp) to drive it.
+ *  laterStretches   — the way after the next stop, in the paler blue of the alternates.
+ *  stopPins         — blue circle with a white centre at every stop still ahead.
  *  destinationPin   — red circle with a white centre at the destination; walking leg + walker badge when the route ends
  *                     away from it.
  *  trafficLights    — small dark box with red/yellow/green dots at iOS's signal points within 1.5 km of the car.
@@ -135,7 +137,7 @@ object NavMapLayer {
         val places = s.alert?.optJSONArray("points")
         NativeCore.navCameraIncident(DoubleArray(2 * (places?.length() ?: 0)) { places!!.getJSONArray(it / 2).getDouble(it % 2) })
         val c = NativeCore.navCameraUpdate(doubleArrayOf(st.optDouble("lat"), st.optDouble("lng"), st.optDouble("course"), st.optDouble("along"),
-            st.optDouble("toManeuver"), st.optInt("step").toDouble(), if (s.phase == "ARRIVED") 1.0 else 0.0, if (flat) 1.0 else 0.0, cam[6], cam[7], cam[8],
+            st.optDouble("toManeuver"), st.optInt("step").toDouble(), if (s.phase == "ARRIVED" || s.atStop) 1.0 else 0.0, if (flat) 1.0 else 0.0, cam[6], cam[7], cam[8],
             chromeTop.toDouble().coerceAtLeast(0.0), if (chromeBottom > chromeTop) (cam[7] - chromeBottom).coerceAtLeast(0.0) else 0.0, puckBox() / 2.0, cam[3],
             s.transport.toDouble()))
         if (c.size < 5) return
@@ -154,9 +156,9 @@ object NavMapLayer {
         val cam = NativeCore.mapCamera(); if (cam.size < 9 || cam[6] <= 0) return
         val w = cam[6]; val h = cam[7]; val dens = cam[8]
         var minX = 1e9; var maxX = -1e9; var minY = 1e9; var maxY = -1e9
-        for (i in 0 until rt.size) {
-            val x = (rt.lng[i] + 180) / 360
-            val s = sin(Math.toRadians(rt.lat[i].coerceIn(-85.05, 85.05)))
+        for (part in listOf(rt) + rt.next) for (i in 0 until part.size) {
+            val x = (part.lng[i] + 180) / 360
+            val s = sin(Math.toRadians(part.lat[i].coerceIn(-85.05, 85.05)))
             val y = 0.5 - ln((1 + s) / (1 - s)) / (4 * Math.PI)
             minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
         }
@@ -269,7 +271,7 @@ object NavMapLayer {
         val unit = r.dbl("NAV_ROUTE_STYLE_UNIT_DP", 1.0).toFloat() * density
         val wc = routeWidth(zoom)
         val w = wc[0] * unit; val casingW = w + 2 * wc[1] * unit
-        val arrived = s.phase == "ARRIVED"
+        val arrived = s.phase == "ARRIVED" || s.atStop
         // alternates first (below), then driven part, casing, fill
         val m = model!!
         if (showAlternates(s, m)) {
@@ -288,14 +290,20 @@ object NavMapLayer {
             for (k in n until altDrawn) { NativeCore.markRemove(MARK + 100L + k); NativeCore.markRemove(MARK + 200L + k) }
             altDrawn = n
         } else { for (k in 0 until altDrawn) { NativeCore.markRemove(MARK + 100L + k); NativeCore.markRemove(MARK + 200L + k) }; altDrawn = 0 }
+        rt.next.forEachIndexed { k, part ->
+            routeStroke(300L + k, pack(part, 0, part.size), casingW, "NAV_ALT_ROUTE_CASING_COLOR", 0xFF3896F6, 0xFF508BCE, 1f, 0x141B7ADB, 0x0A4896EF)
+            routeStroke(400L + k, pack(part, 0, part.size), w, "NAV_ALT_ROUTE_COLOR", 0xFF6EC1FC, 0xFF5584BD, 2f, 0x333FA6EE, 0x334975AD)
+        }
+        for (k in rt.next.size until laterDrawn) { NativeCore.markRemove(MARK + 300L + k); NativeCore.markRemove(MARK + 400L + k) }
+        laterDrawn = rt.next.size
         NativeCore.markLine(mark(1), pack(rt, 0, idx + 1), w, r.dbl("NAV_ROUTE_DONE_COLOR", 0xFF9AA0A6.toDouble()).toLong().toInt(), 3f)
         fun mainRoute(id: Long, points: DoubleArray) {
             routeStroke(id, points, casingW, "NAV_ROUTE_CASING_COLOR", 0xFF004DE9, 0xFF369EFF, 4f, 0x140031AC, 0x140B7BE3)
             routeStroke(id + 1, points, w, "NAV_ROUTE_COLOR", 0xFF1197FF, 0xFF0572F8, 5f, 0x33006DDC, 0x33106AC9)
         }
         mainRoute(2, pack(rt, idx, rt.size))
-        // walking leg: route end -> destination when they are apart
-        val dLat = s.json.optDouble("destLat"); val dLng = s.json.optDouble("destLng")
+        // walking leg: route end -> the stop or destination when they are apart
+        val dLat = s.goal.lat; val dLng = s.goal.lng
         val eLat = rt.lat[rt.size - 1]; val eLng = rt.lng[rt.size - 1]
         if (hav(eLat, eLng, dLat, dLng) >= r.dbl("NAV_WALK_MIN_M", 10.0)) {
             val leg = doubleArrayOf(eLat, eLng, dLat, dLng)
@@ -305,11 +313,14 @@ object NavMapLayer {
         if (arrived) NativeCore.markRemove(MARK + 7)
         pins(s, rt)
     }
-    private var altDrawn = 0
+    private var altDrawn = 0; private var laterDrawn = 0; private var stopsDrawn = 0
 
     private fun pins(s: NavTrip.State, rt: NavModel.Route) {
         val dLat = s.json.optDouble("destLat"); val dLng = s.json.optDouble("destLng")
         NativeCore.markPin(mark(8), image("pin", 32f, 32f) { c, x, y -> destPin(c, x, y) }, dLat, dLng, 0.5f, 0.5f, 1f, 0f, 8f)
+        s.stops.forEachIndexed { k, at -> NativeCore.markPin(mark(500L + k), image("stop-pin", 32f, 32f) { c, x, y -> destPin(c, x, y, 0xFF007AFF.toInt()) }, at.lat, at.lng, 0.5f, 0.5f, 1f, 0f, 8f) }
+        for (k in s.stops.size until stopsDrawn) NativeCore.markRemove(MARK + 500L + k)
+        stopsDrawn = s.stops.size
         val st = s.status
         // traffic lights near the car
         var n = 0
@@ -327,7 +338,7 @@ object NavMapLayer {
         // road-name callout at the next turn
         val stepI = st?.optInt("step", -1) ?: -1
         val step = rt.steps.getOrNull(stepI)
-        if (st != null && s.phase != "ARRIVED" && r.dbl("NAV_ROAD_CALLOUT", 1.0) > 0 && step != null && step.endIndex in 0 until rt.size
+        if (st != null && s.phase != "ARRIVED" && !s.atStop && r.dbl("NAV_ROAD_CALLOUT", 1.0) > 0 && step != null && step.endIndex in 0 until rt.size
             && step.names.isNotEmpty() && !step.maneuver.contains("ARRIVE") && !step.maneuver.contains("START_ROUTE")) {
             val name = step.names[0]
             NativeCore.markPin(mark(7), callout(name), rt.lat[step.endIndex], rt.lng[step.endIndex], 0.5f, 1f, 1f, 0f, 9f)
@@ -360,7 +371,7 @@ object NavMapLayer {
         return DoubleArray((t - f) * 2) { if (it % 2 == 0) a.lat[f + it / 2] else a.lng[f + it / 2] }
     }
 
-    private fun showAlternates(s: NavTrip.State, m: NavModel) = r.dbl("NAV_ALT_ROUTES", 1.0) > 0 && s.phase != "ARRIVED" && m.alternates.isNotEmpty()
+    private fun showAlternates(s: NavTrip.State, m: NavModel) = r.dbl("NAV_ALT_ROUTES", 1.0) > 0 && s.phase != "ARRIVED" && !s.atStop && m.alternates.isNotEmpty()
 
     // Only the parts of an alternate that LEAVE the main route (test app divergentRuns + joinIndex, NAV_ALT_SHARED_M 12 m).
     private val altRuns = HashMap<Int, IntArray>()
@@ -425,11 +436,11 @@ object NavMapLayer {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
 
     /** destinationPin — red #FF3B30 circle (12 dp) with a white centre and a soft shadow. */
-    private fun destPin(c: Canvas, x: Float, y: Float) {
+    private fun destPin(c: Canvas, x: Float, y: Float, color: Int = 0xFFFF3B30.toInt()) {
         val d = density
         fill.style = Paint.Style.FILL
         fill.color = 0x40000000; c.drawCircle(x, y + 2 * d, 13 * d, fill)
-        fill.color = 0xFFFF3B30.toInt(); c.drawCircle(x, y, 12 * d, fill)
+        fill.color = color; c.drawCircle(x, y, 12 * d, fill)
         fill.color = 0xFFFFFFFF.toInt(); c.drawCircle(x, y, 4.5f * d, fill)
     }
 
