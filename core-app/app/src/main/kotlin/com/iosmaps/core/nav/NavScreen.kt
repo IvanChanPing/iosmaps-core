@@ -344,9 +344,9 @@ fun NavScreen(onEnd: () -> Unit) {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp)
                 .graphicsLayer { translationY = -(1 - enter.value) * (size.height + 40.dp.toPx()) }
                 .onGloballyPositioned { if (!listExpanded) signBottom = it.boundsInRoot().bottom }
-                .mapGlass(38.dp, !s.stepsOnly, glassFade())) {
+                .glassShadow(6.dp, RoundedCornerShape(38.dp)).mapGlass(38.dp, !s.stepsOnly, glassFade())) {
                 val bottomRound = if (thenShown || listExpanded) 0.dp else 38.dp
-                Column(Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(38.dp, 38.dp, bottomRound, bottomRound))
+                Column(Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(38.dp, 38.dp, bottomRound, bottomRound)).background(signFill)
                     .pointerInput(s.stepsOnly, steps.size, listExpanded) {
                         var dx = 0f; var dy = 0f
@@ -403,7 +403,7 @@ fun NavScreen(onEnd: () -> Unit) {
                 AnimatedVisibility(thenShown, enter = fadeIn(tween(SIGN_MS, easing = SIGN)) + scaleIn(tween(SIGN_MS, easing = SIGN), 0.5f) + expandVertically(tween(SIGN_MS, easing = SIGN)),
                     exit = fadeOut(tween(SIGN_MS, easing = SIGN)) + scaleOut(tween(SIGN_MS, easing = SIGN), 0.5f) + shrinkVertically(tween(SIGN_MS, easing = SIGN))) {
                     val r = if (listExpanded) 0.dp else 38.dp
-                    Row(Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(0.dp, 0.dp, r, r)).clip(RoundedCornerShape(0.dp, 0.dp, r, r))
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(0.dp, 0.dp, r, r))
                         .background(signFill).background(Color(0x14FFFFFF)).padding(start = 26.dp, end = 26.dp, top = 2.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         ArrowGlyph(next?.let { arrowFor(it.maneuver) } ?: "straight", 56f, 0xA3FFFFFF.toInt(), Modifier.size(56.dp))
@@ -466,7 +466,7 @@ fun NavScreen(onEnd: () -> Unit) {
         }
         AnimatedVisibility(!following && !s.stepsOnly && !showArrival, Modifier.align(Alignment.TopStart).padding(top = sideTop + 12.dp, start = 16.dp),
             enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
-            Box(Modifier.size(60.dp).shadow(4.dp, CircleShape).clip(CircleShape).mapGlass(30.dp, !night, glassFade()).background(buttonFill)
+            Box(Modifier.size(60.dp).glassShadow(4.dp, CircleShape).clip(CircleShape).mapGlass(30.dp, !night, glassFade()).background(buttonFill)
                 .clickable { DiagLog.post("iosnav compass tapped -> north up"); NavMapLayer.northUp() }
                 .semantics { contentDescription = "Compass, heading ${(((bearing % 360) + 360) % 360).roundToInt()} degrees" }) {
                 CompassGlyph(bearing, ink, Modifier.fillMaxSize())
@@ -495,7 +495,7 @@ fun NavScreen(onEnd: () -> Unit) {
             AnimatedVisibility(!listExpanded, enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
                 Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = tune("NAV_TRAY_BOTTOM_PT", 8.0).dp)
                     .onGloballyPositioned { if (s.stepsOnly || showArrival || roadPillText.isEmpty()) viewBottom = it.boundsInRoot().top }
-                    .shadow(8.dp, RoundedCornerShape(40.dp)).clip(RoundedCornerShape(40.dp)).mapGlass(40.dp, !night, glassFade()).background(trayFill).padding(vertical = 6.dp)) {
+                    .glassShadow(8.dp, RoundedCornerShape(40.dp)).clip(RoundedCornerShape(40.dp)).mapGlass(40.dp, !night, glassFade()).background(trayFill).padding(vertical = 6.dp)) {
                     var dragStartFrac = 0f
                     Column(Modifier.fillMaxWidth()
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !showArrival) {
@@ -606,7 +606,7 @@ fun NavScreen(onEnd: () -> Unit) {
         }
         AnimatedVisibility(voiceOpen, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(8.dp),
             enter = slideInVertically(tween(CARD_MS, easing = CARD)) { it }, exit = slideOutVertically(tween(CARD_MS, easing = CARD)) { it + 40 }) {
-            Column(Modifier.fillMaxWidth().shadow(12.dp, RoundedCornerShape(44.dp)).clip(RoundedCornerShape(44.dp)).mapGlass(44.dp, !night).background(glassCard)
+            Column(Modifier.fillMaxWidth().glassShadow(12.dp, RoundedCornerShape(44.dp)).clip(RoundedCornerShape(44.dp)).mapGlass(44.dp, !night).background(glassCard)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { voiceBump++ }
                 .padding(start = 15.4.dp, end = 15.4.dp, top = 22.dp, bottom = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -645,7 +645,7 @@ fun NavScreen(onEnd: () -> Unit) {
             enter = slideInVertically(tween(tune("NAV_MAP_CARD_MS", CARD_MS.toDouble()).toInt(), easing = CARD)) { it },
             exit = slideOutVertically(tween(tune("NAV_MAP_CARD_MS", CARD_MS.toDouble()).toInt(), easing = CARD)) { it + 40 }) {
             val rad = tune("NAV_MAP_CARD_RADIUS_PT", 44.0).dp
-            Column(Modifier.fillMaxWidth().shadow(12.dp, RoundedCornerShape(rad)).clip(RoundedCornerShape(rad)).mapGlass(rad, !night).background(glassCard)
+            Column(Modifier.fillMaxWidth().glassShadow(12.dp, RoundedCornerShape(rad)).clip(RoundedCornerShape(rad)).mapGlass(rad, !night).background(glassCard)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { mapBump++ }
                 .padding(start = 15.4.dp, end = 15.4.dp, top = 22.dp, bottom = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -755,7 +755,7 @@ private fun androidx.compose.animation.AnimatedVisibilityScope.glassFade(): () -
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun RoundButton(kind: String, desc: String, fill: Color, ink: Int, modifier: Modifier, size: Dp = 60.dp, onLong: (() -> Unit)? = null, fade: () -> Float = { 1f }, onClick: () -> Unit) {
-    Box(modifier.size(size).shadow(tune("NAV_BUTTON_SHADOW_DP", 4.0).dp, CircleShape).clip(CircleShape).mapGlass(size / 2, fill.alpha < 1f, fade).background(fill)
+    Box(modifier.size(size).glassShadow(tune("NAV_BUTTON_SHADOW_DP", 4.0).dp, CircleShape).clip(CircleShape).mapGlass(size / 2, fill.alpha < 1f, fade).background(fill)
         .combinedClickable(onLongClick = onLong, onClick = { DiagLog.post("iosnav button $desc"); onClick() })
         .semantics { contentDescription = desc }) {
         NavGlyph(kind, ink, Modifier.fillMaxSize(), holeInk = if (ink == 0xFF000000.toInt()) 0xFFFFFFFF.toInt() else 0xFF2C2C2E.toInt())
@@ -837,7 +837,7 @@ private fun TrafficAlertCard(alert: org.json.JSONObject?, fill: Color, label: Co
         val bar = remember(key) { Animatable((1f - (System.currentTimeMillis() - a.optLong("sinceMs")) / (seconds * 1000f)).coerceIn(0f, 1f)) }
         LaunchedEffect(key) { DiagLog.post("iosnav alert card ${a.optString("style")}"); bar.animateTo(0f, tween((bar.value * seconds * 1000).toInt(), easing = androidx.compose.animation.core.LinearEasing)) }
         fun answer(yes: Boolean) { DiagLog.post("iosnav alert answer yes=$yes"); NavTrip.answerAlert(yes) }
-        Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = 8.dp).shadow(8.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp)).mapGlass(28.dp, fill.alpha < 1f, glassFade()).background(fill)
+        Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = 8.dp).glassShadow(8.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp)).mapGlass(28.dp, fill.alpha < 1f, glassFade()).background(fill)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (a.optInt("kind") > 0) Box(Modifier.padding(end = 12.dp)) { com.iosmaps.rea.IncidentIcon(a.optInt("kind"), 40f) }

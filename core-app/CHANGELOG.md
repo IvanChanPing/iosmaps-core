@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 16:47 — Navigation: the turn sign, the arrival card and the round buttons no longer show a lighter shape inside them.
 - 2026-12-24 16:36 — Bus lanes are pink and bike lanes green, as in Apple Maps, instead of thick yellow bands; they are now also drawn on the flat map.
 - 2026-12-24 15:55 — Navigation: the map takes the colours the iPhone uses while navigating. Buildings are white and the streets behind them show through a little, and green areas in detailed cities are lighter. The change is a soft fade. "Navigation Colors" in Preferences under Driving, or on the trip's Map card, turns all of it off: then nothing on the map changes when a trip starts.
 - 2026-12-24 15:06 — Navigation: Add Stop now works. Search for a place, or pick gas stations, restaurants, coffee, parking, groceries, pharmacies or a recent place, look at it on a card and add it. The route then goes through it, and you can take stops out again in the arrival card.

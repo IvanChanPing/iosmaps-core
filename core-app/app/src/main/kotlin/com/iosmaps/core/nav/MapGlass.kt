@@ -4,7 +4,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
@@ -58,4 +65,31 @@ internal fun Modifier.mapGlass(radius: Dp, on: Boolean = true, alpha: () -> Floa
     piece.radiusPx = with(androidx.compose.ui.platform.LocalDensity.current) { radius.toPx() }
     DisposableEffect(piece) { MapGlass.pieces.add(piece); onDispose { MapGlass.pieces.remove(piece) } }
     onGloballyPositioned { piece.at = it }
+}
+
+/**
+ * glassShadow — the soft grey shadow around a see-through trip piece, drawn only OUTSIDE its shape. Modifier.shadow must not be used on glass:
+ * Android's elevation shadow is a ring with a coarse many-sided hole under the piece, and glass shows it (owner list row 42: lighter rectangle
+ * in the turn sign and the arrival tray, eight-sided shape in the round buttons). setShadowLayer is hardware drawn from Android 9.
+ * OURS: strength, blur and offset, chosen to look like the elevation shadow it replaces.
+ */
+internal fun Modifier.glassShadow(elevation: Dp, shape: Shape): Modifier = drawWithCache {
+    val path = Path().apply {
+        when (val o = shape.createOutline(size, layoutDirection, this@drawWithCache)) {
+            is Outline.Rectangle -> addRect(o.rect)
+            is Outline.Rounded -> addRoundRect(o.roundRect)
+            is Outline.Generic -> addPath(o.path)
+        }
+    }.asAndroidPath()
+    val e = elevation.toPx()
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { setShadowLayer(1.5f * e, 0f, 0.5f * e, 0x38000000) }
+    onDrawBehind {
+        drawIntoCanvas {
+            val c = it.nativeCanvas
+            c.save(); c.clipOutPath(path)
+            // One pixel smaller on every side: the shape that casts the shadow would else leave a dark hairline along the clipped edge.
+            if (size.width > 4f && size.height > 4f) c.scale((size.width - 2f) / size.width, (size.height - 2f) / size.height, size.width / 2, size.height / 2)
+            c.drawPath(path, paint); c.restore()
+        }
+    }
 }
