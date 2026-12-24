@@ -60,9 +60,10 @@ pub struct Station { pub xy: Option<[f32; 2]>, pub muid: u64, pub parent: u64, p
 pub struct Transfer { pub xy: Vec<f32>, pub attrs: Vec<(u32, u32)>, pub from: f32, pub to: f32 }
 
 /// `signs`: per system, the number of its station sign (attribute 49), 0 = none; empty = not in this tile.
+/// `names` of the lines and `system_names`: where they start in the string chapter (10), all bits set = none; empty = not in this tile.
 /// `xy`: tile units 0..1, y up. `control`: per point, true = a curve's control point; empty = no curves in this tile.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Network { pub systems: Vec<u64>, pub signs: Vec<u32>, pub lines: Vec<Line>, pub links: Vec<Link>, pub xy: Vec<f32>, pub control: Vec<bool>, pub sections: Vec<Range>, pub stations: Vec<Station>, pub transfers: Vec<Transfer> }
+pub struct Network { pub systems: Vec<u64>, pub signs: Vec<u32>, pub names: Vec<u32>, pub system_names: Vec<u32>, pub lines: Vec<Line>, pub links: Vec<Link>, pub xy: Vec<f32>, pub control: Vec<bool>, pub sections: Vec<Range>, pub stations: Vec<Station>, pub transfers: Vec<Transfer> }
 
 /// Style attributes: key 5 starts as `kind` (1 = line, 3 = point), each item starts from the one before, sets some keys (32 at most) and drops some.
 fn attributes(b: &mut Bits, n: usize, kind: u32) -> Option<Vec<Vec<(u32, u32)>>> {
@@ -123,10 +124,12 @@ pub fn read(systems: &[u8], network: &[u8]) -> Option<Network> {
     for l in &mut out.lines { l.rgb = [b.get(8)? as u8, b.get(8)? as u8, b.get(8)? as u8]; }
     let attrs = attributes(b, out.lines.len(), 1)?;
     for (l, a) in out.lines.iter_mut().zip(attrs) { l.attrs = a; }
-    if b.flag()? { let w = b.width()?; for _ in 0..out.lines.len() { if b.flag()? { b.get(w)?; } } }   // names
+    out.names = names(b, out.lines.len())?;
     let muids = b.ids(out.lines.len())?;
     for (l, id) in out.lines.iter_mut().zip(muids) { l.muid = id; }
-    if badges(b, &mut out.lines).is_some() { out.signs = signs(b, &first, out.lines.len()).unwrap_or_default(); }
+    if badges(b, &mut out.lines).is_some() {
+        if let Some(s) = signs(b, &first, out.lines.len()) { out.signs = s; out.system_names = names(b, n).unwrap_or_default(); }
+    }
 
     let b = &mut Bits { data: network, at: 0 };
     let links = b.count()?;
@@ -155,6 +158,13 @@ pub fn read(systems: &[u8], network: &[u8]) -> Option<Network> {
     // OURS: a tile whose stations cannot be read still shows its lines.
     (out.stations, out.transfers) = stations_of(b, stations, &out, at as usize, &first, [count, system, line], &entries).unwrap_or_default();
     Some(out)
+}
+
+/// Names of lines or systems (iOS _readTransitSystemsChapterLabelSet 0x192fb18e4).
+fn names(b: &mut Bits, n: usize) -> Option<Vec<u32>> {
+    if !b.flag()? { return Some(Vec::new()); }
+    let w = b.width()?;
+    (0..n).map(|_| Some(if b.flag()? { b.get(w)? } else { u32::MAX })).collect()
 }
 
 /// Badge types, then their texts. OURS: a block that ends early leaves the rest of the lines without a badge.
@@ -388,6 +398,7 @@ mod tests {
         let (s, n) = hand_made();
         let t = read(&s, &n).unwrap();
         assert_eq!(t.systems, [9, 10]);
+        assert_eq!(t.names, [5, u32::MAX, u32::MAX]);
         assert_eq!(t.lines, [
             Line { system: 0, rgb: [255, 60, 60], muid: 100, attrs: vec![(5, 1), (7, 3)], badge: Some((9, Some(5))) },
             Line { system: 1, rgb: [46, 155, 248], muid: 101, attrs: vec![(5, 1), (7, 3)], badge: None },
@@ -403,7 +414,10 @@ mod tests {
         o.bits(0, 1).bits(1, 1).bits(0, 1).bits(1, 1).bits(77, 8);                         // bytes: none for system 0; one for the last line
         o.bits(1, 1).bits(6, 5).bits(4, 5).bits(2, 5).bits(1, 5);                          // attributes: 6 bit keys, 4 bit values
         o.bits(1, 2).bits(49, 6).bits(11, 4).bits(0, 1).bits(1, 2).bits(37, 6).bits(4, 4).bits(1, 1).bits(49, 6);
-        assert_eq!(signs(&mut Bits { data: &o.0, at: 0 }, &[0, 1], 3), Some(vec![11, 0]));
+        o.bits(1, 1).bits(3, 5).bits(0, 1).bits(1, 1).bits(9, 4);                          // names of the systems
+        let mut b = Bits { data: &o.0, at: 0 };
+        assert_eq!(signs(&mut b, &[0, 1], 3), Some(vec![11, 0]));
+        assert_eq!(names(&mut b, 2), Some(vec![u32::MAX, 9]));
     }
     #[test] fn broken_tiles_never_panic() {
         let (s, n) = hand_made();

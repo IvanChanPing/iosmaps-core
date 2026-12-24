@@ -20,8 +20,9 @@ struct Stats { std::size_t lines = 0, unstyled = 0, strips = 0, raised = 0, stat
 // Draws a badge: type, text, colour 0xAARRGGBB; null = no art for it.
 using BadgeArt = std::function<std::shared_ptr<const Picture>(std::uint32_t type, const std::string& text, std::uint32_t argb)>;
 // A tile without transit chapters gives an empty mesh (readable = true).
+// `selected`: id of the line to highlight, 0 = none: that line in its colour on top, all others grey (iOS TransitLogic::setSelectedLines).
 TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::shared_ptr<const style::Sheet> sheet, const std::vector<Ground>& ground,
-               const BadgeArt& art, Stats& stats);
+               std::uint64_t selected, const BadgeArt& art, Stats& stats);
 // The batches of a kind-8 mesh at a style zoom: outlines first, then the lines, higher groups (Apple PID 104) on top.
 StyledTile style(const MeshStyle& mesh, int zoom);
 // Dots to show from the tiles in view, `key` with each: `zoom` = the map's own zoom, `styleZoom` = that of the lines, pixelsPerWorld and
@@ -33,6 +34,9 @@ std::vector<Dot> dots(const std::vector<const MeshStyle*>& tiles, double zoom, i
 // Badges to show between the stations; x, y = world pixels. OURS: a row stands in the middle of one track piece and must fit on it.
 struct Shown { std::shared_ptr<const Picture> picture; double x, y; };
 std::vector<Shown> badges(const std::vector<const MeshStyle*>& tiles, double zoom, int styleZoom, double pixelsPerWorld, float density, double bearing, std::vector<Taken> taken);
+// The lines a tap at world point x, y (0..1, y down) hits, the nearest first: iOS takes every line whose track is within 10 points
+// (TransitLogic::getTransitLineMarkersForSelectionAtGroundPoint 0x1b6ee2b9c). OURS: or whose own place beside the track is, and that order.
+std::vector<TransitLineInfo> linesAt(const std::vector<const MeshStyle*>& tiles, double x, double y, int styleZoom, double pointsPerWorld);
 // The station in its middle, a white mark lying flat.
 Picture picture(const StationMark& mark, int size, float density);
 }  // namespace iosmaps::core::transit

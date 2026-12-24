@@ -1,6 +1,7 @@
 // transit_check — build box check of transit.cpp on real tiles: builds a style-37 tile with the real stylesheet and draws its mesh with the
 // formula of map.vert (position + 2 n (half width + height.y x K)), so the picture can be put next to navcam/examples/transit_picture.rs.
-// usage: transit_check sheet.styl tile.bin z x y zoom pixels out.ppm [hill]   (hill = pretend the ground is a slope, checks the heights)
+// usage: transit_check sheet.styl tile.bin z x y zoom pixels out.ppm [hill|flat] [line id] [tap x] [tap y]   (hill = pretend the ground is a slope,
+// checks the heights; line id = that line selected; tap = tile units 0..1 from the top left: prints the lines there)
 // Built by hand on the box (tiles and stylesheet are Apple's and not in the repo); command: tools-notes/transit/check.sh in the project notes.
 #include "transit.hpp"
 #include <algorithm>
@@ -18,7 +19,7 @@ int main(int argc, char** a) {
     const TileKey key{std::atoi(a[3]), std::uint32_t(std::atoi(a[4])), std::uint32_t(std::atoi(a[5]))};
     const int zoom = std::atoi(a[6]), size = std::atoi(a[7]);
     std::vector<transit::Ground> ground;
-    if (argc > 9) {   // 0 m in the west to 100 m in the east
+    if (argc > 9 && a[9][0] == 'h') {   // 0 m in the west to 100 m in the east
         auto r = std::make_shared<ElevationRaster>();
         r->width = r->height = 2; r->scale = 1; r->samples = {0, 100, 0, 100};
         ground.push_back({key, r});
@@ -26,7 +27,7 @@ int main(int argc, char** a) {
     transit::Stats s;
     // Stand-in for CoreShields.kt: a box in the line's colour with a black rim, as wide as the text asks for.
     const float perPoint = float(size * std::exp2(key.z - zoom) / 512);
-    const auto m = transit::build(tile, key, sheet, ground, [&](std::uint32_t, const std::string& text, std::uint32_t argb) {
+    const auto m = transit::build(tile, key, sheet, ground, argc > 10 ? std::strtoull(a[10], nullptr, 10) : 0, [&](std::uint32_t, const std::string& text, std::uint32_t argb) {
         auto p = std::make_shared<Picture>();
         p->w = int(std::max(11.f, 4.6f * float(text.size()) + 4) * perPoint); p->h = int(11 * perPoint);
         for (int i = 0; i < p->w * p->h; ++i) {
@@ -38,6 +39,8 @@ int main(int argc, char** a) {
         return std::shared_ptr<const Picture>(p);
     }, s);
     const auto styled = transit::style(*m.style, zoom);
+    if (argc > 12) for (const auto& l : transit::linesAt({m.style.get()}, (key.x + std::atof(a[11])) / std::exp2(key.z), (key.y + std::atof(a[12])) / std::exp2(key.z), zoom, 512 * std::exp2(zoom)))
+        std::printf("line %llu %06x badge '%s' name '%s' system '%s'\n", static_cast<unsigned long long>(l.muid), l.argb & 0xFFFFFF, l.badge.c_str(), l.name.c_str(), l.system.c_str());
     std::printf("readable %d lines %zu unstyled %zu strips %zu raised %zu vertices %zu features %zu gpu %zu KB, zoom %d: batches %zu\n", s.readable, s.lines, s.unstyled, s.strips,
                 s.raised, m.vertices.size(), m.style->features.size(), m.gpuBytes() >> 10, zoom, styled.batches.size());
     std::size_t bad = 0;

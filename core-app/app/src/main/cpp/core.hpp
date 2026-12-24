@@ -14,6 +14,7 @@
 
 namespace iosmaps::core {
 namespace flyover { struct Tile; }
+struct TransitLineInfo;   // mesh.hpp
 // tileCacheDir: folder for built tiles (2026-12-10 build-once disk cache, created if missing); empty = no disk cache.
 void start(AAssetManager* assets, const std::string& device, const std::string& diagUrl, const std::string& buildId,
            const std::string& tileCacheDir,const std::function<void()>& initializeText);
@@ -78,6 +79,10 @@ bool unproject(float x, float y, double& lat, double& lon);
 // What a tap at x, y hits: a place icon or its name, a station dot or its name. id 0 = known by name only.
 struct TappedPlace { std::uint64_t id = 0; std::string name; double lat = 0, lon = 0; };
 bool placeAt(float x, float y, TappedPlace& out);
+// Map Modes > Transit. The train and bus lines a tap at x, y hits, nearest first (transit.hpp linesAt).
+std::vector<TransitLineInfo> transitLinesAt(float x, float y);
+// Highlight one of them by its id, all others turn grey; 0 = none. False = no tile on screen has this line, nothing changed.
+bool selectTransitLine(std::uint64_t muid);
 // mapCamera: {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density, daVinciHere} of
 // the last presented frame (frame id 0 = nothing presented yet). daVinciHere 1 = Apple marks the view centre as a detailed
 // city (style-61 bit1), so iOS would offer its 3D button there; 0 = no 3D there (or coverage not loaded yet).

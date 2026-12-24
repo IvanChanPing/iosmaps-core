@@ -116,6 +116,10 @@ object NativeCore {
     external fun unproject(x: Float, y: Float): DoubleArray?
     /** "id, lat, lon, name" on lines of UTF-8: the place icon, station dot or name under a tap; null = none. */
     external fun placeAt(x: Float, y: Float): ByteArray?
+    /** Map Modes > Transit: the train and bus lines under a tap, nearest first, one per row: "id, colour, badge, name, system" with tabs, UTF-8. */
+    external fun transitLinesAt(x: Float, y: Float): ByteArray?
+    /** Highlights that line on the map, all others turn grey; 0 = none. False = no tile on screen has it, nothing changed. */
+    external fun selectTransitLine(muid: Long): Boolean
     /** {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last frame. */
     external fun mapCamera(): DoubleArray
     /** App pins / route lines, drawn by the map renderer in the same frame as the map (marks_gpu.hpp). Push only changes.

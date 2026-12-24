@@ -5,7 +5,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let net = navcam::transit::read(&std::fs::read(&a[1]).unwrap(), &std::fs::read(&a[2]).unwrap()).expect("tile");
     let looks: Vec<Look> = std::fs::read_to_string(&a[3]).unwrap().lines().map(|l| { let v: Vec<f32> = l.split(' ').map(|x| x.parse().unwrap()).collect();
-        Look { width: v[0], gap: v[1], outline: v[2], group: v[3] as u32, merge_colour: v[4] as u32, merge_over: v[5] as u32 } }).collect();
+        Look { width: v[0], gap: v[1], outline: v[2], group: v[3] as u32, merge_colour: v[4] as u32, merge_over: v[5] as u32, selected: 0 } }).collect();
     let (size, point, slide): (usize, f32, f32) = (a[4].parse().unwrap(), a[5].parse().unwrap(), a[6].parse().unwrap());
     let o = layout(&net, &looks, point, slide);
     let mut img = vec![244u8; size * size * 3];

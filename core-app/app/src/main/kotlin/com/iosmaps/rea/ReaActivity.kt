@@ -210,6 +210,7 @@ abstract class ReaActivity : ComponentActivity() {
                 // Preview strokes and ETA bubbles must yield to the depth-tested navigation layer.
                 androidx.compose.runtime.LaunchedEffect(navigating) {
                     userDot.hidden = navigating   // turn-by-turn draws its own car
+                    if (navigating) MapLine.close()
                     if (navigating || routesHidden) googleMap?.let { drawRoutes(it) }
                 }
                 if (navigating) com.iosmaps.core.nav.NavScreen(onEnd = { Directions.navigationReturned() })
@@ -242,7 +243,8 @@ abstract class ReaActivity : ComponentActivity() {
                         lastBottomInsetPx = (dp * d).toInt()
                         if (Directions.place == null && directionsPanelBounds == null) googleMap?.let { applyMapPadding(it, homeLeadingInset(), 0, 0, lastBottomInsetPx) }
                     },
-                ) {} }
+                ) {}
+                    MapLineCard(Modifier.align(androidx.compose.ui.Alignment.BottomCenter)) }
             }
         }
     }
@@ -255,6 +257,7 @@ abstract class ReaActivity : ComponentActivity() {
         map.mapType = if (mapMode == MapMode.Satellite) GoogleMap.MAP_TYPE_SATELLITE else GoogleMap.MAP_TYPE_NORMAL
         com.iosmaps.core.NativeCore.setTraffic(trafficOn)
         com.iosmaps.core.NativeCore.setTransit(mapMode == MapMode.Transit)
+        if (mapMode != MapMode.Transit) MapLine.close()
         map.isTrafficEnabled = trafficOn
         applyAppearance()
         DiagLog.post("applyMapMode ${mapMode.name} satellite=${mapMode == MapMode.Satellite} traffic=$trafficOn labels=$labelsOn(no core switch)")
@@ -460,8 +463,10 @@ abstract class ReaActivity : ComponentActivity() {
         }
         // The map's own icons, station dots and names open their place card (owner 2026-12-24), as in iOS; not during a trip or in Directions.
         map.onPlaceTap = { id, name, at ->
-            if (navigating || Directions.place != null) false else { PlaceSearch.openFromMap(id, name, at.latitude, at.longitude); true }
+            if (navigating || Directions.place != null) false else { MapLine.close(); PlaceSearch.openFromMap(id, name, at.latitude, at.longitude); true }
         }
+        // Transit: a tap on a train or bus line highlights it and opens its card; a tap beside every line ends that.
+        map.onLineTap = { x, y -> mapMode == MapMode.Transit && !navigating && Directions.place == null && MapLine.tap(x, y) }
         map.setOnMapLongClickListener { position ->
             if (LiveTune.markMyLocation && !navigating && Directions.place == null) {
                 PlaceSearch.markLocation(this, position.latitude, position.longitude)

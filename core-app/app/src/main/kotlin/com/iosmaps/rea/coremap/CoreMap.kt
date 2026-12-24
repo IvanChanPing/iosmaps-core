@@ -332,6 +332,8 @@ class CoreMap internal constructor(private val context: Context) {
     fun setOnMapClickListener(l: OnMapClickListener?) { clickListener = l }
     /** A place icon, station dot or name of the map itself was tapped: Apple place id (0 = known by name only), name, position. True = handled. */
     var onPlaceTap: ((Long, String, LatLng) -> Boolean)? = null
+    /** A tap that hit no pin and no place, map-surface pixels: train and bus lines (MapLine). True = handled. */
+    var onLineTap: ((Float, Float) -> Boolean)? = null
     fun setOnMapLongClickListener(l: OnMapLongClickListener?) { longClickListener = l }
     fun setOnMarkerClickListener(l: OnMarkerClickListener?) { markerClick = l }
     fun setOnPolylineClickListener(l: OnPolylineClickListener?) { polylineClick = l }
@@ -361,6 +363,7 @@ class CoreMap internal constructor(private val context: Context) {
             if (hitPlace != null && hitPlace.size == 4 &&
                 open(hitPlace[0].toULong().toLong(), hitPlace[3], LatLng(hitPlace[1].toDouble(), hitPlace[2].toDouble()))) return
         }
+        if (onLineTap?.invoke(x, y) == true) return
         NativeCore.unproject(x, y)?.let { clickListener?.onMapClick(LatLng(it[0], it[1])) }
     }
 

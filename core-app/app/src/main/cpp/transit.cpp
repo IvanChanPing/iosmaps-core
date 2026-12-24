@@ -7,9 +7,9 @@
 extern "C" {   // core-app/navcam/src/transit_layout.rs, same field order
 struct TransitTile;
 struct TransitLayout;
-struct TransitLine { std::uint32_t system, rgb, first, count, badge, text; std::uint64_t muid; };
+struct TransitLine { std::uint32_t system, rgb, first, count, badge, text; std::uint64_t muid; std::uint32_t name, systemName; };
 struct TransitPlace { std::uint32_t piece, line; float offset; };
-struct TransitLook { float width, gap, outline; std::uint32_t group, mergeColour, mergeOver; };
+struct TransitLook { float width, gap, outline; std::uint32_t group, mergeColour, mergeOver, selected; };
 struct TransitStrip { std::uint32_t line, first, count; float ends[4]; };
 struct TransitStation { std::uint64_t muid; float x, y, from, to; std::uint32_t first, count, name; std::uint64_t parent; std::uint32_t row, rows, sign, signs; };
 struct TransitTransfer { std::uint32_t point, points; float from, to; std::uint32_t first, count; };
@@ -23,6 +23,8 @@ const TransitStation* transit_stations(const TransitTile*, std::size_t* count);
 const TransitMark* transit_marks(const TransitLayout*, std::size_t* count);
 const TransitPlace* transit_places(const TransitLayout*, std::size_t* count);
 std::size_t transit_track(const TransitTile*, std::size_t piece, float* xy, std::size_t room);
+const std::uint32_t* transit_stops(const TransitTile*, std::size_t station, std::size_t* count);
+std::size_t transit_pieces(const TransitTile*);
 void transit_layout_free(TransitLayout*);
 void transit_free(TransitTile*);
 }
@@ -79,9 +81,14 @@ bool groundAt(const std::vector<Ground>& ground, const TileKey& key, float x, fl
 // `named`: bit z = the name is shown at label zoom z (PID 214, default on, only where a dot is drawn). `sign`: icon size of the station sign.
 using SignSizes = std::array<std::uint8_t, 24>;
 struct StationLook { StationMark mark; std::uint32_t named = 0; SignSizes sign{}; };
-void stationLook(const style::Sheet& sheet, std::map<std::uint32_t, std::uint32_t> a, StationLook& look) {
+// A line is selected: 65550 = 4 (this value from the stylesheet), 65538 = 1 on that line and its stations (iOS TransitTileData::setSelectedLines
+// 0x1b6ffae9c).
+enum class Pick : std::uint32_t { None, Other, This };
+void pick(std::map<std::uint32_t, std::uint32_t>& a, Pick p) { if (p != Pick::None) { a[65550] = 4; a[65538] = p == Pick::This; } }
+void stationLook(const style::Sheet& sheet, Pick chosen, std::map<std::uint32_t, std::uint32_t> a, StationLook& look) {
     auto& [out, named, sign] = look;
     for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65594, 0}, {65605, 2}, {65612, 1}, {65617, 0}}) a[k] = v;
+    pick(a, chosen);
     const style::Attrs attrs(a.begin(), a.end());
     const int s = sheet.match(attrs);
     out.rank = 0xFFFF;
@@ -103,13 +110,15 @@ struct Free { void operator()(TransitTile* t) const { transit_free(t); } void op
 }  // namespace
 
 TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::shared_ptr<const style::Sheet> sheet, const std::vector<Ground>& ground,
-               const BadgeArt& art, Stats& stats) {
+               std::uint64_t selected, const BadgeArt& art, Stats& stats) {
     const auto systems = readTileChapter(tile.data(), tile.size(), 128), network = readTileChapter(tile.data(), tile.size(), 129);
     std::vector<OffsetRun> runs;
     std::vector<float> xy, z, offset;
     std::vector<StationMark> marks;
     std::vector<BadgeRow> rows;
     std::vector<StationName> stationNames;
+    std::vector<TransitLineInfo> infos;
+    std::vector<TransitTrack> tracks;
     std::uint32_t curves = 0;
     std::unique_ptr<TransitTile, Free> read;
     stats.readable = systems.empty() || network.empty();
@@ -120,12 +129,15 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
         std::size_t count = 0;
         const TransitLine* lines = transit_lines(read.get(), &numbers, &count);
         stats.lines = count;
+        const auto lineIs = [&](std::uint32_t i) { return !selected ? Pick::None : lines[i].muid == selected ? Pick::This : Pick::Other; };
+        const auto anyIs = [&](const std::uint32_t* list, std::size_t n) { return !selected ? Pick::None : std::any_of(list, list + n, [&](auto i) { return lines[i].muid == selected; }) ? Pick::This : Pick::Other; };
         // App side of the match (values from the stylesheet's match graph): standard map, day, 65549 = 2, 65550 = 0 nothing selected.
         std::vector<std::pair<int, style::Attrs>> styles;
         for (std::size_t i = 0; i < count; ++i) {
             std::map<std::uint32_t, std::uint32_t> a;
             for (std::uint32_t k = 0; k < lines[i].count; ++k) a[numbers[lines[i].first + 2 * k]] = numbers[lines[i].first + 2 * k + 1];
             for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65605, 2}, {65617, 0}}) a[k] = v;
+            pick(a, lineIs(std::uint32_t(i)));
             style::Attrs attrs(a.begin(), a.end());
             const int s = sheet->match(attrs);
             stats.unstyled += s < 0;
@@ -135,14 +147,20 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
         std::size_t stops = 0;
         const TransitStation* stations = transit_stations(read.get(), &stops);
         std::vector<StationMark> looksOf(stops);
+        std::vector<Pick> onLine(stops, Pick::None);
         std::map<std::vector<std::uint32_t>, StationLook> known;   // many stations share their attributes
         std::vector<std::pair<std::size_t, const StationLook*>> signed_;   // stations with a name and a sign
         std::vector<std::pair<std::size_t, std::uint32_t>> named;   // stations with a name, and the zooms it is shown at
         for (std::size_t i = 0; i < stops; ++i) {
             const auto& s = stations[i];
             const std::uint32_t* at = numbers + s.first;
-            const auto [it, fresh] = known.try_emplace(std::vector<std::uint32_t>(at, at + 2 * std::size_t{s.count}));
-            if (fresh) { std::map<std::uint32_t, std::uint32_t> a; for (std::uint32_t k = 0; k < s.count; ++k) a[at[2 * k]] = at[2 * k + 1]; stationLook(*sheet, std::move(a), it->second); }
+            std::size_t calls = 0;
+            const auto* call = transit_stops(read.get(), i, &calls);
+            onLine[i] = std::max(anyIs(call, calls), anyIs(numbers + s.row, s.rows));
+            std::vector<std::uint32_t> kind(at, at + 2 * std::size_t{s.count});
+            kind.push_back(std::uint32_t(onLine[i]));
+            const auto [it, fresh] = known.try_emplace(std::move(kind));
+            if (fresh) { std::map<std::uint32_t, std::uint32_t> a; for (std::uint32_t k = 0; k < s.count; ++k) a[at[2 * k]] = at[2 * k + 1]; stationLook(*sheet, onLine[i], std::move(a), it->second); }
             const auto& look = it->second;
             auto& m = looksOf[i] = look.mark;
             const bool here = s.name != 0xFFFFFFFFu && s.x >= 0 && s.x < 1 && s.y >= 0 && s.y < 1;
@@ -169,6 +187,7 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             std::map<std::uint32_t, std::uint32_t> a;
             for (std::uint32_t k = 0; k < s.count; ++k) a[numbers[s.first + 2 * k]] = numbers[s.first + 2 * k + 1];
             for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65605, 0}, {65617, 0}}) a[k] = v;
+            pick(a, onLine[i]);
             n.attrs.assign(a.begin(), a.end());
             n.x = s.x; n.y = s.y; n.place = s.parent ? s.parent : s.muid;
             int first = 0, end = 24;
@@ -201,6 +220,7 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             std::map<std::uint32_t, std::uint32_t> a;
             for (std::uint32_t k = 0; k < transfers[i].count; ++k) a[numbers[transfers[i].first + 2 * k]] = numbers[transfers[i].first + 2 * k + 1];
             for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65605, 2}, {65617, 0}}) a[k] = v;
+            pick(a, selected ? Pick::Other : Pick::None);
             style::Attrs attrs(a.begin(), a.end());
             const int s = sheet->match(attrs);
             stats.unstyled += s < 0;
@@ -220,12 +240,14 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             std::map<std::uint32_t, std::uint32_t> a;
             for (std::uint32_t k = 0; k < s.count; ++k) a[numbers[s.first + 2 * k]] = numbers[s.first + 2 * k + 1];
             for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65605, 0}, {65617, 0}}) a[k] = v;
+            pick(a, onLine[i]);
             if (const auto mode = a.find(37); mode != a.end()) sign->mode = mode->second;
             for (std::uint32_t k = 0; k < s.rows && sign->row.size() < 8; ++k) {
                 const auto line = numbers[s.row + k];
                 const auto& l = lines[line];
                 if (l.badge == 0xFFFFFFFFu) continue;
-                const auto fill = styles[line].first >= 0 ? paintOf(*sheet, styles[line].first, styles[line].second, l.rgb, 16).fill : 0;
+                // OURS: under a name every badge keeps its colour, also when another line is selected.
+                const auto fill = !selected && styles[line].first >= 0 ? paintOf(*sheet, styles[line].first, styles[line].second, l.rgb, 16).fill : 0;
                 const BadgeKey want{l.badge, l.text == 0xFFFFFFFFu ? std::string() : textAt(l.text), fill >> 24 ? fill : 0xFF000000u | l.rgb};
                 const auto made = drawn.try_emplace(want);
                 if (made.second) { if (art) made.first->second = art(std::get<0>(want), std::get<1>(want), std::get<2>(want)); stats.noPicture += !made.first->second; }
@@ -264,12 +286,23 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             }
             runs[run].strips.push_back(out);
         };
+        for (std::size_t i = 0; i < count; ++i)
+            infos.push_back({lines[i].muid, lines[i].name == 0xFFFFFFFFu ? std::string() : textAt(lines[i].name), lines[i].systemName == 0xFFFFFFFFu ? std::string() : textAt(lines[i].systemName),
+                             lines[i].text == 0xFFFFFFFFu ? std::string() : textAt(lines[i].text), 0xFF000000u | lines[i].rgb});
+        tracks.resize(transit_pieces(read.get()));
+        for (std::size_t i = 0; i < tracks.size(); ++i) {
+            std::vector<float> track(transit_track(read.get(), i, nullptr, 0));
+            transit_track(read.get(), i, track.data(), track.size());
+            for (std::size_t k = 0; k + 1 < track.size(); k += 2)
+                tracks[i].track.push_back({(key.x + double(track[k])) / std::exp2(key.z), (key.y + 1 - double(track[k + 1])) / std::exp2(key.z)});
+        }
         const auto range = zoomsOf(key.z);
         for (int zoom = range.from; zoom <= range.to; ++zoom) {
             std::vector<Paint> paint(count);
             std::vector<TransitLook> looks(count);
             for (std::size_t i = 0; i < count; ++i) {
                 if (styles[i].first >= 0) paint[i] = paintOf(*sheet, styles[i].first, styles[i].second, lines[i].rgb, zoom);
+                paint[i].look.selected = lineIs(std::uint32_t(i)) == Pick::This;
                 looks[i] = paint[i].look;
             }
             // Style zoom z shows the world 512 x 2^z points wide (camera.cpp styleZoom, pixelsPerWorld).
@@ -290,6 +323,8 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             const TransitPlace* place = transit_places(laid.get(), &places);
             for (std::size_t i = 0, next = 0; i < places; i = next) {
                 for (next = i; next < places && place[next].piece == place[i].piece;) ++next;
+                if (const auto piece = place[i].piece; piece < tracks.size())
+                    for (std::size_t k = i; k < next; ++k) tracks[piece].sides.push_back({zoom, place[k].line, place[k].offset});
                 BadgeRow row;
                 const TransitPlace* main = nullptr;
                 std::vector<BadgeKey> have;
@@ -349,9 +384,10 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
         }
     }
     auto mesh = buildOffsetStrokeMesh(8, std::move(sheet), xy, z, offset, runs);
-    if (!marks.empty() || !rows.empty() || !stationNames.empty()) {
+    if (!marks.empty() || !rows.empty() || !stationNames.empty() || !tracks.empty()) {
         auto own = std::make_shared<MeshStyle>(*mesh.style);
         own->stations = std::move(marks); own->badges = std::move(rows);
+        own->lines = std::move(infos); own->tracks = std::move(tracks);
         for (auto& n : stationNames) {   // written by the map's own label engine, beside the dot (label_gpu.cpp)
             const auto at = [](float v, float scale, float middle) { return std::int16_t(std::lround(std::clamp((v - middle) / scale, -1.f, 1.f) * 32767)); };
             MeshLabel label;
@@ -474,6 +510,35 @@ std::vector<Shown> badges(const std::vector<const MeshStyle*>& tiles, double zoo
         taken.insert(taken.end(), room.begin(), room.end());
         out.insert(out.end(), std::make_move_iterator(mine.begin()), std::make_move_iterator(mine.end()));
     }
+    return out;
+}
+
+std::vector<TransitLineInfo> linesAt(const std::vector<const MeshStyle*>& tiles, double x, double y, int styleZoom, double pointsPerWorld) {
+    constexpr double kNear = 10;
+    struct Hit { double away; const TransitLineInfo* line; };
+    std::vector<Hit> hits;
+    for (const auto* tile : tiles) {
+        if (!tile) continue;
+        int from = 99, to = 0;
+        for (const auto& t : tile->tracks) for (const auto& s : t.sides) { from = std::min(from, s.zoom); to = std::max(to, s.zoom); }
+        if (from > to) continue;
+        const int use = std::clamp(styleZoom, from, to);
+        for (const auto& t : tile->tracks) for (std::size_t i = 1; i < t.track.size(); ++i) {
+            const auto &a = t.track[i - 1], &b = t.track[i];
+            const double dx = (b[0] - a[0]) * pointsPerWorld, dy = (b[1] - a[1]) * pointsPerWorld, d = std::hypot(dx, dy);
+            if (!(d > 0)) continue;
+            const double px = (x - a[0]) * pointsPerWorld, py = (y - a[1]) * pointsPerWorld;
+            const double along = (px * dx + py * dy) / d, right = (py * dx - px * dy) / d, beyond = std::max({-along, along - d, 0.0});   // y runs down
+            for (const auto& s : t.sides) {
+                if (s.zoom != use || s.line >= tile->lines.size()) continue;
+                const double own = std::hypot(right - s.offset, beyond);
+                if (std::min(own, std::hypot(right, beyond)) < kNear) hits.push_back({own, &tile->lines[s.line]});
+            }
+        }
+    }
+    std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.away < b.away; });
+    std::vector<TransitLineInfo> out;
+    for (const auto& h : hits) if (std::none_of(out.begin(), out.end(), [&](const auto& l) { return l.muid == h.line->muid; })) out.push_back(*h.line);
     return out;
 }
 

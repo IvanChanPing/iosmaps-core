@@ -15,10 +15,10 @@ use crate::transit::Network;
 use std::collections::HashMap;
 
 /// How a line looks at one zoom, in screen points. `width` 0 = hidden. `merge_colour`: lines of one system and colour become one;
-/// `merge_over`: more lines of one system than this become one.
+/// `merge_over`: more lines of one system than this become one. `selected`: not 0 = this line is the one shown of those it is joined with.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Look { pub width: f32, pub gap: f32, pub outline: f32, pub group: u32, pub merge_colour: u32, pub merge_over: u32 }
+pub struct Look { pub width: f32, pub gap: f32, pub outline: f32, pub group: u32, pub merge_colour: u32, pub merge_over: u32, pub selected: u32 }
 
 /// One stretch to draw: line number, its points, and the direction of the cut at both ends (0, 0 = square). `ends` points left, up to 4 long.
 #[repr(C)]
@@ -74,10 +74,15 @@ fn slots(net: &Network, lines: &[u32], looks: &[Look]) -> (Vec<Slot>, HashMap<u3
     // The line each one is merged into: first by colour, then the ones left by system when there are many.
     let mut into: HashMap<u32, u32> = shown.iter().map(|l| (*l, *l)).collect();
     let mut first = HashMap::new();
-    for l in shown.iter().filter(|l| look(**l).merge_colour != 0) { let f = *first.entry(key(*l)).or_insert(*l); into.insert(*l, f); }
+    let pick = |f: &mut u32, l: u32| if look(l).selected != 0 && look(*f).selected == 0 { *f = l };   // a selected line is the one shown (iOS: line +0x58)
+    let same: Vec<u32> = shown.iter().copied().filter(|l| look(*l).merge_colour != 0).collect();
+    for l in &same { pick(first.entry(key(*l)).or_insert(*l), *l); }
+    for l in &same { into.insert(*l, first[&key(*l)]); }
     let mut systems: HashMap<u32, Vec<u32>> = HashMap::new();
     for l in shown.iter().filter(|l| into[l] == **l) { systems.entry(key(*l).0).or_default().push(*l); }
-    for v in systems.values() { if v.len() > look(v[0]).merge_over as usize { for l in v { into.insert(*l, v[0]); } } }
+    for v in systems.values() {
+        if v.len() > look(v[0]).merge_over as usize { let mut f = v[0]; for l in v { pick(&mut f, *l); } for l in v { into.insert(*l, f); } }
+    }
     let root = |l: u32| into[&into[&l]];
 
     let mut out: Vec<Slot> = Vec::new();
@@ -406,10 +411,10 @@ pub fn layout(net: &Network, looks: &[Look], point: f32, slide: f32) -> Layout {
 }
 
 // ---- C side: app/src/main/cpp/transit.cpp, called on the transit worker thread.
-/// `badge` type and `text` (offset in chapter 10): all bits set = none.
+/// `badge` type and `text`, `name`, `system_name` (offsets in chapter 10): all bits set = none.
 /// A line for the stylesheet: `attrs` numbers (key, value pairs) start at `first` in the list `transit_lines` hands out.
 #[repr(C)]
-pub struct LineInfo { pub system: u32, pub rgb: u32, pub first: u32, pub count: u32, pub badge: u32, pub text: u32, pub muid: u64 }
+pub struct LineInfo { pub system: u32, pub rgb: u32, pub first: u32, pub count: u32, pub badge: u32, pub text: u32, pub muid: u64, pub name: u32, pub system_name: u32 }
 /// A station; its attributes as in LineInfo, `name` as `text` there. x, y in tile units, y up. In the same list of numbers: `rows` line numbers from
 /// `row` (the badges under its name) and `signs` sign numbers from `sign` (one per system that has lines there).
 #[repr(C)]
@@ -428,10 +433,11 @@ pub unsafe extern "C" fn transit_read(systems: *const u8, systems_bytes: usize, 
     let Some(net) = crate::transit::read(bytes(systems, systems_bytes), bytes(network, network_bytes)) else { return std::ptr::null_mut() };
     if !curves.is_null() { *curves = u32::from(net.control.contains(&true)); }
     let mut attrs = Vec::new();
-    let lines = net.lines.iter().map(|l| {
+    let lines = net.lines.iter().enumerate().map(|(i, l)| {
         let first = attrs.len() as u32;
         for (k, v) in &l.attrs { attrs.extend([*k, *v]); }
-        LineInfo { system: l.system, rgb: u32::from_be_bytes([0, l.rgb[0], l.rgb[1], l.rgb[2]]), first, count: l.attrs.len() as u32, badge: l.badge.map_or(u32::MAX, |x| x.0), text: l.badge.and_then(|x| x.1).unwrap_or(u32::MAX), muid: l.muid }
+        LineInfo { system: l.system, rgb: u32::from_be_bytes([0, l.rgb[0], l.rgb[1], l.rgb[2]]), first, count: l.attrs.len() as u32, badge: l.badge.map_or(u32::MAX, |x| x.0), text: l.badge.and_then(|x| x.1).unwrap_or(u32::MAX), muid: l.muid,
+            name: net.names.get(i).copied().unwrap_or(u32::MAX), system_name: net.system_names.get(l.system as usize).copied().unwrap_or(u32::MAX) }
     }).collect();
     let stations = net.stations.iter().map(|s| {
         let first = attrs.len() as u32;
@@ -458,6 +464,8 @@ pub unsafe extern "C" fn transit_read(systems: *const u8, systems_bytes: usize, 
 }
 #[no_mangle]
 pub unsafe extern "C" fn transit_places(l: *const Layout, count: *mut usize) -> *const Place { *count = (*l).places.len(); (*l).places.as_ptr() }
+#[no_mangle]
+pub unsafe extern "C" fn transit_pieces(tile: *const Tile) -> usize { (*tile).net.links.len() }
 /// The track of a piece, x and y in tile units, y up: writes up to `room` numbers and returns how many there are.
 #[no_mangle]
 pub unsafe extern "C" fn transit_track(tile: *const Tile, piece: usize, out: *mut f32, room: usize) -> usize {
@@ -473,6 +481,14 @@ pub unsafe extern "C" fn transit_transfers(tile: *const Tile, xy: *mut *const f3
     *xy = t.walks.as_ptr();
     *count = t.transfers.len();
     t.transfers.as_ptr()
+}
+/// The lines that stop at a station.
+#[no_mangle]
+pub unsafe extern "C" fn transit_stops(tile: *const Tile, station: usize, count: *mut usize) -> *const u32 {
+    let net = &(*tile).net;
+    let l = net.stations.get(station).map_or(&[][..], |s| &s.lines);
+    *count = l.len();
+    l.as_ptr()
 }
 /// The numbers are in the same list as those of the lines.
 #[no_mangle]
@@ -516,7 +532,7 @@ mod tests {
         }
         n
     }
-    const L: Look = Look { width: 2.0, gap: 1.0, outline: 0.0, group: 1, merge_colour: 1, merge_over: 10 };
+    const L: Look = Look { width: 2.0, gap: 1.0, outline: 0.0, group: 1, merge_colour: 1, merge_over: 10, selected: 0 };
     fn offsets(o: &Layout, i: usize) -> (u32, Vec<f32>) { let s = &o.list[i]; (s.line, o.offset[s.points.first as usize..][..s.points.count as usize].iter().map(|v| (v * 1000.0).round() / 1000.0).collect()) }
     const EAST: &[V] = &[[0.1, 0.5], [0.5, 0.5]];
 
@@ -527,6 +543,10 @@ mod tests {
         assert_eq!(o.places.iter().map(|p| (p.line, p.offset)).collect::<Vec<_>>(), [(0, -3.0), (2, -3.0), (1, 0.0), (3, 3.0)]);
         let one = layout(&n, &[Look { merge_over: 2, ..L }; 4], 0.001, 0.01);   // three left of one system is more than two
         assert_eq!((one.list.len(), offsets(&one, 0)), (1, (0, vec![0.0, 0.0])));
+        let on = Look { selected: 1, width: 3.0, ..L };
+        let picked = layout(&n, &[L, L, on, L], 0.001, 0.01);   // the selected line stands for the two of its colour, in the place of the first
+        assert_eq!((0..3).map(|i| picked.list[i].line).collect::<Vec<_>>(), [2, 1, 3]);
+        assert_eq!(layout(&n, &[L, L, L, Look { merge_over: 2, ..on }].map(|k| Look { merge_over: 2, ..k }), 0.001, 0.01).list[0].line, 3);
         let hidden = layout(&n, &[Look::default(), L, Look::default(), L], 0.001, 0.01);
         assert_eq!((offsets(&hidden, 0).1[0], offsets(&hidden, 1).1[0], hidden.list.len()), (-1.5, 1.5, 2));
     }

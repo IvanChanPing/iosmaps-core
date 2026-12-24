@@ -99,6 +99,13 @@ struct BadgeRow {
     std::vector<std::array<double, 2>> track;             // world 0..1, y down
     std::vector<Badge> badges;                            // left to right beside the track
 };
+// What a tap on a train or bus line needs (kind 8 only, transit.hpp).
+struct TransitLineInfo { std::uint64_t muid = 0; std::string name, system, badge; std::uint32_t argb = 0; };
+struct TransitTrack {
+    struct Side { std::int32_t zoom; std::uint32_t line; float offset; };   // a line shown on it at a whole zoom of the lines, points right of the track
+    std::vector<std::array<double, 2>> track;                               // world 0..1, y down
+    std::vector<Side> sides;
+};
 struct MeshStyle {
     std::uint8_t kind = 0;                          // 0 = base, 1 = roads, 2 = flat style-58 detail, 3 = footprints, 4 = source13 points
     std::shared_ptr<const style::Sheet> sheet;      // the sheet the style indices belong to
@@ -119,6 +126,8 @@ struct MeshStyle {
     std::vector<LabelPoint> labelPoints;
     std::vector<StationMark> stations;
     std::vector<BadgeRow> badges;
+    std::vector<TransitLineInfo> lines;
+    std::vector<TransitTrack> tracks;
     // Purpose: publish optional platform lettering after drawable geometry, without a shared-field race.
     // Invocation: core's text result queue; only the render thread reads/writes these two members.
     // Contract: workers read immutable source metadata and return LabelData; no worker mutates this slot.

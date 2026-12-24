@@ -221,6 +221,7 @@ private fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDirec
     val selected = picked?.takeIf { it in deps } ?: deps.firstOrNull()
     LaunchedEffect(selected?.tripId) { LiveTrain.trip = selected?.tripId?.let { LiveTrain.Trip(it, d.shield ?: g.shield, station) } }
     DisposableEffect(Unit) { onDispose { LiveTrain.trip = null } }
+    DisposableEffect(d.lineMuid) { MapLine.sheet(d.lineMuid); onDispose { MapLine.sheet(null) } }   // Transit map: this line in colour, the others grey
     var showAdvisories by remember { mutableStateOf(false) }
     val incidents = t.incidents.filter { d.lineMuid in it.lineMuids }.ifEmpty { t.incidents.filter { it.lineMuids.isEmpty() } }
     TransitSheet(fullHeight = false, onDismiss = onDismiss) { close ->
@@ -316,6 +317,91 @@ private fun TransitAdvisoriesSheet(incidents: List<TransitIncident>, onDismiss: 
                             style = ts(17f).copy(lineHeight = 22.sp))
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * MapLine — the train or bus line highlighted on the Transit map (owner list item 9; iOS TransitLogic::setSelectedLines). Main thread.
+ * A tap within 10 points of a track selects a line (iOS), the nearest first; the others on the same track are badges on the card (OURS: which
+ * line iOS takes there is not known). The station's line sheet highlights its own line while it is open.
+ * Logs: core "map line tap", "transit line select". Verification: host check of the hit test; the look on a phone is UNVERIFIED.
+ */
+internal object MapLine {
+    data class Line(val muid: Long, val color: Int, val badge: String, val name: String, val system: String)
+
+    /** Lines on the tapped track, nearest first; empty = no card. */
+    var lines by mutableStateOf<List<Line>>(emptyList()); private set
+    var picked by mutableStateOf<Line?>(null); private set
+    private var ofSheet: Long? = null
+
+    fun tap(x: Float, y: Float): Boolean {
+        val hit = com.iosmaps.core.NativeCore.transitLinesAt(x, y)?.toString(Charsets.UTF_8)?.lines().orEmpty().mapNotNull { row ->
+            val f = row.split('\t')
+            if (f.size != 5) null else Line(f[0].toULong().toLong(), f[1].toLong().toInt(), f[2], f[3], f[4])
+        }
+        if (hit.isEmpty()) { close(); return false }
+        lines = hit
+        pick(hit[0])
+        return true
+    }
+
+    fun pick(line: Line) { picked = line; show() }
+
+    fun close() { if (picked != null) { lines = emptyList(); picked = null; show() } }
+
+    /** Invocation: TransitLineSheet, with Apple's line id while it is open, then null. */
+    fun sheet(lineMuid: String?) { ofSheet = lineMuid?.toULongOrNull()?.toLong(); show() }
+
+    private fun show() { com.iosmaps.core.NativeCore.selectTransitLine(ofSheet ?: picked?.muid ?: 0L) }
+}
+
+/** A line's badge: its colour with its letter or number, round, wider for longer texts; a plain dot of its colour without one. */
+@Composable
+private fun LineMark(line: MapLine.Line, sizeDp: Float) {
+    val fill = Color(line.color)
+    if (line.badge.isBlank()) Box(Modifier.size(sizeDp.dp), contentAlignment = Alignment.Center) { Box(Modifier.size((sizeDp * 0.55f).dp).clip(CircleShape).background(fill)) }
+    else Box(Modifier.height(sizeDp.dp).widthIn(min = sizeDp.dp).clip(CircleShape).background(fill).padding(horizontal = if (line.badge.length > 1) (sizeDp * 0.25f).dp else 0.dp), contentAlignment = Alignment.Center) {
+        val light = 0.299f * fill.red + 0.587f * fill.green + 0.114f * fill.blue > 0.72f
+        BasicText(line.badge, style = ts(sizeDp * if (line.badge.length > 2) 0.45f else 0.6f, if (light) Color.Black else Color.White, FontWeight.Bold), maxLines = 1)
+    }
+}
+
+/** mapLineCard — the tapped line at the bottom of the Transit map: badge, name, operator, X; the map above stays free to move. */
+@Composable
+internal fun MapLineCard(modifier: Modifier) {
+    val line = MapLine.picked
+    var last by remember { mutableStateOf<MapLine.Line?>(null) }   // still drawn while the card slides away
+    var row by remember { mutableStateOf<List<MapLine.Line>>(emptyList()) }
+    val anim = remember { Animatable(0f) }
+    LaunchedEffect(line) {
+        if (line != null) { last = line; row = MapLine.lines; anim.animateTo(1f, tween(LiveTune.transitSheetOpenMs, easing = FastOutSlowInEasing)) }
+        else { anim.animateTo(0f, tween(LiveTune.transitSheetCloseMs, easing = FastOutSlowInEasing)); last = null }
+    }
+    // A place card or directions take the card's room.
+    LaunchedEffect(PlaceSearch.selectedId, Directions.place) { if (PlaceSearch.selectedId != null || Directions.place != null) MapLine.close() }
+    androidx.activity.compose.BackHandler(enabled = line != null) { MapLine.close() }
+    val shown = last ?: return
+    Column(modifier.fillMaxWidth().graphicsLayer { translationY = (1f - anim.value) * size.height }
+        .clip(RoundedCornerShape(topStart = LiveTune.transitSheetCorner.dp, topEnd = LiveTune.transitSheetCorner.dp))
+        .background(TransitSheetFill).clickable(interactionSource = null, indication = null) {}
+        .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 16.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            LineMark(shown, 40f)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                val title = shown.name.ifBlank { listOf(shown.badge, shown.system).filter(String::isNotBlank).joinToString(" ") }.ifBlank { "Line" }
+                BasicText(title, style = ts(22f, weight = FontWeight.Bold))
+                if (shown.name.isNotBlank() && shown.system.isNotBlank()) BasicText(shown.system, style = ts(15f, TransitMuted))
+            }
+            CloseX { MapLine.close() }
+        }
+        // sameTrackLines — the other lines on this track; a tap moves the highlight
+        if (row.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { l ->
+                Box(Modifier.clip(RoundedCornerShape(12.dp)).background(if (l == shown) MapsAppearance.foreground.copy(alpha = 0.09f) else TransitTile)
+                    .clickable { MapLine.pick(l) }.padding(8.dp)) { LineMark(l, 28f) }
             }
         }
     }

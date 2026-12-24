@@ -144,6 +144,7 @@ struct Entry {
     std::uint32_t builds = 0;        // geometry builds of this tile in this process (should never exceed 1)
     Clock::time_point dueAt{};       // traffic: when its live speeds are old, or when to try again after a failure (transit: only that)
     std::set<TileKey> ground;        // transit only: the street tiles whose ground height its lines already follow
+    std::uint64_t line = 0;          // transit only: the line highlighted in it (transitLine); kNoLine = its last job was dropped
 };
 std::map<TileId, Entry> store;
 // Purpose: capture immutable visited font variants on the render thread, never read a mutable text slot on a worker.
@@ -180,11 +181,15 @@ std::vector<Job> trafficJobs;                              // under mutex, like 
 void transitWorker();              // train and bus lines (layer 8), defined after trafficWorker; started by load(), idle until Map Modes > Transit
 constexpr std::uint8_t kTransitLayer = 8;
 std::atomic<bool> transitOn{false};
+std::atomic<std::uint64_t> transitLine{0};                 // the highlighted line, 0 = none (selectTransitLine)
+constexpr std::uint64_t kNoLine = ~std::uint64_t{0};
+std::vector<std::shared_ptr<const MeshStyle>> transitShown;   // under mutex: the transit tiles on screen, for taps on lines
+int transitShownZoom = 0;                                  // under mutex: their style zoom
 // Style key of a tile's batches in the renderer: the style zoom, + kTransitLook for the look of the map in Transit. Both looks stay in the
 // renderer's small per-tile list, so the switch restyles tiles and never rebuilds them.
 constexpr int kTransitLook = 100;
 int lookKey(int zoom) { return transitOn.load() ? zoom + kTransitLook : zoom; }
-struct TransitJob { Job job; std::vector<transit::Ground> ground; };
+struct TransitJob { Job job; std::vector<transit::Ground> ground; std::uint64_t line; };
 std::vector<TransitJob> transitJobs;                       // under mutex
 Clock::time_point trafficDue = Clock::time_point::max();   // under mutex: the next visible traffic tile that needs new speeds
 std::string cacheDir;              // <app cache>/tiles; empty = disk cache off. Set in start() before any worker exists.
@@ -1299,7 +1304,7 @@ void transitWorker() {
             changed.wait(l, [] { return !transitJobs.empty() && service && sheet && !manifestRefreshWanted; });
             auto best = transitJobs.end();
             for (auto it = transitJobs.begin(); it != transitJobs.end();) {
-                if (dropStale(it->job)) { store[it->job.id].ground.clear(); it = transitJobs.erase(it); best = transitJobs.end(); it = transitJobs.begin(); continue; }
+                if (dropStale(it->job)) { Entry& e = store[it->job.id]; e.ground.clear(); e.line = kNoLine; it = transitJobs.erase(it); best = transitJobs.end(); it = transitJobs.begin(); continue; }
                 if (best == transitJobs.end() || rankOf(it->job) < rankOf(best->job)) best = it;
                 ++it;
             }
@@ -1311,7 +1316,7 @@ void transitWorker() {
         const auto fail = [&](bool failed) {   // no mesh to hand over
             std::lock_guard<std::mutex> l(mutex);
             Entry& e = store[id];
-            e.work = Work::None; e.failed = failed; e.ground.clear(); e.dueAt = Clock::now() + kTrafficRetry; dirty = true;
+            e.work = Work::None; e.failed = failed; e.ground.clear(); e.line = kNoLine; e.dueAt = Clock::now() + kTrafficRetry; dirty = true;
         };
         const auto t0 = Clock::now();
         try {
@@ -1342,15 +1347,15 @@ void transitWorker() {
                     transitSources.erase(std::min_element(transitSources.begin(), transitSources.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; }));
             }
             transit::Stats stats;
-            auto mesh = std::make_shared<TileMesh>(transit::build(*raw, id.key, styles, work.ground, [](std::uint32_t type, const std::string& text, std::uint32_t argb) {
+            auto mesh = std::make_shared<TileMesh>(transit::build(*raw, id.key, styles, work.ground, work.line, [](std::uint32_t type, const std::string& text, std::uint32_t argb) {
                 try { return badgePicture(type, text, argb, camera.snapshot().density); }
                 catch (const std::exception& e) { diag::log("transit badge %u '%s' failed: %s", type, text.c_str(), e.what()); return std::shared_ptr<const Picture>(); }   // the lines still show
             }, stats));
             const int zoom = [] { const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
             auto styled = transit::style(*mesh->style, zoom);
-            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu badge rows=%zu badges without art=%zu transfers=%zu names=%zu signs=%zu",
+            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu badge rows=%zu badges without art=%zu transfers=%zu names=%zu signs=%zu line picked=%d",
                       id.key.z, id.key.x, id.key.y, raw->size(), stats.readable ? 1 : 0, stats.curves ? 1 : 0, stats.lines, stats.unstyled, stats.strips, styled.batches.size(), zoom,
-                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size(), stats.rows, stats.noPicture, stats.transfers, stats.names, stats.signs);
+                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size(), stats.rows, stats.noPicture, stats.transfers, stats.names, stats.signs, work.line ? 1 : 0);
             {
                 std::lock_guard<std::mutex> l(mutex);
                 auto style = mesh->style;
@@ -2641,10 +2646,11 @@ void renderLoop() {
                         bool more = false;
                         for (const auto& g : transitGround) if (coverageContains(g.key, id.key) || coverageContains(id.key, g.key)) { known.push_back(g); more |= !e.ground.count(g.key); }
                         if (e.failed && trafficNow < e.dueAt) trafficDue = std::min(trafficDue, e.dueAt);
-                        else if (!onGpu || e.failed || more) {
+                        else if (const auto line = transitLine.load(); !onGpu || e.failed || more || e.line != line) {
                             e.work = Work::Fetch; e.failed = false;
                             for (const auto& g : known) e.ground.insert(g.key);
-                            transitJobs.push_back({{id, Work::Fetch, -1, nullptr}, std::move(known)});
+                            e.line = line;
+                            transitJobs.push_back({{id, Work::Fetch, -1, nullptr}, std::move(known), line});
                             queued = true;
                         }
                     }
@@ -2828,13 +2834,17 @@ void renderLoop() {
             static std::map<std::shared_ptr<const Picture>, int> badgeImages;   // keeps the pictures alive while their numbers are in use
             std::vector<MarkPinState> mapPins;
             std::vector<LabelTap> shownDots;
+            std::vector<std::shared_ptr<const MeshStyle>> shownLines;
             if (newRenderer) { dotImages.clear(); badgeImages.clear(); }
             if (transitOn.load() && !satelliteMode) {
                 std::vector<std::shared_ptr<const MeshStyle>> owners;
                 std::vector<const MeshStyle*> tiles;
                 std::set<TileId> seen;
                 for (const auto& item : fallback) if (item.id.layer == kTransitLayer && seen.insert(item.id).second)
-                    if (auto owner = renderer->styleOf(item.id); owner && (!owner->stations.empty() || !owner->badges.empty())) { tiles.push_back(owner.get()); owners.push_back(std::move(owner)); }
+                    if (auto owner = renderer->styleOf(item.id); owner) {
+                        if (!owner->tracks.empty()) shownLines.push_back(owner);
+                        if (!owner->stations.empty() || !owner->badges.empty()) { tiles.push_back(owner.get()); owners.push_back(std::move(owner)); }
+                    }
                 if (dotImages.size() > 512) { for (const auto& [k, id] : dotImages) renderer->markImageRelease(id); dotImages.clear(); dotSizes.clear(); }
                 if (badgeImages.size() > 512) { for (const auto& [k, id] : badgeImages) renderer->markImageRelease(id); badgeImages.clear(); }
                 const float density = float(cam.density);
@@ -2878,7 +2888,7 @@ void renderLoop() {
                     diag::log("transit dots tiles=%zu dots=%zu interchanges=%zu badges=%zu pictures=%zu zoom=%.2f", now[0], now[1], now[2], now[3], dotImages.size() + badgeImages.size(), cam.zoom + cam.zoomShift);
                 }
             }
-            { std::lock_guard<std::mutex> l(mutex); dotTaps = std::move(shownDots); }
+            { std::lock_guard<std::mutex> l(mutex); dotTaps = std::move(shownDots); transitShown.swap(shownLines); transitShownZoom = targetZoom; }
             mapPins.insert(mapPins.end(), pinSnap.begin(), pinSnap.end());
             mf.pins.reserve(mapPins.size());
             for (const auto& p : mapPins) {
@@ -3418,6 +3428,35 @@ bool unproject(float x, float y, double& lat, double& lon) {
     }
     latLonFromWorld(wx, wy, lat, lon);
     return true;
+}
+
+std::vector<TransitLineInfo> transitLinesAt(float x, float y) {
+    double lat = 0, lon = 0, wx = 0, wy = 0;
+    if (!transitOn.load() || satelliteMode.load() || !unproject(x, y, lat, lon)) return {};
+    worldFromLatLon(lat, lon, wx, wy);
+    const CameraState c = presentedCopy().cam;
+    std::vector<std::shared_ptr<const MeshStyle>> tiles;
+    int zoom = 0;
+    { std::lock_guard<std::mutex> l(mutex); tiles = transitShown; zoom = transitShownZoom; }
+    std::vector<const MeshStyle*> list;
+    for (const auto& t : tiles) list.push_back(t.get());
+    auto out = transit::linesAt(list, wx, wy, zoom, c.pixelsPerWorld() / c.density);
+    diag::log("map line tap x=%.0f y=%.0f lines=%zu tiles=%zu zoom=%d first='%s' '%s'", x, y, out.size(), tiles.size(), zoom, out.empty() ? "" : out[0].badge.c_str(), out.empty() ? "" : out[0].system.c_str());
+    return out;
+}
+
+bool selectTransitLine(std::uint64_t muid) {
+    if (transitLine.load() == muid) return true;
+    std::size_t tiles = 0;
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        for (const auto& t : transitShown) tiles += std::any_of(t->lines.begin(), t->lines.end(), [&](const auto& i) { return i.muid == muid; });
+        // An id that no tile on screen knows would only turn every line grey.
+        if (!muid || tiles) { transitLine = muid; dirty = true; }
+    }
+    diag::log("transit line select on=%d tiles with it=%zu", muid ? 1 : 0, tiles);
+    changed.notify_all();
+    return !muid || tiles;
 }
 
 std::vector<double> mapCamera() {

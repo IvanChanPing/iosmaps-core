@@ -4,6 +4,7 @@
 #include "nav_session.hpp"
 #include "nav_camera.hpp"
 #include "flyover.hpp"
+#include "mesh.hpp"
 #include "diag.hpp"
 #include "text_engine.hpp"
 #include <android/asset_manager_jni.h>
@@ -239,6 +240,22 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_placeAt
     jbyteArray out = env->NewByteArray(static_cast<jsize>(s.size()));
     if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(s.size()), reinterpret_cast<const jbyte*>(s.data()));
     return out;
+}
+// transitLinesAt(x, y): one line of text per train or bus line, "id\tcolour\tbadge\tname\tsystem" in UTF-8, or null.
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_transitLinesAt(JNIEnv* env, jobject, jfloat x, jfloat y) {
+    std::string s;
+    for (const auto& l : iosmaps::core::transitLinesAt(x, y)) {
+        s += std::to_string(l.muid) + '\t' + std::to_string(l.argb);
+        for (const auto* t : {&l.badge, &l.name, &l.system}) { s += '\t'; for (const char c : *t) s += c == '\t' || c == '\n' ? ' ' : c; }
+        s += '\n';
+    }
+    if (s.empty()) return nullptr;
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(s.size()));
+    if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(s.size()), reinterpret_cast<const jbyte*>(s.data()));
+    return out;
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_iosmaps_core_NativeCore_selectTransitLine(JNIEnv*, jobject, jlong muid) {
+    return iosmaps::core::selectTransitLine(static_cast<std::uint64_t>(muid)) ? JNI_TRUE : JNI_FALSE;
 }
 // unproject(x, y): {lat, lon}, or null when the point is not on the ground.
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_unproject(JNIEnv* env, jobject, jfloat x, jfloat y) {
