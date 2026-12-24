@@ -5,7 +5,9 @@
 //! Numbers read from Apple's code (iOS 24B156, spec in projects/iosmaps-core/JOURNAL.md "Item 7 SPEC"): sizes, pulse, when the ring
 //! replaces the dot, wedge shape and fades, tilt. Colours checked against recordings of the real app (tmp/locdot).
 //! OURS (not found in Apple's code): how the dot glides between two fixes (straight, over the time between them, at most 1 s), the greys of
-//! the coin edge, and no grey "old location" look (the rule for its age is unknown).
+//! the coin edge.
+//! Grey (Maps.app 0x10006c8bc, 0x1000746fc; CLLocation _navigation_isStale is always no): not by age, only once the phone cannot get a
+//! location any more: systemGray, no pulse, no wedge, ring fill 0.2. Who decides that on Android: UserDot.kt.
 
 const DOT_R: f64 = 11.0;        // base circle 22 pt
 const CENTRE_R: f64 = 8.0;      // blue centre 16 pt
@@ -15,6 +17,7 @@ const CONE_R: f64 = 44.0;       // wedge: from the dot's edge to here
 const CONE_PAST_RING: f64 = 18.0;
 const PULSE_S: f64 = 1.5;       // 10 steps one way, then back
 const TINT: [f64; 3] = [0.0, 136.0, 255.0];   // systemBlue as the light map shows it: #0088ff
+const LOST: [f64; 3] = [142.0, 142.0, 147.0];  // systemGray, light: no location any more
 const WHITE: [f64; 3] = [255.0; 3];
 const BLACK: [f64; 3] = [0.0; 3];
 const COIN: [([f64; 3], f64); 3] = [([229., 229., 234.], 0.0), ([255., 255., 255.], 0.2), ([190., 190., 196.], 1.0)];   // OURS
@@ -52,7 +55,7 @@ fn linear(t: f64) -> f64 { t }
 
 #[derive(Default)]
 pub struct Puck {
-    shown: bool, fixed_at: f64, x: Move, y: Move, metres: Move,
+    shown: bool, lost: bool, fixed_at: f64, x: Move, y: Move, metres: Move,
     ring: Option<Move>,             // 0 = dot, 1 = ring
     heading: Move, half_angle: Move, cone: Move,
     shadow: Vec<f64>, out: Vec<Vertex>,
@@ -157,6 +160,8 @@ impl Pen<'_> {
 
 impl Puck {
     pub fn hide(&mut self) { self.shown = false; }
+    /// The phone cannot get a location: the dot stays where it is and turns grey until the next location.
+    pub fn lost(&mut self) { self.lost = true; }
 
     /// New location: x, y = place in the world (0..1, any map projection the caller uses), metres = how far off it may be.
     pub fn location(&mut self, now: f64, x: f64, y: f64, metres: f64) {
@@ -167,6 +172,8 @@ impl Puck {
         self.y.go(now, y, time, linear);
         self.metres.go(now, metres.max(0.0), time, linear);
         if jump { self.ring = None; }
+        if self.lost && self.cone.to > 0.0 { self.cone = Move { from: 0.0, to: 1.0, start: now, time: 0.5 }; }   // the wedge comes back
+        self.lost = false;
         self.fixed_at = now;
         self.shown = true;
     }
@@ -208,7 +215,8 @@ impl Puck {
 
         let flat = 1.0 - v.pitch.cos();
         let mut pen = Pen { out: &mut self.out, density: v.density, squash: v.pitch.cos() };
-        let cone = self.cone.at(now, linear);
+        let tint = if self.lost { LOST } else { TINT };
+        let cone = if self.lost { 0.0 } else { self.cone.at(now, linear) };
         if cone > 0.002 {
             let mid = self.heading.at(now, ease).to_radians() - v.bearing;
             let half = self.half_angle.at(now, ease).to_radians();
@@ -227,7 +235,7 @@ impl Puck {
             let blur = |d: f64| 0.5 * (libm_erf((d + 2.0) / (4.0 * std::f64::consts::SQRT_2)) - libm_erf((d - 2.0) / (4.0 * std::f64::consts::SQRT_2)));
             let stops: Vec<(f64, f64)> = (-6..=6).map(|k| 2.0 * k as f64).filter(|d| ring_r + d > 0.0).map(|d| (ring_r + d, blur(d) * shade * ring)).collect();
             pen.fade(1.0, &stops, BLACK, 0.0, std::f64::consts::TAU);
-            pen.disc(0.0, ring_r, TINT, 0.14 * ring);
+            pen.disc(0.0, ring_r, tint, if self.lost { 0.2 } else { 0.14 } * ring);
             pen.band(ring_r - 1.5, 3.0, WHITE, ring);
         }
         if dot > 0.002 {
@@ -238,13 +246,14 @@ impl Puck {
             pen.fade(1.0 + 2.0 * flat, &stops, BLACK, 0.0, std::f64::consts::TAU);
             if height > 0.05 && dot > 0.99 { pen.coin_side(height); }
             pen.disc(-height, DOT_R, WHITE, dot);
-            pen.disc(-height, CENTRE_R * (0.8125 + 0.1875 * pulse_step(now) as f64 / 10.0), TINT, dot);
+            let step = if self.lost { 10 } else { pulse_step(now) };
+            pen.disc(-height, CENTRE_R * (0.8125 + 0.1875 * step as f64 / 10.0), tint, dot);
         }
         // When to draw again: fades every frame, the wedge 30 times a second (Apple's rate), a glide when it has gone a quarter pixel (GPS
         // jitter while standing still must not keep the whole map redrawing), and the next pulse step.
         let mut wait = f64::INFINITY;
-        if change.running(now) || self.cone.running(now) { wait = 0.0; }
-        if self.heading.running(now) || self.half_angle.running(now) { wait = wait.min(1.0 / 30.0); }
+        if change.running(now) || !self.lost && self.cone.running(now) { wait = 0.0; }
+        if !self.lost && (self.heading.running(now) || self.half_angle.running(now)) { wait = wait.min(1.0 / 30.0); }
         let pixels_per_world = v.points_per_m * v.density * 40075016.686 * self.y_cos();
         let mut glide = |m: &Move, scale: f64| if m.running(now) {
             let pixels = (m.to - m.from).abs() * scale;
@@ -254,7 +263,7 @@ impl Puck {
         glide(&self.x, pixels_per_world);
         glide(&self.y, pixels_per_world);
         if ring > 0.0 { glide(&self.metres, v.points_per_m * v.density); }
-        if dot > 0.002 {
+        if dot > 0.002 && !self.lost {
             let step = pulse_step(now);
             wait = wait.min((1..=300).map(|i| i as f64 * 0.005).find(|d| pulse_step(now + d) != step).unwrap_or(1.0));
         }
@@ -279,6 +288,10 @@ pub extern "C" fn puck_new() -> *mut Puck { Box::into_raw(Box::default()) }
 /// `p` comes from puck_new and is used by one thread at a time (all functions below).
 #[no_mangle]
 pub unsafe extern "C" fn puck_hide(p: *mut Puck) { (*p).hide() }
+/// # Safety
+/// See puck_hide.
+#[no_mangle]
+pub unsafe extern "C" fn puck_lost(p: *mut Puck) { (*p).lost() }
 /// # Safety
 /// See puck_hide.
 #[no_mangle]
@@ -365,6 +378,18 @@ mod tests {
         assert!((p.heading.to - p.heading.from - 20.0).abs() < 1e-9 && p.half_angle.to == 60.0);
         p.heading(3.0, 10.0, -1.0);
         assert!((p.cone.at(3.25, linear) - 0.5).abs() < 1e-9 && p.cone.at(4.0, linear) == 0.0);
+    }
+    #[test] fn without_a_location_it_is_grey_and_still() {
+        let mut p = Puck::default();
+        p.location(0.0, 0.5, 0.5, 5.0); p.heading(0.0, 0.0, 5.0);
+        let has = |p: &Puck, rgba: u32| p.triangles().iter().any(|v| v.rgba == rgba);
+        p.frame(5.0, &view(0.27)); let with_wedge = p.triangles().len();
+        assert!(has(&p, 0xffff8800) && !has(&p, 0xff938e8e));
+        p.lost();
+        assert!(p.frame(6.0, &view(0.27)).unwrap().2.is_infinite());   // no pulse: no frames of its own
+        assert!(!has(&p, 0xffff8800) && has(&p, 0xff938e8e) && p.triangles().len() < with_wedge);
+        p.location(20.0, 0.5, 0.5, 5.0); p.frame(21.0, &view(0.27));
+        assert!(has(&p, 0xffff8800) && !has(&p, 0xff938e8e) && p.triangles().len() == with_wedge);
     }
     #[test] fn hidden_or_bad_input_shows_nothing() {
         let mut p = Puck::default();

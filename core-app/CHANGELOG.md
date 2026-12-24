@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 03:02 — Location dot: when the phone gets no new location for 20 seconds, the dot turns grey, stops pulsing and loses its compass wedge, as on iOS. It turns blue again with the next location.
 - 2026-12-24 02:49 — Traffic: tap an accident, roadwork or closure icon to open a small card. It says what it is, on which street, and Apple's details with the time of the last update when there are any. Tap elsewhere, X or Back closes it.
 - 2026-12-24 02:26 — Traffic: accidents, roadwork, closed roads and other warnings now show on the map as icons while Traffic is on, from zoom 11 on. They are Apple's own live reports and icons, new every 2 minutes. Up close more of them appear.
 - 2026-12-24 01:49 — Transit map: tap a train or bus line to highlight it. The line keeps its colour and gets thicker, all other lines turn grey, and its stations show. A small card at the bottom names the line and its operator; if several lines share the track, tap their badges to switch. Tap an empty spot, the X or Back to end it. Opening a line from a station's departures highlights it too.

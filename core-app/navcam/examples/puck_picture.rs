@@ -1,5 +1,5 @@
 //! Draws the location dot to a picture the way marks.frag does, for comparing with a screenshot of the real app (build box only).
-//! puck_picture out.ppm metres points_per_m heading|- heading_accuracy pitch_degrees seconds background_rrggbb
+//! puck_picture out.ppm metres points_per_m heading|- heading_accuracy pitch_degrees seconds background_rrggbb [lost]
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let n = |i: usize| a[i].parse::<f64>().unwrap();
@@ -9,6 +9,7 @@ fn main() {
     let mut p = navcam::puck::Puck::default();
     p.location(0.0, 0.5, 0.5, n(2));
     if a[4] != "-" { p.heading(0.0, n(4), n(5)); }
+    if a.get(9).is_some_and(|s| s == "lost") { p.lost(); }
     let v = navcam::puck::View { points_per_m: n(3), bearing: 0.0, pitch: n(6).to_radians(), camera_m: 1000.0, density: 3.0 };
     p.frame(n(7), &v);
     for t in p.triangles().chunks_exact(3) {

@@ -16,6 +16,7 @@ public:
     void location(double nowS, double lat, double lon, double accuracyM);
     void heading(double nowS, double degrees, double accuracyDeg);   // accuracy < 0 = no compass
     void hide();
+    void lost();   // no location any more: grey until the next location()
     struct Camera { double pixelsPerWorld, bearing, pitch, distanceM, density; };
     // false = nothing to show. waitS = seconds until the picture changes by itself (0 = next frame). triangles: pixels around the dot's place.
     bool frame(double nowS, const Camera& cam, double& lat, double& lon, double& waitS, std::vector<MarkFrame::Corner>& triangles);

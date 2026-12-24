@@ -6,6 +6,7 @@ struct PuckView { double pointsPerM, bearing, pitch, cameraM, density; };
 struct PuckVertex { float x, y; std::uint32_t rgba; float edge, half; };
 void* puck_new();
 void puck_hide(void*);
+void puck_lost(void*);
 void puck_location(void*, double now, double x, double y, double metres);
 void puck_heading(void*, double now, double degrees, double accuracy);
 bool puck_frame(void*, double now, const PuckView*, double place[3], const PuckVertex** triangles, std::size_t* count);
@@ -21,6 +22,7 @@ void LocationPuck::location(double nowS, double lat, double lon, double accuracy
 }
 void LocationPuck::heading(double nowS, double degrees, double accuracyDeg) { puck_heading(puck_, nowS, degrees, accuracyDeg); }
 void LocationPuck::hide() { puck_hide(puck_); }
+void LocationPuck::lost() { puck_lost(puck_); }
 bool LocationPuck::frame(double nowS, const Camera& cam, double& lat, double& lon, double& waitS, std::vector<MarkFrame::Corner>& triangles) {
     const PuckView view{cam.pixelsPerWorld / cam.density / (40075016.686 * std::cos(lat_ * kRad)), cam.bearing, cam.pitch, cam.distanceM, cam.density};
     double place[3];

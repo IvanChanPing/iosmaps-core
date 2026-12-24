@@ -41,6 +41,7 @@ void setMarkingsVisible(bool visible);
 void setUserLocation(double lat, double lon, float accuracyM);
 void setUserHeading(float degrees, float accuracyDeg);
 void hideUser();
+void userLocationLost();   // the dot stays and turns grey until the next setUserLocation
 // 3D switch: raised buildings, landmark models and (in satellite mode) Flyover only while on; tilt alone stays flat.
 void setBuildings3d(bool on);
 // Purpose: persisted orthographic3D mode; invocation: Kotlin control, atomic camera update/wake only.

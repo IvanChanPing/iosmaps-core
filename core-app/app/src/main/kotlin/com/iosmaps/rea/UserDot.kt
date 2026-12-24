@@ -22,6 +22,8 @@ import kotlin.math.atan2
  * Feeds the blue location dot of the browse map (owner item 7): a location every second and the phone's compass, only while the app is on
  * screen. The dot itself (ring, wedge, pulse, glide) is native: core-app/navcam/src/puck.rs.
  * [start] in onStart / once the permission is there, [stop] in onStop, [hidden] while turn-by-turn draws its own car.
+ * No new location for [LOST_MS] while one is asked for every second = lost: the dot turns grey as on iOS, which does that when the phone
+ * reports that it has no location. Android sends no such report, so the time is OURS.
  * [onFix]: every location also goes to the rest of the app (place distances, directions). Main thread only; the first few locations and
  * every on/off are in the uploaded log, never coordinates.
  */
@@ -31,6 +33,11 @@ internal class UserDot(private val activity: Activity, private val onFix: (Locat
     private var running = false
     private var last: Location? = null
     private var fixes = 0
+    private var lost = false
+    private val main = android.os.Handler(activity.mainLooper)
+    private val nothingNew = Runnable {
+        if (running && last != null) { lost = true; DiagLog.post("user dot lost: no location for ${LOST_MS / 1000} s, fixes=$fixes"); if (!hidden) NativeCore.userLocationLost() }
+    }
     private var sentHeading = Float.NaN
     private var sentAccuracy = Float.NaN
     private var headings = 0
@@ -43,7 +50,12 @@ internal class UserDot(private val activity: Activity, private val onFix: (Locat
         }
 
     private val gps = object : LocationListener {
-        override fun onLocationChanged(location: Location) = fix(location, "live")
+        override fun onLocationChanged(location: Location) {
+            main.removeCallbacks(nothingNew)
+            main.postDelayed(nothingNew, LOST_MS)
+            if (lost) { lost = false; DiagLog.post("user dot location is back") }
+            fix(location, "live")
+        }
         override fun onProviderDisabled(provider: String) { DiagLog.post("user dot: $provider switched off"); last = null; NativeCore.hideUser() }
         override fun onProviderEnabled(provider: String) = Unit
     }
@@ -60,6 +72,7 @@ internal class UserDot(private val activity: Activity, private val onFix: (Locat
                 activity.mainExecutor, gps)
             running = true
             fixes = 0; headings = 0
+            main.postDelayed(nothingNew, LOST_MS)
             locations.getProviders(true).mapNotNull(locations::getLastKnownLocation).maxByOrNull { it.elapsedRealtimeNanos }?.let { fix(it, "last known") }
         } catch (e: SecurityException) { DiagLog.post("user dot: location refused ${e.message}"); return }
         val compass = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
@@ -71,6 +84,7 @@ internal class UserDot(private val activity: Activity, private val onFix: (Locat
         if (!running) return
         running = false
         locations.removeUpdates(gps)
+        main.removeCallbacks(nothingNew)
         sensors.unregisterListener(turned)
         sentHeading = Float.NaN
         DiagLog.post("user dot off fixes=$fixes headings=$headings")
@@ -84,7 +98,10 @@ internal class UserDot(private val activity: Activity, private val onFix: (Locat
         onFix(l)
     }
 
-    private fun show(l: Location) = NativeCore.userLocation(l.latitude, l.longitude, if (l.hasAccuracy()) l.accuracy else 0f)
+    private fun show(l: Location) {
+        NativeCore.userLocation(l.latitude, l.longitude, if (l.hasAccuracy()) l.accuracy else 0f)
+        if (lost) NativeCore.userLocationLost()
+    }
 
     private val turned = object : SensorEventListener {
         private val r = FloatArray(9)
@@ -119,6 +136,8 @@ internal class UserDot(private val activity: Activity, private val onFix: (Locat
             NativeCore.userHeading(heading, accuracy)
         }
     }
+
+    private companion object { const val LOST_MS = 20_000L }
 
     private fun granted(permission: String) = activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 }

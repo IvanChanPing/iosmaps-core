@@ -3681,6 +3681,10 @@ void setUserHeading(float degrees, float accuracyDeg) {
     { std::lock_guard<std::mutex> l(mutex); puck.heading(steadyS(), degrees, accuracyDeg); dirty = true; }
     changed.notify_all();
 }
+void userLocationLost() {
+    { std::lock_guard<std::mutex> l(mutex); puck.lost(); dirty = true; }
+    changed.notify_all();
+}
 void hideUser() {
     { std::lock_guard<std::mutex> l(mutex); puck.hide(); dirty = true; }
     changed.notify_all();
