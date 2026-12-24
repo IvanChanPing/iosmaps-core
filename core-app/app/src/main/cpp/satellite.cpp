@@ -6,7 +6,7 @@
 #endif
 
 namespace iosmaps::core::satellite {
-Image decode(const std::uint8_t* data, std::size_t size) {
+Image decode(const std::uint8_t* data, std::size_t size, [[maybe_unused]] bool keepAlpha) {
     Image out;
     if (size == 4) { out.empty = true; return out; }
     if (!data || size == 0) throw std::runtime_error("satellite: empty body");
@@ -29,7 +29,7 @@ Image decode(const std::uint8_t* data, std::size_t size) {
     for (int y = 0; y < out.height; ++y)
         std::copy(px.begin() + std::ptrdiff_t(std::size_t(y) * stride), px.begin() + std::ptrdiff_t(std::size_t(y) * stride + std::size_t(out.width) * 4),
                   out.rgba.begin() + std::ptrdiff_t(std::size_t(y) * std::size_t(out.width) * 4));
-    for (std::size_t i = 3; i < out.rgba.size(); i += 4) out.rgba[i] = 255;   // opaque (iOS sets the alpha bit)
+    if (!keepAlpha) for (std::size_t i = 3; i < out.rgba.size(); i += 4) out.rgba[i] = 255;   // opaque (iOS sets the alpha bit)
     return out;
 #else
     throw std::runtime_error("satellite: image decoding needs Android");

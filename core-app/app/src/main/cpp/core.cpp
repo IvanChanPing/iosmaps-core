@@ -12,6 +12,7 @@
 #include "flyover.hpp"
 #include "route_drape.hpp"
 #include "puck.hpp"
+#include "road_decal.hpp"
 #include "satellite.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
@@ -564,6 +565,8 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
         auto mesh = std::make_shared<TileMesh>(buildDetailMesh(surfaces, styles, id.key.z, metres, elevation, ground));
         if (elevation) diag::log("elevation [%s] %ux%u scale=%.4f offset=%.1f", name.c_str(), elevation->width, elevation->height,
                                  elevation->scale, elevation->offset);
+        layDecals(trees.decals, surfaces);
+        mesh->decals = std::move(trees.decals);
         mesh->landmarks = std::move(trees.instances);   // drawn by VkRenderer's tree pass (instanced, step 5)
         if (!mesh->landmarks.empty() || !trees.error.empty())
             diag::log("trees [%s] instances=%zu renderables=%u error=%s", name.c_str(), mesh->landmarks.size(), trees.renderables,
@@ -943,9 +946,10 @@ float stripeShareOf(const std::vector<std::uint8_t>& file) {
 struct LinePicture { int w, h; float share, repeat; bool twin; };
 constexpr LinePicture kLinePictures[] = {{6, 180, 1 / 3.f, 180 / 6.f, false}, {18, 180, 1 / 3.f, 180 / 18.f, true}, {18, 60, 0, 0, true},
                                          {14, 196, 5 / 7.f, 98 / 14.f, false}};
-StreetPaint streetPaintOf(const std::vector<std::uint8_t>& own, const std::vector<std::uint8_t>& under, bool onRoad, bool landCover, bool line) {
+StreetPaint streetPaintOf(const std::vector<std::uint8_t>& own, const std::vector<std::uint8_t>& under, bool onRoad, bool landCover, bool line, bool decal = false) {
     StreetPaint out;
-    if (line) {
+    if (decal) out.stripe = 0;   // its picture is a shape (road_decal.hpp), not a pattern
+    else if (line) {
         if (const auto [w, h] = pictureSize(own); w) {
             const auto p = std::find_if(std::begin(kLinePictures), std::end(kLinePictures), [&, w = w, h = h](const auto& k) { return k.w == w && k.h == h; });
             if (p == std::end(kLinePictures)) diag::log("lane line picture %d x %d not known: drawn solid", w, h);
@@ -977,13 +981,36 @@ StreetPaint streetPaintOf(const std::vector<std::uint8_t>& own, const std::vecto
 }
 std::mutex streetPaintMutex;
 std::map<std::uint64_t, StreetPaint> streetPaints;   // by material
+std::map<std::uint64_t, std::shared_ptr<const DecalShape>> decalShapes;   // by material, null = nothing to draw; same lock
 Clock::time_point streetPaintPause{};                 // no network for materials until then: tiles from the disk must not wait for it
+
+std::shared_ptr<const DecalShape> decalShapeOf(std::uint64_t id, const std::vector<std::uint8_t>& file) {
+    static constexpr std::uint8_t kPng[] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    const auto at = std::search(file.begin(), file.end(), std::begin(kPng), std::end(kPng));
+    if (at == file.end()) throw std::runtime_error("road paint without a picture");
+    const auto image = satellite::decode(&*at, std::size_t(file.end() - at), true);
+    std::vector<std::uint8_t> alpha(std::size_t(image.width) * std::size_t(image.height));
+    for (std::size_t i = 0; i < alpha.size(); ++i) alpha[i] = image.rgba[4 * i + 3];
+    auto shape = std::make_shared<DecalShape>(decalShape(alpha.data(), std::size_t(image.width), std::size_t(image.height)));
+    diag::log("road paint %016llx picture %dx%d triangles %zu", static_cast<unsigned long long>(id), image.width, image.height, shape->triangles.size() / 3);
+    return shape;
+}
+// Arrows and words of a tile, once colourStreets has read their materials. After the tile is saved, before it is styled for the screen.
+bool paintRoads(TileMesh& mesh) {
+    if (mesh.decals.empty()) return false;
+    std::map<std::uint64_t, std::shared_ptr<const DecalShape>> shapes;
+    {
+        std::lock_guard<std::mutex> l(streetPaintMutex);
+        for (const auto& d : mesh.decals) if (const auto it = decalShapes.find(d.material); it != decalShapes.end()) shapes.emplace(*it);
+    }
+    return addRoadDecals(mesh, shapes);
+}
 
 void colourStreets(TileMesh& mesh, const apple::Manifest& svc) {
     if (!mesh.style || mesh.style->kind != 2 || svc.materials.endpoint.empty()) return;
     constexpr std::uint64_t kRoad = 0x110200000000012eull, kGround = 0x11020000000000dfull;   // what lies under see-through areas
     std::map<std::uint64_t, StreetPaint> found;
-    struct Where { bool onRoad, landCover, line; };
+    struct Where { bool onRoad, landCover, line, decal = false; };
     std::map<std::uint64_t, Where> missing;
     bool online;
     {
@@ -996,6 +1023,11 @@ void colourStreets(TileMesh& mesh, const apple::Manifest& svc) {
             if (const auto it = streetPaints.find(id); it != streetPaints.end()) found.emplace(id, it->second);
             else if (!mesh.style->features[i].rings) missing.emplace(id, Where{true, false, true});   // lane lines lie on the road
             else missing.emplace(id, Where{kind && (*kind == 18 || *kind == 11), kind && *kind == 10, false});
+        }
+        for (const auto& d : mesh.decals) {
+            if (!d.material || found.count(d.material) || buildingColourFailed.count(d.material)) continue;
+            if (const auto it = streetPaints.find(d.material); it != streetPaints.end()) found.emplace(d.material, it->second);
+            else missing.emplace(d.material, Where{true, false, false, true});
         }
     }
     if (!missing.empty()) {
@@ -1027,11 +1059,14 @@ void colourStreets(TileMesh& mesh, const apple::Manifest& svc) {
             const auto& under = files[where.onRoad ? kRoad : kGround];
             if (own.empty() || under.empty()) continue;
             try {
-                const auto paint = streetPaintOf(own, under, where.onRoad, where.landCover, where.line);
+                const auto paint = streetPaintOf(own, under, where.onRoad, where.landCover, where.line, where.decal);
+                std::shared_ptr<const DecalShape> shape;
+                if (where.decal) shape = decalShapeOf(id, own);
                 diag::log("street dvmt %016llx line=%d width z18 %.2f repeat %.0f double=%d road=%d stripe=%.2f order z18 %u colour z16 %08x z17 %08x z18 %08x navigation z18 %08x", static_cast<unsigned long long>(id),
                           where.line ? 1 : 0, double(paint.width[0][18]), double(paint.repeat), paint.twin ? 1 : 0, where.onRoad ? 1 : 0, double(paint.stripe), unsigned(paint.order[0][18]), paint.argb[0][16], paint.argb[0][17], paint.argb[0][18], paint.argb[kLookNav][18]);
                 std::lock_guard<std::mutex> l(streetPaintMutex);
                 streetPaints[id] = paint;
+                if (where.decal) decalShapes[id] = std::move(shape);
                 found.emplace(id, paint);
             } catch (const std::exception& ex) {
                 diag::log("street dvmt %016llx unreadable: %s", static_cast<unsigned long long>(id), ex.what());
@@ -1118,6 +1153,7 @@ void localWorker(bool textOnly) {
                 utimensat(AT_FDCWD, path.c_str(), nullptr, 0);   // least-recently-used order: this file was just used
                 colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: material colours (not stored in the disk mesh)
                 colourStreets(*mesh, *svc);
+                paintRoads(*mesh);
                 StyledTile styled = styleMesh(*mesh->style, zoom, look);
                 {
                     std::lock_guard<std::mutex> l(mutex);
@@ -1145,6 +1181,7 @@ void localWorker(bool textOnly) {
                 if (!saved) diag::log("disk cache write failed %s: %s", tileName(job.id).c_str(), why.c_str());
             }
             colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: after the save, so the disk mesh keeps the tile colours
+            if (paintRoads(*mesh)) styled = styleMesh(*mesh->style, zoom, look);
             bool trim = false;
             {
                 std::lock_guard<std::mutex> l(mutex);

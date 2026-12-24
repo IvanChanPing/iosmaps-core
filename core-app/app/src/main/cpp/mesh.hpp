@@ -199,6 +199,8 @@ struct TileMesh {
     // Style-73 chapter-147 landmarks (item 13, landmark.hpp readLandmarks): kind-8 DVas models placed in this tile (tile units,
     // y up). Persisted with the building tile (LDMK extension, mesh.cpp).
     std::vector<iosmaps::TreeInstance> landmarks;
+    // Street detail only: arrows and words painted on the roads (road_decal.hpp), saved as a list; their triangles are added after saving.
+    std::vector<iosmaps::RoadDecal> decals;
     // Build evidence (logged once; stored on disk).
     std::uint32_t featuresIn = 0, unmatched = 0, rings = 0, segments = 0;
     std::vector<std::string> unmatchedAttrs;        // per unmatched feature "k:v,k:v" (not stored on disk)
@@ -210,6 +212,7 @@ struct TileMesh {
     std::size_t solidOffset() const { return solid.vertices.empty()?flatBytes():(flatBytes()+15)&~std::size_t{15}; }
     std::size_t gpuBytes() const { return solidOffset()+solid.vertices.size()*(sizeof(SolidVertex)+4)+solid.indices.size()*2; }
 };
+inline constexpr std::uint32_t kRoadDecal = 0xdeca;   // attribute 100 of the areas addRoadDecals adds (not an Apple number)
 void partitionMesh(TileMesh& mesh);
 void partitionMesh(SolidMesh& mesh);
 SolidMesh buildSolidMesh(const iosmaps::BuildingTopology&,const float quant[4]);

@@ -159,7 +159,20 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
         if (s) { r.need(s); mgcl = {r.p, s}; r.skip(s); r.get<std::uint32_t>(); }
     }
     const auto nDecals = r.get<std::uint16_t>();
-    r.skip(std::size_t{nDecals} * (36 + (version < 16 ? 8 : 0) + 6));
+    // Decal: f32 centre x, y, z (tile units), f32 quaternion x, y, z, w, f32 width, height, u16 material, u16 + u16 the road piece it lies on. One
+    // record per road piece it touches, so the same decal comes several times in a row: kept once. Roads only turn them about the vertical.
+    for (unsigned k = 0; k < nDecals; ++k) {
+        float f[9];
+        for (float& v : f) v = r.get<float>();
+        if (version < 16) r.skip(8);
+        const auto mat = r.get<std::uint16_t>(); r.skip(4);
+        bool good = trees && !ecef && mat < materialIds.size() && f[7] > 0 && f[8] > 0;
+        for (float v : f) good = good && std::isfinite(v);
+        if (!good) continue;
+        RoadDecal d{materialIds[mat], f[0], f[1], f[2] * zDiv, 1 - 2 * (f[4] * f[4] + f[5] * f[5]), 2 * (f[3] * f[4] + f[5] * f[6]), f[7], f[8]};
+        const auto same = [&](const RoadDecal& o) { return o.material == d.material && o.x == d.x && o.y == d.y && o.z == d.z && o.cosine == d.cosine && o.sine == d.sine; };
+        if (std::none_of(trees->decals.begin(), trees->decals.end(), same)) trees->decals.push_back(d);
+    }
     r.get<std::uint32_t>(); r.get<std::uint32_t>();
     r.skip(std::size_t{r.get<std::uint16_t>()} * 2);           // line loops
     r.skip(std::size_t{r.get<std::uint16_t>()} * 8);           // building sections

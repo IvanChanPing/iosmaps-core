@@ -132,3 +132,19 @@ fn marked(freeway: bool, from: f64, to: f64, key: u32, lanes: u32) -> NavCam { N
     i = input(&c, 500.0, 1); i.width = 0.0; assert!(c.update(&i).is_none());
     assert!(NavCam::new(&[], &[], &[]).update(&input(&c, 1.0, 1)).is_none());
 }
+#[test] fn outlines_of_road_paint() {
+    // A 20 x 10 picture: a filled block with a hole, touching the left edge, and a single separate block.
+    let mut a = vec![0u8; 200];
+    for y in 1..9 { for x in 0..8 { a[y * 20 + x] = 255; } }
+    for y in 3..6 { for x in 3..5 { a[y * 20 + x] = 0; } }
+    for y in 4..8 { for x in 12..16 { a[y * 20 + x] = 255; } }
+    let area = |r: &Vec<[f32; 2]>| (0..r.len()).map(|i| { let (p, q) = (r[i], r[(i + 1) % r.len()]); (p[0] * q[1] - q[0] * p[1]) * 100.0 }).sum::<f32>();
+    let mut sizes: Vec<f32> = crate::outline::outline(&a, 20, 10).iter().map(area).collect();
+    sizes.sort_by(f32::total_cmp);
+    assert_eq!(sizes.len(), 3);
+    // Cut corners take half a pixel away in all (more where a side is only two pixels long); the hole runs the other way round.
+    let (hole, small, big) = if sizes[0] < 0.0 && sizes[1] > 0.0 { (sizes[0], sizes[1], sizes[2]) } else { (sizes[2], sizes[1], sizes[0]) };
+    assert!(hole * small < 0.0 && small * big > 0.0, "{sizes:?}");
+    assert!((big.abs() - 63.5).abs() < 0.6 && (small.abs() - 15.5).abs() < 0.6 && (hole.abs() - 5.5).abs() < 0.8, "{sizes:?}");
+    assert!(crate::outline::outline(&[0; 16], 4, 4).is_empty() && crate::outline::outline(&[], 4, 4).is_empty());
+}

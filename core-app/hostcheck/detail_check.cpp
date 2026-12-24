@@ -137,7 +137,12 @@ int main(int argc, char** argv) {
                 require(b.pass == 4 && b.argb == 0xfff3f3f3u && std::abs(b.halfWidthPt * 231 - 0.05f) < 1e-5f && std::abs(std::abs(b.sideOffset) * 231 - 0.1f) < 1e-5f &&
                         std::abs(b.runPeriods - 0.75f * 231 / 3) < 1e-3f && b.stripe[3] == paint.stripe, "double line measures");
             require(two.batches[0].sideOffset == -two.batches[1].sideOffset, "double line sides");
-            roundtrip(line, argv[3]);
+            auto withPaint = line;
+            withPaint.decals = {{0x1102000000000233ull, 0.4f, 0.6f, 12.5f, 0.6f, 0.8f, 0.01f, 0.012f, 0.1f, -0.05f}};
+            roundtrip(withPaint, argv[3]);
+            TileMesh back; std::string why;
+            require(readMesh(argv[3], 2, withPaint.style->sheet, back, why) && back.decals.size() == 1 && back.decals[0].material == 0x1102000000000233ull &&
+                    back.decals[0].z == 12.5f && back.decals[0].sine == 0.8f && back.decals[0].slopeY == -0.05f, "disk lost the road arrows and words");
             std::cout << "lanes: coloured by their own material, kept on disk\n";
             return 0;
         }

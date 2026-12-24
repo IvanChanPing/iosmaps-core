@@ -951,6 +951,7 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
             const auto at = std::size_t(std::clamp(zoom, 0, 23));
             const std::uint32_t paintColor = painted ? own->second.argb[std::size_t(look)][at] : 0;
             if (crosswalk) { color = painted ? paintColor : 0xffffffffu; pass = 5; }
+            else if (material && *material == kRoadDecal) { color = paintColor; order = 0xffff; pass = 5; }   // arrows and words: above all other paint
             else if (f.style >= 0) {
                 const auto& value = resolve(f);
                 order = value.integer(style::kOrder);
@@ -1128,7 +1129,7 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 14;  // 14 (2026-12-24): lane lines (kind 2) keep their material and the distance along the line; 13 (2026-12-24): street detail (kind 2) keeps the stripe mapping of painted marks; 12: each area's material number; version 10 and 11 files of the other kinds still read
+constexpr std::uint32_t kVersion = 15;  // 15 (2026-12-24): street detail (kind 2) ends with the arrows and words painted on the roads; 14 (2026-12-24): lane lines (kind 2) keep their material and the distance along the line; 13 (2026-12-24): street detail (kind 2) keeps the stripe mapping of painted marks; 12: each area's material number; version 10 and 11 files of the other kinds still read
                                          // 11 (2026-12-23): base tiles (kind 0) keep the areas only Transit shows; version-10 files of every other kind still read
                                          // 10 (2026-12-21): 512ccab (reverted) gave many tiles the same downloaded bytes; every cache < 10 may hold a wrong tile
                                          // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
@@ -1211,6 +1212,11 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
             const auto& e = *st.elevation;
             w.u32(e.width); w.u32(e.height); w.put(&e.scale, 4); w.put(&e.offset, 4);
             w.put(e.samples.data(), e.samples.size() * 2);
+        }
+        w.u32(static_cast<std::uint32_t>(mesh.decals.size()));   // version 15
+        for (const auto& d : mesh.decals) {
+            const float f[9] = {d.x, d.y, d.z, d.cosine, d.sine, d.width, d.height, d.slopeX, d.slopeY};
+            w.put(&d.material, 8); w.put(f, sizeof f);
         }
         // Version 7 (step 5): chapter-100 tree instances, same LDMK layout as the building tile's landmarks.
         w.u32(0x4b4d444c); w.u32(static_cast<std::uint32_t>(mesh.landmarks.size()));
@@ -1303,7 +1309,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 13 && h.kind != 2) && !(h.version == 12 && h.kind != 2) && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 14 && h.kind != 2) && !(h.version == 13 && h.kind != 2) && !(h.version == 12 && h.kind != 2) && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.version < 10) { error = "cache before v10 (512ccab era: may hold another tile's data)"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
@@ -1388,6 +1394,14 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
             r.get(e->samples.data(), e->samples.size() * 2);
             if (!e->valid()) { error = "invalid elevation raster"; return false; }
             st->elevation = std::move(e);
+        }
+        std::uint32_t decals = 0;   // version 15
+        if (!r.u32(decals) || std::uint64_t{decals} * 44 > r.left) { error = "invalid road paint"; return false; }
+        out.decals.resize(decals);
+        for (auto& d : out.decals) {
+            float f[9]; r.get(&d.material, 8); r.get(f, sizeof f);
+            for (float v : f) if (!std::isfinite(v)) { error = "nonfinite road paint"; return false; }
+            d.x = f[0]; d.y = f[1]; d.z = f[2]; d.cosine = f[3]; d.sine = f[4]; d.width = f[5]; d.height = f[6]; d.slopeX = f[7]; d.slopeY = f[8];
         }
         std::uint32_t treeMagic = 0, treeCount = 0;   // version 7 trees (LDMK)
         if (!r.u32(treeMagic) || treeMagic != 0x4b4d444c || !r.u32(treeCount) || std::uint64_t{treeCount} * 44 > r.left) {

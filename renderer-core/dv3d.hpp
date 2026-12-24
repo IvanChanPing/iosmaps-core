@@ -51,7 +51,10 @@ struct SurfaceMesh {
 // legacy six-float transport is unchanged, with Z appended separately in NXYP/11.
 // Verification: real capture decoder and wire host checks.
 struct TreeInstance { std::uint64_t assetKey = 0, materialMapKey = 0; float x = 0, y = 0, yaw = 0, sx = 0, sy = 0, sz = 0, z = 0; };
-struct TreeResult { std::vector<TreeInstance> instances; std::string error; std::uint32_t points = 0, renderables = 0; };
+// Arrow or word painted on a road (ch100 decal list): centre and size in tile units (y up), z in metres, turned by cosine / sine; slopeX / slopeY =
+// metres the road rises over the width and the height (0 from the decoder, core-app road_decal.cpp fills them).
+struct RoadDecal { std::uint64_t material = 0; float x = 0, y = 0, z = 0, cosine = 1, sine = 0, width = 0, height = 0, slopeX = 0, slopeY = 0; };
+struct TreeResult { std::vector<TreeInstance> instances; std::vector<RoadDecal> decals; std::string error; std::uint32_t points = 0, renderables = 0; };
 // Decoded tag-100 chapter bytes (compression byte already removed). Throws DecodeError on malformed input.
 // trees (optional): filled with the ch100 instanced library models; a decode failure sets trees->error and keeps the
 // surface meshes.

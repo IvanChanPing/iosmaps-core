@@ -15,7 +15,8 @@
 namespace iosmaps::core::satellite {
 struct Image { int width = 0, height = 0; std::vector<std::uint8_t> rgba; bool empty = false; };
 // JPEG (any image AImageDecoder reads) -> RGBA8 rows top to bottom; a 4-byte body -> empty = true. Throws on failure.
-Image decode(const std::uint8_t* data, std::size_t size);
+// keepAlpha: the picture's own see-through part instead of 255 (road_decal.hpp).
+Image decode(const std::uint8_t* data, std::size_t size, bool keepAlpha = false);
 // Highest covered zoom <= z in the bit mask (bit z = covered); the lowest covered zoom if none is <= z; -1 if none.
 int levelFor(std::uint32_t zooms, int z);
 }  // namespace iosmaps::core::satellite
