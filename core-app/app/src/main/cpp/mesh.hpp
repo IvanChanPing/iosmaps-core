@@ -126,7 +126,8 @@ struct MeshStyle {
     std::vector<std::uint32_t> roadClass;           // per attrs entry: value of attribute 1 (0 = none); for logs
     // Purpose: retain the legacy flat detail material contract independently of camera zoom.
     // Invocation: buildDetailMesh, disk reload and styleMesh; no geometry or texture rebuilding during styling.
-    // Contract: kind 2 only, one affine stripe mapping per feature; widths use this tile's ground metres.
+    // Contract: kind 2 only, one affine stripe mapping per feature; widths use this tile's ground metres. Lane lines (rings 0) have no mapping:
+    // stripes[i][0] is the length of their Apple mesh in tile units, TileMesh::heights carries the distance (mesh.cpp pushAlong).
     // Verification: Actions detail fixture and real style-58 captures. Elevated rendering is a separate content path.
     std::vector<std::array<float, 4>> stripes;
     float tileMetres = 1;
@@ -137,6 +138,10 @@ struct MeshStyle {
         std::array<std::array<std::uint32_t, 24>, 3> argb{};
         std::array<std::array<std::uint16_t, 24>, 3> order{};   // Apple's draw order within the layer (core.cpp streetPaintOf)
         float stripe = 0;                                       // painted share of the material's stripe picture along the source mapping, 0 = plain
+        // Lane lines only: width in metres, the dash repeat as a multiple of the width (picture height / width), and two stripes side by side.
+        std::array<std::array<float, 24>, 3> width{};
+        float repeat = 0;
+        bool twin = false;
     };
     std::map<std::uint64_t, StreetPaint> streetPaint;
     std::vector<std::array<float,4>> bounds; // kind3 only: one immutable tile-space bounding box per feature

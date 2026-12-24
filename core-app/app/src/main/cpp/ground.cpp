@@ -109,6 +109,7 @@ Material resolve(const std::uint8_t* data, std::size_t size, const Client& clien
     if (const auto* r = find(26, 3)) m.alpha = f32(r->bytes.data());
     if (const auto* r = find(9, 2)) { std::int32_t z; std::memcpy(&z, r->bytes.data(), 4); m.zIndex = z; }
     if (const auto* r = find(11, 4)) m.visible = r->bytes[0] != 0;
+    if (const auto* r = find(10, 3)) m.width = f32(r->bytes.data());
     for (int t = 0; t < 4; ++t)
         if (const auto* r = find(31 + t, 9)) {
             for (int i = 0; i < 3; ++i) m.tint[t][i] = f32(r->bytes.data() + 4 * i);

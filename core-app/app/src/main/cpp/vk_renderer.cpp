@@ -1209,7 +1209,7 @@ float VkRenderer::GroundSampler::at(double lat, double lon) const {
 // Batches between two looks of the same geometry: shared shapes move from their old colour and width to the new ones, shapes only one look has
 // fade out or in. Old-only batches go first and pairs (mask + cover) stay neighbours, as the draw code needs.
 static void mixBatches(const std::vector<DrawBatch>& a, const std::vector<DrawBatch>& b, float t, std::vector<DrawBatch>& out) {
-    const auto key = [](const DrawBatch& d) { return std::uint64_t(d.first) << 16 | std::uint64_t(d.pass) << 8 | std::uint64_t(d.kind); };
+    const auto key = [](const DrawBatch& d) { return std::uint64_t(d.first) << 16 | std::uint64_t(d.pass) << 8 | (d.sideOffset < 0 ? 128u : 0u) | std::uint64_t(d.kind); };
     const auto alpha = [](std::uint32_t c, float f) { return (c & 0xffffffu) | std::uint32_t(std::lround(float(c >> 24) * f)) << 24; };
     std::unordered_map<std::uint64_t, const DrawBatch*> old; old.reserve(a.size());
     for (const auto& d : a) old.emplace(key(d), &d);
@@ -1222,6 +1222,7 @@ static void mixBatches(const std::vector<DrawBatch>& a, const std::vector<DrawBa
             std::uint32_t c = 0;
             for (int s = 0; s < 32; s += 8) c |= std::uint32_t(std::lround(float(it->second->argb >> s & 255) * (1 - t) + float(d.argb >> s & 255) * t)) << s;
             d.argb = c; d.halfWidthPt = it->second->halfWidthPt * (1 - t) + d.halfWidthPt * t;
+            d.sideOffset = it->second->sideOffset * (1 - t) + d.sideOffset * t;
             old.erase(it);
         }
         fresh.push_back(d);
@@ -1672,6 +1673,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (globeOn_) push.line[2] = line ? (b.widthInTileUnits ? b.halfWidthPt : b.halfWidthPt * density_ / globeTilePx) : 0.f;
             // Transit lines: sideways offset per vertex, stored / kOffsetRange (mesh.cpp pushHeight), in the unit of line.z.
             push.extra[1] = current->item->id.layer == 8 ? kOffsetRange * density_ / (globeOn_ ? globeTilePx : 1.f) : 0.f;
+            // Lane lines: dash periods over the stored distance, and the shift of one half of a double line in the unit of line.z.
+            push.extra[2] = line ? b.runPeriods : 0.f;
+            push.extra[3] = line ? b.sideOffset * (globeOn_ ? 1.f : units) : 0.f;
             const float* q = current->tile->quant;
             push.stripe[0] = b.stripe[0] * q[0]; push.stripe[1] = b.stripe[1] * q[1];
             push.stripe[2] = b.stripe[0] * q[2] + b.stripe[1] * q[3] + b.stripe[2];

@@ -917,32 +917,49 @@ void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
 //   see-through picture; order within the layer: solid without key 9 first, then 2 * key 9 + (1 solid, 2 see-through), see-through without key 9 last;
 // - _buildTileMeshes 0x1b65efb38: pattern position = dot(p - origin, direction) / |direction|^2, the same as our stripe mapping.
 // OURS: iOS mixes in linear light, our framebuffer in sRGB: paint on the road gets the finished mix over the road as a solid colour, everything else
-// the alpha that gives iOS's mix over the ground material. Navigation: the parks take Apple's navigation variant; streets keep the browse colours,
+// the alpha that gives iOS's mix over the ground material. Lane lines name a material too (width key 10, LinePicture below).
+// Navigation: the parks take Apple's navigation variant; streets keep the browse colours,
 // because which variant iOS shows for them there is not traced yet. A material that cannot be read keeps the stylesheet's colour (lanes: not drawn).
 const ground::Client kStreetNavClient = {{0, 3}, {1, 0}, {69, 1}, {81, 1}};
 const ground::Client kStreetTransitClient = {{0, 0}, {1, 0}, {69, 0}, {81, 1}};   // Map Modes > Transit: iOS logs "Set emphasis: Muted"
 using StreetPaint = MeshStyle::StreetPaint;
 // Painted share of the stripe picture inside a material file: 0 = no picture, -1 = a picture we do not draw. Apple's pictures seen so far: crosswalk
 // 60 x 32 (rows 16-31 painted), marks 100 x 80 (rows 72-79), and a rare 64 x 64 grid.
-float stripeShareOf(const std::vector<std::uint8_t>& file) {
+std::pair<int, int> pictureSize(const std::vector<std::uint8_t>& file) {   // 0, 0 = no picture; -1, -1 = cut off
     static constexpr std::uint8_t kPng[] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
     const auto at = std::search(file.begin(), file.end(), std::begin(kPng), std::end(kPng));
-    if (at == file.end()) return 0;
-    if (file.end() - at < 24) return -1;
+    if (at == file.end()) return {0, 0};
+    if (file.end() - at < 24) return {-1, -1};
     const auto side = [&](int k) { return at[k] << 24 | at[k + 1] << 16 | at[k + 2] << 8 | at[k + 3]; };
-    const int w = side(16), h = side(20);
+    return {side(16), side(20)};
+}
+float stripeShareOf(const std::vector<std::uint8_t>& file) {
+    const auto [w, h] = pictureSize(file);
+    if (!w) return 0;
     return w == 60 && h == 32 ? 0.5f : w == 100 && h == 80 ? 0.1f : -1.f;
 }
-StreetPaint streetPaintOf(const std::vector<std::uint8_t>& own, const std::vector<std::uint8_t>& under, bool onRoad, bool landCover) {
+// The pictures in Apple's lane line files (white and yellow alike), all plain rows and columns, painted part last: dashed 6 x 180 (rows 120-179),
+// double dashed 18 x 180, double solid 18 x 60 (columns 0-5 and 12-17), short dashes 14 x 196 = twice 98 rows (28-97). No picture = solid.
+struct LinePicture { int w, h; float share, repeat; bool twin; };
+constexpr LinePicture kLinePictures[] = {{6, 180, 1 / 3.f, 180 / 6.f, false}, {18, 180, 1 / 3.f, 180 / 18.f, true}, {18, 60, 0, 0, true},
+                                         {14, 196, 5 / 7.f, 98 / 14.f, false}};
+StreetPaint streetPaintOf(const std::vector<std::uint8_t>& own, const std::vector<std::uint8_t>& under, bool onRoad, bool landCover, bool line) {
     StreetPaint out;
-    out.stripe = stripeShareOf(own);
+    if (line) {
+        if (const auto [w, h] = pictureSize(own); w) {
+            const auto p = std::find_if(std::begin(kLinePictures), std::end(kLinePictures), [&, w = w, h = h](const auto& k) { return k.w == w && k.h == h; });
+            if (p == std::end(kLinePictures)) diag::log("lane line picture %d x %d not known: drawn solid", w, h);
+            else { out.stripe = p->share; out.repeat = p->repeat; out.twin = p->twin; }
+        }
+    } else out.stripe = stripeShareOf(own);
     if (out.stripe < 0) { out.stripe = 0; return out; }
     for (int look = 0; look < 3; ++look) for (int z = 0; z < 24; ++z) {
         const auto& client = look == kLookTransit ? kStreetTransitClient : look == kLookNav && landCover ? kStreetNavClient : ground::kGlobeClient;
         const auto m = ground::resolve(own.data(), own.size(), client, z);
         const float a = std::clamp(m.alpha, 0.f, 1.f);
         if (!m.visible || !(a > 0)) continue;
-        const bool solid = a >= 0.999999f && out.stripe == 0;
+        out.width[std::size_t(look)][std::size_t(z)] = std::isfinite(m.width) ? std::max(m.width, 0.f) : 0.f;
+        const bool solid = a >= 0.999999f && out.stripe == 0 && !out.twin;
         out.order[std::size_t(look)][std::size_t(z)] = std::uint16_t(m.zIndex > 0 ? std::min(2 * m.zIndex + (solid ? 1 : 2), 0xffe) : solid ? 0 : 0xfff);
         const auto u = a < 1 ? ground::resolve(under.data(), under.size(), client, z) : m;
         std::uint32_t c = 0;
@@ -966,7 +983,7 @@ void colourStreets(TileMesh& mesh, const apple::Manifest& svc) {
     if (!mesh.style || mesh.style->kind != 2 || svc.materials.endpoint.empty()) return;
     constexpr std::uint64_t kRoad = 0x110200000000012eull, kGround = 0x11020000000000dfull;   // what lies under see-through areas
     std::map<std::uint64_t, StreetPaint> found;
-    struct Where { bool onRoad, landCover; };
+    struct Where { bool onRoad, landCover, line; };
     std::map<std::uint64_t, Where> missing;
     bool online;
     {
@@ -974,10 +991,11 @@ void colourStreets(TileMesh& mesh, const apple::Manifest& svc) {
         online = Clock::now() >= streetPaintPause;
         for (std::size_t i = 0; i < mesh.style->features.size() && i < mesh.style->materials.size(); ++i) {
             const auto id = mesh.style->materials[i];
-            if (!id || !mesh.style->features[i].rings || found.count(id) || buildingColourFailed.count(id)) continue;
+            if (!id || found.count(id) || buildingColourFailed.count(id)) continue;
             const auto kind = attrValue(mesh.style->attrs[mesh.style->features[i].attrs], 100);
             if (const auto it = streetPaints.find(id); it != streetPaints.end()) found.emplace(id, it->second);
-            else missing.emplace(id, Where{kind && (*kind == 18 || *kind == 11), kind && *kind == 10});
+            else if (!mesh.style->features[i].rings) missing.emplace(id, Where{true, false, true});   // lane lines lie on the road
+            else missing.emplace(id, Where{kind && (*kind == 18 || *kind == 11), kind && *kind == 10, false});
         }
     }
     if (!missing.empty()) {
@@ -1009,9 +1027,9 @@ void colourStreets(TileMesh& mesh, const apple::Manifest& svc) {
             const auto& under = files[where.onRoad ? kRoad : kGround];
             if (own.empty() || under.empty()) continue;
             try {
-                const auto paint = streetPaintOf(own, under, where.onRoad, where.landCover);
-                diag::log("street dvmt %016llx road=%d stripe=%.1f order z18 %u colour z16 %08x z17 %08x z18 %08x navigation z18 %08x", static_cast<unsigned long long>(id),
-                          where.onRoad ? 1 : 0, double(paint.stripe), unsigned(paint.order[0][18]), paint.argb[0][16], paint.argb[0][17], paint.argb[0][18], paint.argb[kLookNav][18]);
+                const auto paint = streetPaintOf(own, under, where.onRoad, where.landCover, where.line);
+                diag::log("street dvmt %016llx line=%d width z18 %.2f repeat %.0f double=%d road=%d stripe=%.2f order z18 %u colour z16 %08x z17 %08x z18 %08x navigation z18 %08x", static_cast<unsigned long long>(id),
+                          where.line ? 1 : 0, double(paint.width[0][18]), double(paint.repeat), paint.twin ? 1 : 0, where.onRoad ? 1 : 0, double(paint.stripe), unsigned(paint.order[0][18]), paint.argb[0][16], paint.argb[0][17], paint.argb[0][18], paint.argb[kLookNav][18]);
                 std::lock_guard<std::mutex> l(streetPaintMutex);
                 streetPaints[id] = paint;
                 found.emplace(id, paint);

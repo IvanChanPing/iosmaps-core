@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 18:38 — Lane lines now use Apple's own colours, widths and patterns: thin double yellow lines instead of one thick one, dashed lines between lanes, and short dashes where a line crosses a driveway or side street.
 - 2026-12-24 17:55 — Streets now take all their colours from Apple's own street files, not only the bus and bike lanes: blue-grey roads that get darker as you zoom in, white see-through sidewalks (pale green where a path crosses a park), cream blocks, softer crosswalks and faint driveways.
 - 2026-12-24 17:55 — Painted road marks (the slanted white or yellow lines next to turn lanes and medians) are drawn with Apple's own pattern. They were hidden before.
 - 2026-12-24 17:55 — Crosswalks and painted marks fade smoothly when they get small instead of flickering.

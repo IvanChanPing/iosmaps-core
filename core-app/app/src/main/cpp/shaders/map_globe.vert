@@ -44,11 +44,12 @@ vec4 bernstein(float t) {
 }
 
 void main() {
-    stripePhase = dot(position, pc.stripe.xy) + pc.stripe.z;
+    // Lane lines (extra.z != 0): height.y = side * (1 + distance * 32766) / 32767, distance 0..1 of the line's Apple mesh (mesh.cpp pushAlong).
+    stripePhase = pc.extra.z != 0.0 ? (abs(height.y) * 32767.0 - 1.0) / 32766.0 * pc.extra.z : dot(position, pc.stripe.xy) + pc.stripe.z;
     TileRecord r = records[int(pc.view.x)];
     // Tile-local position (north-positive), widened in tile space first (ribbon_vertex order). Normals are stored at half
     // length (mesh.hpp miter <= 2), hence * 2 as in map.vert.
-    vec2 p = position * pc.transform.xy + pc.transform.zw + normal * 2.0 * (pc.line.z + height.y * pc.extra.y);
+    vec2 p = position * pc.transform.xy + pc.transform.zw + normal * 2.0 * (pc.line.z + height.y * pc.extra.y + sign(height.y) * pc.extra.w);
     // Clip the widened road and its mask to the same coverage region after interpolation.
     regionUV = pc.view.w == 0.0 ? vec2(0.5) : vec2(p.x, 1.0 - p.y) * pc.view.w - pc.view.yz;
     float y = p.y;

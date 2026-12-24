@@ -21,12 +21,13 @@ void main() {
     // Purpose: retain the source stripe phase across zoom/fallback with no extra vertex attributes.
     // Invocation: style-58 crosswalk batch; contract: affine interpolation, zero enable for other batches.
     // Verification: shared MapFlatLayers/path.frag formula and Actions detail screenshots.
-    stripePhase = dot(position, pc.stripe.xy) + pc.stripe.z;
+    // Lane lines (extra.z != 0): height.y = side * (1 + distance * 32766) / 32767, distance 0..1 of the line's Apple mesh (mesh.cpp pushAlong).
+    stripePhase = pc.extra.z != 0.0 ? (abs(height.y) * 32767.0 - 1.0) / 32766.0 * pc.extra.z : dot(position, pc.stripe.xy) + pc.stripe.z;
     vec2 p = position * pc.transform.xy + pc.transform.zw;
     // Tile y is up, clip y is down: a tile-space normal points (n.x, -n.y) on screen. Build-once mesh (mesh.hpp): position
     // and normal arrive as 16-bit normalized integers; the position's per-tile scale is folded into pc.transform, and the
     // normal is the miter direction stored at half length (miter <= 2), hence * 2.
-    p += vec2(normal.x, -normal.y) * 2.0 * (pc.line.z + height.y * pc.extra.y) * pc.line.xy;
+    p += vec2(normal.x, -normal.y) * 2.0 * (pc.line.z + height.y * pc.extra.y + sign(height.y) * pc.extra.w) * pc.line.xy;
     const float groundY = p.y;   // before the oblique squash, as solid.vert's depth uses it
     p.y *= pc.view.x;
     // iOS terrain-on street ground (DaVinci ground_base_vertex, preserveHeight 0: z = localZ * T * G * W): lifted like

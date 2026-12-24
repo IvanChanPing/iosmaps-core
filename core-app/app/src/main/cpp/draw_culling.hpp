@@ -58,7 +58,7 @@ public:
         unconditional_.clear(); masks_.clear(); masks_.reserve(batches.size()); halfWidth_ = 0;
         for (std::size_t i = 0; i < batches.size(); ++i) {
             const auto& b = batches[i];
-            halfWidth_ = std::isfinite(b.halfWidthPt) ? std::max(halfWidth_, b.halfWidthPt) :
+            halfWidth_ = std::isfinite(b.halfWidthPt) ? std::max(halfWidth_, b.halfWidthPt + std::abs(b.sideOffset)) :
                          std::numeric_limits<float>::infinity();
             const auto& r = b.bounds;
             const bool outside = !b.bounded || !valid(r) || r[0] < 0 || r[1] < 0 || r[2] > 1 || r[3] > 1;
@@ -136,7 +136,7 @@ struct PreparedBatches {
 inline std::shared_ptr<const PreparedBatches> sharePreparedBatches(std::vector<DrawBatch> input,bool buildings,
         const std::map<int,std::shared_ptr<const PreparedBatches>>& retained){
     const auto fields=[](const DrawBatch& b){return std::tie(b.kind,b.first,b.count,b.argb,b.halfWidthPt,b.order,
-        b.pass,b.stripe,b.widthInTileUnits,b.bounds,b.bounded);};
+        b.pass,b.stripe,b.widthInTileUnits,b.bounds,b.bounded,b.runPeriods,b.sideOffset);};
     for(const auto& entry:retained){const auto& old=entry.second->batches;
         if(input.size()==old.size()&&std::equal(input.begin(),input.end(),old.begin(),
                 [&](const auto& a,const auto& b){return fields(a)==fields(b);}))return entry.second;}

@@ -1,6 +1,6 @@
 // Purpose: validate flat detail retention through the actual Apple decoder, compact builder, styling and disk owner.
 // Invocation: Actions detail_check fixture.styl live.styl z14.vmp4 z17.vmp4 output.imc;
-// host-only --lanes live.styl output.imc checks the painted lanes (bus, bike);
+// host-only --lanes live.styl output.imc checks the painted lanes (bus, bike) and the lane lines (width, dashes, double);
 // host-only --road-cover live.styl screenshot.vmp4 also exercises the captured road/land-cover regression.
 // Contract: preserve source triangles/mappings; lane geometry and disk bytes never depend on display zoom.
 // Verification: synthetic material/unit assertions and real style-58 content/packing checks below; pixels via tour.
@@ -55,7 +55,8 @@ void roundtrip(const TileMesh& mesh, const char* path) {
             const auto& x = a.batches[i]; const auto& y = b.batches[i];
             require(x.kind == y.kind && x.first == y.first && x.count == y.count && x.argb == y.argb &&
                     x.halfWidthPt == y.halfWidthPt && x.order == y.order && x.pass == y.pass &&
-                    x.stripe == y.stripe && x.widthInTileUnits == y.widthInTileUnits, "disk changed style output");
+                    x.stripe == y.stripe && x.widthInTileUnits == y.widthInTileUnits &&
+                    x.runPeriods == y.runPeriods && x.sideOffset == y.sideOffset, "disk changed style output");
         }
     }
     require(indices == mesh.indices && packed.size() == mesh.vertices.size() &&
@@ -114,6 +115,29 @@ int main(int argc, char** argv) {
             require(a.batches.size() == 2 && a.batches[1].argb == 0xffe5b0aeu && b.batches.size() == 2 && b.batches[1].argb == 0xffe2abaau, "lane colour, over the road");
             require(styleMesh(painted, 16).batches.size() == 1, "a lane must be hidden below its zoom");
             roundtrip(mesh, argv[3]);
+            // Lane lines: one Apple mesh of two lines, 0.5 + 0.25 tile long; double dashed 0.3 m, repeat 10 x the width.
+            std::vector<iosmaps::SurfaceMesh> marks(1);
+            marks[0].attributes = {{5, 19}, {100, 7}, {101, 2}, {102, 1}};
+            marks[0].material_id = 0x110200000000025bull;
+            marks[0].lines = {{0, 0, 0.25f, 0, 0.5f, 0}, {0, 0.5f, 0, 0.75f}};
+            const auto line = buildDetailMesh(marks, sheet(argv[2]), 17, 231);
+            require(line.style->features.size() == 1 && line.style->materials == std::vector<std::uint64_t>{0x110200000000025bull}, "lane line material lost");
+            require(line.vertices.size() == 10 && std::abs(line.style->stripes[0][0] - 0.75f) < 1e-6f, "lane line length");
+            for (std::size_t v = 0; v < line.vertices.size(); ++v) {   // distance goes on over the gap between the two lines
+                const float x = line.vertices[v].x / 32767.f * line.quant[0] + line.quant[2], y = line.vertices[v].y / 32767.f * line.quant[1] + line.quant[3];
+                const float want = y < 0.4f ? x : 0.5f + (y - 0.5f), got = (std::abs(line.heights[2 * v + 1]) - 1) / 32766.f * 0.75f;
+                require(std::abs(want - got) < 1e-4f, "distance along a lane line");
+            }
+            MeshStyle drawn = *line.style;
+            auto& paint = drawn.streetPaint[0x110200000000025bull];
+            paint.argb[0][18] = 0xfff3f3f3u; paint.width[0][18] = 0.3f; paint.stripe = 1 / 3.f; paint.repeat = 10; paint.twin = true;
+            const auto two = styleMesh(drawn, 18);
+            require(two.batches.size() == 2 && styleMesh(drawn, 16).batches.empty(), "double line, hidden below its zoom");
+            for (const auto& b : two.batches)
+                require(b.pass == 4 && b.argb == 0xfff3f3f3u && std::abs(b.halfWidthPt * 231 - 0.05f) < 1e-5f && std::abs(std::abs(b.sideOffset) * 231 - 0.1f) < 1e-5f &&
+                        std::abs(b.runPeriods - 0.75f * 231 / 3) < 1e-3f && b.stripe[3] == paint.stripe, "double line measures");
+            require(two.batches[0].sideOffset == -two.batches[1].sideOffset, "double line sides");
+            roundtrip(line, argv[3]);
             std::cout << "lanes: coloured by their own material, kept on disk\n";
             return 0;
         }

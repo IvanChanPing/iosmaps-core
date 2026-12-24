@@ -37,6 +37,9 @@ struct DrawBatch {
     // Line / LineCover: dash period in points (PID 300 equal on/off, mesh.cpp styleMesh); 0 = solid. The renderer turns it
     // into the map.frag stripe along tile x (exact for east-west lines such as the globe latitude lines; OURS).
     float dashPeriodPt = 0;
+    // Lane lines of the street detail (kind 2, mesh.cpp): dash periods over the whole length of the line's Apple mesh, 0 = solid (map.vert turns
+    // the distance stored per vertex into the map.frag stripe), and the sideways shift of each half of a double line, in tile units.
+    float runPeriods = 0, sideOffset = 0;
 };
 struct SceneGeometry {
     std::vector<float> vertices;

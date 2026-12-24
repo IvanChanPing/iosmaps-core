@@ -42,6 +42,7 @@ struct Material {
     float alpha = 1;
     int zIndex = 0;
     bool visible = true;     // key 11 (see header: inferred)
+    float width = 0.2f;      // key 10: line width in metres, 0.2 when the file has none (VectorKit layoutRibbons 0x1b6aae4ec)
     bool tinted = false;
     std::array<std::array<float, 3>, 4> tint{};   // hot, cold, wet, dry: dHue deg, dSat, dVal
     bool ramp = false;

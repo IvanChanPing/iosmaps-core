@@ -220,7 +220,7 @@ std::vector<SurfaceMesh> read_surface_meshes(const std::uint8_t* data, std::size
                     if (km >= poly_first.size()) continue;
                     std::size_t pstart = 0;
                     for (std::size_t sidx = 0; sidx < poly_first[km]; ++sidx) pstart += std::size_t(poly.strip_len[sidx]);
-                    SurfaceMesh s; s.attributes = materials[mat]; s.z_div = zDiv;
+                    SurfaceMesh s; s.attributes = materials[mat]; s.z_div = zDiv; s.material_id = materialIds[mat];
                     for (int j = 0; j < poly.strips_per_mesh[km]; ++j) {
                         const std::size_t sidx = poly_first[km] + std::size_t(j);
                         if (sidx >= poly.strip_len.size()) break;

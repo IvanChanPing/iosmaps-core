@@ -103,6 +103,12 @@ void pushVertex(TileMesh& m, float x, float y, float nx, float ny) {
 void pushHeight(TileMesh& m, float metres, float side = 0) {
     m.heights.push_back(q16(metres / m.heightMetres)); m.heights.push_back(q16(side / kOffsetRange));
 }
+// Lane lines: the second number holds the distance along the line instead, along = 0..1 of the length of its Apple mesh, sign = side of the line
+// (+ left, - right). map.vert takes both apart again.
+void pushAlong(TileMesh& m, float metres, float along, int side) {
+    m.heights.push_back(q16(metres / m.heightMetres));
+    m.heights.push_back(static_cast<std::int16_t>(side * (1 + std::lrint(std::clamp(along, 0.f, 1.f) * (kQ - 1)))));
+}
 
 // Distinct attribute lists + style resolution cache for one build.
 struct Interner {
@@ -166,7 +172,7 @@ std::shared_ptr<MeshStyle> newStyle(std::uint8_t kind, std::shared_ptr<const sty
 
 void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, const style::Sheet& sheet,
                         int orderZoom, Interner& interner, TileMesh& evidence,
-                        std::uint32_t ground = 0, std::uint32_t requireKey = 0, std::uint32_t excludeKey = 0);
+                        std::uint32_t ground = 0, std::uint32_t requireKey = 0, std::uint32_t excludeKey = 0, const std::vector<float>* along = nullptr);
 
 // Purpose: port NativeMapGeometry::roadAnchor's longest source path into compact retained label data.
 // Invocation: base/road builders before finishMesh; same worker and same attribute interner as geometry.
@@ -473,15 +479,17 @@ TileMesh buildAreaMesh(const VectorTile& base, std::shared_ptr<const style::Shee
 namespace {
 // One line (xy pairs, pz = metres per point or null) as two vertices per point with miter joins; repeated points are dropped.
 // Transit only: offset = points to the right per point (needs pz), ends = cut direction at the start and the end (0, 0 = square).
+// Lane lines only: along = distance per point (needs pz, pushAlong).
 void appendStroke(TileMesh& m, const float* p, const float* pz, std::uint32_t count, std::vector<float>& pts, std::vector<float>& nrm,
-                  std::vector<float>& zs, const float* offset = nullptr, const float* ends = nullptr) {
+                  std::vector<float>& zs, const float* offset = nullptr, const float* ends = nullptr, const float* along = nullptr) {
     pts.clear(); zs.clear();
-    std::vector<float> side;
+    std::vector<float> side, run;
     for (std::uint32_t i = 0; i < count; ++i) {   // drop repeated points (zero-length segments)
         if (pts.size() >= 2 && pts[pts.size() - 2] == p[2 * i] && pts.back() == p[2 * i + 1]) continue;
         pts.push_back(p[2 * i]); pts.push_back(p[2 * i + 1]);
         if (pz) zs.push_back(pz[i]);
         if (offset) side.push_back(offset[i]);
+        if (along) run.push_back(along[i]);
     }
     const std::size_t n = pts.size() / 2;
     if (n < 2) return;
@@ -512,9 +520,11 @@ void appendStroke(TileMesh& m, const float* p, const float* pz, std::uint32_t co
         }
         const float o = offset ? side[i] : 0;   // + = right: the left vertex moves in, the right one out
         pushVertex(m, pts[2 * i], pts[2 * i + 1], mx, my);
-        if (pz) pushHeight(m, zs[i], -o);
+        if (along) pushAlong(m, zs[i], run[i], 1);
+        else if (pz) pushHeight(m, zs[i], -o);
         pushVertex(m, pts[2 * i], pts[2 * i + 1], -mx, -my);
-        if (pz) pushHeight(m, zs[i], o);
+        if (along) pushAlong(m, zs[i], run[i], -1);
+        else if (pz) pushHeight(m, zs[i], o);
     }
     for (std::uint32_t i = 0; i + 1 < n; ++i) {
         const std::uint32_t a = first + 2 * i;   // a = left, a+1 = right, a+2 / a+3 = next point
@@ -528,7 +538,7 @@ void appendStroke(TileMesh& m, const float* p, const float* pz, std::uint32_t co
 // Verification: mesh_check compares immutable triangles and mixed-kind disk reloads on Actions.
 void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, const style::Sheet& sheet,
                         int orderZoom, Interner& interner, TileMesh& evidence,
-                        std::uint32_t ground, std::uint32_t requireKey, std::uint32_t excludeKey) {
+                        std::uint32_t ground, std::uint32_t requireKey, std::uint32_t excludeKey, const std::vector<float>* along) {
     const auto shapes = shapesByFeature(layer);
     // zs: per-point street-ground metres when layer.z is given (style-58 lanes, style-66 roads) AND the builder set
     // m.heightMetres (detail / DaVinci roads); the base and style-20 road builders keep no heights.
@@ -542,7 +552,7 @@ void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, con
             const auto& r = layer.shapes[s];
             const float* p = layer.xy.data() + 2 * std::size_t{r.start};
             const float* pz = withHeights ? layer.z.data() + r.start : nullptr;
-            appendStroke(m, p, pz, r.count, pts, nrm, zs);
+            appendStroke(m, p, pz, r.count, pts, nrm, zs, nullptr, nullptr, along && pz ? along->data() + r.start : nullptr);
         }
         f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
         if (f.indexCount) st.features.push_back(f);
@@ -666,6 +676,8 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
     st->tileMetres = static_cast<float>(tileMetres);
     ShapeLayer lanes;
     lanes.attrs.emplace_back();
+    std::vector<std::uint64_t> laneMaterial(1);   // per entry of lanes.attrs: Apple's material and the length of the line mesh in tile units
+    std::vector<float> laneLength(1), laneAlong;  // laneAlong: per point, 0..1 of that length
     std::vector<float> positions;
     for (const auto& s : surfaces) {
         if (s.triangles.size() % 6) throw style::StyleError("detail: incomplete triangle");
@@ -697,14 +709,25 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         const bool crosswalk = material && *material == 11;
         if (!s.lines.empty()) {
             lanes.attrs.push_back(attrs);
+            // Dashes: VectorKit BuildRibbons (0x1b68c7834) starts at 0 for each line mesh, adds the straight 3D length from point to point and
+            // carries on over the gaps between its lines. (It keeps that number as a 16-bit float; ours is finer.)
+            const auto firstPoint = laneAlong.size();
+            double run = 0;
             for (std::size_t j = 0; j < s.lines.size(); ++j) {
                 const auto& line = s.lines[j];
                 lanes.shapes.push_back({static_cast<std::uint32_t>(lanes.xy.size() / 2), static_cast<std::uint32_t>(line.size() / 2)});
                 lanes.shapeAttrs.push_back(static_cast<std::uint32_t>(lanes.attrs.size() - 1));
                 lanes.xy.insert(lanes.xy.end(), line.begin(), line.end());
                 const bool hasZ = j < s.line_z.size() && s.line_z[j].size() * 2 == line.size();
-                for (std::size_t k = 0; k < line.size() / 2; ++k) lanes.z.push_back(hasZ ? s.line_z[j][k] * s.z_div : 0.f);
+                for (std::size_t k = 0; k < line.size() / 2; ++k) {
+                    lanes.z.push_back(hasZ ? s.line_z[j][k] * s.z_div : 0.f);
+                    if (k) run += std::hypot(double(line[2 * k]) - line[2 * k - 2], double(line[2 * k + 1]) - line[2 * k - 1],
+                                             hasZ ? double(s.line_z[j][k]) - s.line_z[j][k - 1] : 0.);
+                    laneAlong.push_back(static_cast<float>(run));
+                }
             }
+            if (run > 0) for (auto k = firstPoint; k < laneAlong.size(); ++k) laneAlong[k] = static_cast<float>(laneAlong[k] / run);
+            laneMaterial.push_back(s.material_id); laneLength.push_back(static_cast<float>(run));
         }
         if (s.triangles.empty()) continue;
         ++m.featuresIn;
@@ -741,9 +764,11 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         st->stripes.push_back(stripe);
         m.rings += f.rings;
     }
-    appendRoadGeometry(m, *st, lanes, *sheet, orderZoom, interner, m);
-    st->stripes.resize(st->features.size());
-    st->materials.resize(st->features.size());
+    appendRoadGeometry(m, *st, lanes, *sheet, orderZoom, interner, m, 0, 0, 0, &laneAlong);
+    for (std::size_t i = st->materials.size(); i < st->features.size(); ++i) {   // the lines: f.source = their entry in lanes.attrs
+        st->materials.push_back(laneMaterial[st->features[i].source]);
+        st->stripes.push_back({laneLength[st->features[i].source], 0, 0, 0});
+    }
     if (m.heights.size() != 2 * m.vertices.size()) throw style::StyleError("detail: height per vertex");
     if (!m.indices.empty()) {
         // Merge only vertices equal in BOTH streams: a raised deck and the street under it share XY, not height.
@@ -905,8 +930,9 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
     if (mesh.kind == 2) {
         // Purpose: reproduce MapFlatLayers' flat detail passes without its per-frame style/geometry work.
         // Contract: terrain below base, land cover above base but below roads, then surfaces, lanes, crosswalks;
-        // native PID104 sorts only within its semantic pass. PINEMarkingColor
-        // attr101 selects the retained Apple palette (the lane PID92 is a placeholder), width PID94 is in metres.
+        // native PID104 sorts only within its semantic pass. A lane line takes colour, width, dashes and doubling from its own Apple material
+        // (layoutRibbons 0x1b6aae4ec: the stylesheet counts only for a line without one); if that file cannot be read, PINEMarkingColor
+        // attr101 selects the retained palette (the lane PID92 is a placeholder) and width PID94 is in metres.
         // Crosswalk white/1:1 affine stripe matches the existing flat reference; DvMt textures/3D are separate work.
         // Verification: detail_check exercises all passes, width units, mappings and identical post-cache batches.
         constexpr std::uint32_t paint[] = {0, 0xfffffb00u, 0xfff0f0f0u, 0xff0096ffu, 0xffff2600u, 0xff9437ffu};
@@ -920,7 +946,7 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
             float half = 0;
             std::uint8_t pass = 3;
             // Owner 2026-12-24: every street area takes the colour of its own Apple material (streetPaint); the stylesheet's is the spare one.
-            const auto own = f.rings && i < mesh.materials.size() ? mesh.streetPaint.find(mesh.materials[i]) : mesh.streetPaint.end();
+            const auto own = i < mesh.materials.size() ? mesh.streetPaint.find(mesh.materials[i]) : mesh.streetPaint.end();
             const bool painted = own != mesh.streetPaint.end();
             const auto at = std::size_t(std::clamp(zoom, 0, 23));
             const std::uint32_t paintColor = painted ? own->second.argb[std::size_t(look)][at] : 0;
@@ -928,7 +954,13 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
             else if (f.style >= 0) {
                 const auto& value = resolve(f);
                 order = value.integer(style::kOrder);
-                if (!f.rings) {
+                if (!f.rings && painted) {
+                    color = paintColor;
+                    order = own->second.order[std::size_t(look)][at];
+                    half = own->second.width[std::size_t(look)][at] / (2 * mesh.tileMetres);
+                    pass = 4;
+                    if (!(half > 0)) color = 0;
+                } else if (!f.rings) {
                     float width = 0;
                     value.number(style::kWidth, width);
                     if (marking && *marking < sizeof paint / sizeof *paint) color = paint[*marking];
@@ -955,9 +987,19 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
             }
             if (!visible(color)) { ++out.invisible; continue; }
             DrawBatch b{DrawBatch::Kind::Line, f.firstIndex, f.indexCount, color, half, order, pass};
-            b.stripe = mesh.stripes[i];
+            if (f.rings) b.stripe = mesh.stripes[i];
             if (b.stripe[3] != 0) b.stripe[3] = painted ? own->second.stripe : crosswalk ? 0.5f : 0.f;   // painted share, 0 = plain
             b.widthInTileUnits = !f.rings;
+            if (!f.rings && painted) {
+                // The picture lies across the width and repeats every width * height / width-of-picture along the line (ribbon_vertex vScale).
+                const auto& p = own->second;
+                if (p.stripe > 0 && p.repeat > 0) { b.stripe[3] = p.stripe; b.runPeriods = mesh.stripes[i][0] / (2 * half * p.repeat); }
+                if (p.twin) {   // Apple's double-line pictures: a third painted, a third empty, a third painted
+                    b.halfWidthPt = half / 3; b.sideOffset = -half * 2 / 3;
+                    out.batches.push_back(b);
+                    b.sideOffset = -b.sideOffset;
+                }
+            }
             if ((color >> 24) != 255 && !painted) {   // a material area's triangles never overlap: drawn once, no mask
                 auto mask = b; mask.kind = DrawBatch::Kind::LineMask; mask.argb = 0;
                 out.batches.push_back(mask);
@@ -1086,7 +1128,7 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 13;  // 13 (2026-12-24): street detail (kind 2) keeps the stripe mapping of painted marks; 12: each area's material number; version 10 and 11 files of the other kinds still read
+constexpr std::uint32_t kVersion = 14;  // 14 (2026-12-24): lane lines (kind 2) keep their material and the distance along the line; 13 (2026-12-24): street detail (kind 2) keeps the stripe mapping of painted marks; 12: each area's material number; version 10 and 11 files of the other kinds still read
                                          // 11 (2026-12-23): base tiles (kind 0) keep the areas only Transit shows; version-10 files of every other kind still read
                                          // 10 (2026-12-21): 512ccab (reverted) gave many tiles the same downloaded bytes; every cache < 10 may hold a wrong tile
                                          // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
@@ -1261,7 +1303,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 12 && h.kind != 2) && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 13 && h.kind != 2) && !(h.version == 12 && h.kind != 2) && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.version < 10) { error = "cache before v10 (512ccab era: may hold another tile's data)"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
