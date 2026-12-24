@@ -392,7 +392,8 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             const auto at = [](float v, float scale, float middle) { return std::int16_t(std::lround(std::clamp((v - middle) / scale, -1.f, 1.f) * 32767)); };
             MeshLabel label;
             label.text = std::move(n.text); label.point = 1;
-            for (const auto& [k, v] : n.attrs) { if (k == 6) label.type = v; if (k == 10) label.rank = v; }
+            // 85 = Apple's LabelMinZoom: zoomed out only the big stations are named, the others are just a dot.
+            for (const auto& [k, v] : n.attrs) { if (k == 6) label.type = v; if (k == 10) label.rank = v; if (k == 85) label.minZoom = v; }
             label.attrs = std::uint32_t(own->attrs.size());
             label.style = own->sheet->match(n.attrs);
             own->attrs.push_back(std::move(n.attrs)); own->roadClass.push_back(0);
