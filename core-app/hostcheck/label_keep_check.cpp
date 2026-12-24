@@ -59,6 +59,35 @@ int main() {
         std::cout << "letters off their street, worst: " << worstOld << " px pinned to the start of the line, " << worstNew << " px pinned to the name\n";
         require(worstOld > 30, "the old way no longer shows the fault: this check proves nothing");
         require(worstNew < 3, "a street name leaves its street while the map zooms or turns");
+        // 200 layouts during a slow zoom, as VkLabels::layout: the name keeps its spot. The way of build 149 (the middle letter is kept, the text is
+        // centred there) is measured next to it and must creep.
+        for (const double pitch : {0., .5}) {
+            const auto nowAt = [&](int i) { return viewAt(40.7395, -73.9868, 15.2 + i * .003, .25, pitch); };
+            const auto groundAt = [&](const std::vector<std::array<float, 2>>& line, float x, float y) {
+                std::array<double, 2> out{}; float best = 1e9f;
+                for (std::size_t i = 1; i < line.size(); ++i) {
+                    const float dx = line[i][0] - line[i-1][0], dy = line[i][1] - line[i-1][1];
+                    const float f = std::clamp(((x - line[i-1][0]) * dx + (y - line[i-1][1]) * dy) / (dx * dx + dy * dy), 0.f, 1.f), away = std::hypot(line[i-1][0] + dx * f - x, line[i-1][1] + dy * f - y);
+                    if (away < best) { best = away; out = {street[i-1][0] + (street[i][0] - street[i-1][0]) * f, street[i-1][1] + (street[i][1] - street[i-1][1]) * f}; }
+                }
+                return out;
+            };
+            const auto line0 = lineIn(nowAt(0)); const auto c0 = pointOnRoad(line0, .5f);
+            const auto home = groundAt(line0, c0[0], c0[1]); auto creeping = home;
+            float off = 0, creep = 0;
+            for (int i = 0; i < 200; ++i) {
+                const auto view = nowAt(i); const auto line = lineIn(view); const At want = on(view, home[0], home[1]);
+                const auto place = pointOnRoad(line, nearestOnRoad(line, want.x, want.y).fraction);
+                off = std::max(off, std::hypot(place[0] - want.x, place[1] - want.y));
+                const At was = on(view, creeping[0], creeping[1]); std::vector<Letter> old;
+                if (!roadLetters(line, cuts, 1.2f, old, nearestOnRoad(line, was.x, was.y).fraction)) break;
+                creeping = groundAt(line, old[old.size() / 2].x, old[old.size() / 2].y);
+                const At now = on(view, creeping[0], creeping[1]); creep = std::max(creep, std::hypot(now.x - want.x, now.y - want.y));
+            }
+            std::cout << "200 layouts while zooming: name moves " << off << " px along its street, " << creep << " px the way of build 149\n";
+            require(creep > 60, "the old way no longer creeps: this check proves nothing");
+            require(off < 1, "a street name creeps along its street while zooming");
+        }
         // The same camera changes nothing.
         const auto same = moveLabel(300, 700, 300, 700, 0, W, H, W, H);
         require(std::abs(same.m[0] - 1) + std::abs(same.m[1]) + std::abs(same.m[2]) + std::abs(same.m[3] - 1) + std::abs(same.t[0]) + std::abs(same.t[1]) < 1e-4f, "a label moved without a camera change");

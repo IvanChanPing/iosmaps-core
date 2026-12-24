@@ -61,6 +61,18 @@ inline RoadSpot nearestOnRoad(const std::vector<std::array<float,2>>& path,float
     out.away=best<0?0:best;out.fraction=out.length>0?at/out.length:0;
     return out;
 }
+// The point at that fraction of a road line. A name's kept place is the middle of its TEXT: keeping its middle letter instead moved a name of
+// an even number of letters by half a letter at every layout (owner 2026-12-24 "they go back and forth really fast").
+inline std::array<float,2> pointOnRoad(const std::vector<std::array<float,2>>& path,float fraction) {
+    float total=0;for(std::size_t i=1;i<path.size();++i)total+=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);
+    float left=total*fraction;
+    for(std::size_t i=1;i<path.size();++i){
+        const float dx=path[i][0]-path[i-1][0],dy=path[i][1]-path[i-1][1],len=std::hypot(dx,dy);
+        if(len>0&&left<=len)return {path[i-1][0]+dx*left/len,path[i-1][1]+dy*left/len};
+        left-=len;
+    }
+    return path.empty()?std::array<float,2>{}:path.back();
+}
 // Purpose: draw a label that was laid out for an older picture (pixels ow x oh) in this one (w x h): its anchor goes from (ax, ay) to
 // (bx, by) and it turns by `angle` around it, at the same size. Result: clip = m * old clip + t, m row by row.
 // Invocation: VkLabels::draw for street names on a turned or tilted map. Verification: hostcheck/label_keep_check.cpp.

@@ -62,11 +62,13 @@ internal class MapSurface(context: Context,private val firstMapReady: () -> Unit
         super.onAttachedToWindow() // registers SurfaceView's surface-creation pre-draw before our draw gate
         frameReady = false
         observer = viewTreeObserver.also { it.addOnPreDrawListener(beforeWindowDraw) }
+        displays.registerDisplayListener(displayChanged, null)
     }
 
     override fun onDetachedFromWindow() {
         ++generation
         frameReady = false
+        displays.unregisterDisplayListener(displayChanged)
         observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(beforeWindowDraw)
         observer = null
         super.onDetachedFromWindow()
@@ -76,9 +78,28 @@ internal class MapSurface(context: Context,private val firstMapReady: () -> Unit
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         NativeCore.surface(holder.surface, width, height)
+        atMost90()
+    }
+
+    // At most 90 pictures a second (owner 2026-12-24); a phone that runs at 60 stays at 60. The display can change its rate at any time.
+    private var asked: android.view.Surface? = null
+    private fun atMost90() {
+        val rate = display?.refreshRate ?: return
+        val surface = holder.surface
+        if (rate < 91f || !surface.isValid || asked === surface) return
+        asked = surface
+        surface.setFrameRate(90f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+        NativeCore.log("display runs at $rate Hz, map asks for 90")
+    }
+    private val displays = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+    private val displayChanged = object : android.hardware.display.DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) = Unit
+        override fun onDisplayRemoved(id: Int) = Unit
+        override fun onDisplayChanged(id: Int) { if (id == display?.displayId) atMost90() }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        asked = null
         ++generation
         frameReady = false
         NativeCore.surfaceGone() // Android requires the renderer's actual release before this callback returns
