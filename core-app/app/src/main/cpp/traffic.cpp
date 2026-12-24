@@ -66,7 +66,7 @@ std::vector<StrokeRun> runs(const Strokes& strokes) {
     for (auto& [key, g] : groups) out.push_back(std::move(g));
     return out;
 }
-StyledTile style(const MeshStyle& mesh, int zoom) {
+static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom) {
     StyledTile out;
     out.features = mesh.features.size();
     std::uint32_t order = 0;
@@ -78,9 +78,11 @@ StyledTile style(const MeshStyle& mesh, int zoom) {
         ++order;
         if (!argb || !f.indexCount) { ++out.invisible; continue; }
         out.batches.push_back({DrawBatch::Kind::Line, f.firstIndex, f.indexCount, argb, width / 2, order, 7});
+        out.batches.back().once = true;
     }
     return out;
 }
+StyledTile style(const MeshStyle& mesh, int zoom) { return styleAround(std::clamp(zoom, 0, 23), [&](int z, bool) { return styleAtZoom(mesh, z); }); }
 std::vector<TrafficIncident> incidents(const std::vector<std::uint8_t>& live, const TileKey& key, const style::Sheet& sheet, bool& readable) {
     const TrafficIncidentIn* all = nullptr;
     const std::uint32_t* lengths = nullptr;

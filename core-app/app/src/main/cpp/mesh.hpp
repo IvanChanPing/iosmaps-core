@@ -265,13 +265,20 @@ struct StyledTile {
 };
 // Areas: per visible feature one Fill batch (its own triangles, no stencil), stable-sorted by order.
 // Lines in either source: casing pass then fill pass; opaque features with the same look and adjacent ranges share one batch;
-// translucent ones get LineMask + LineCover over the same range.
+// see-through ones blend once (DrawBatch::once). The looks one style zoom below and above come along (joinZooms).
 // transit: the look of the whole map in Map Modes > Transit. iOS: map type 8 sets client attribute 65549 = 2 (VKMapView
 // _applyMapDisplayStyle 0x1b674dba0) and the map is in the Muted emphasis (65605 = 0; water in the simulator's Transit map, 2026-12-23).
 // Navigation (owner 2026-12-24, switch "Navigation Colors"): iOS sets MapMode 65536 = 3 (DaVinciNavigationMapEngineMode::didBecomeActive
 // 0x1b75e40fc) with emphasis 65605 = 1. Here it changes the street detail (green areas) and the raised buildings; roads, water and names stay (why: styleMesh).
 inline constexpr int kLookBrowse = 0, kLookTransit = 1, kLookNav = 2;
 StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look = kLookBrowse);
+// The looks of one tile at three whole style zooms as one list, for fading between them (scene.hpp lookAt). `now` gives the order and the counts.
+StyledTile joinZooms(StyledTile below, StyledTile now, StyledTile above);
+template <class Style> StyledTile styleAround(int zoom, Style&& at) {
+    StyledTile now = at(zoom, true);
+    StyledTile below = zoom > 0 ? at(zoom - 1, false) : now, above = zoom < 23 ? at(zoom + 1, false) : now;
+    return joinZooms(std::move(below), std::move(now), std::move(above));
+}
 style::Attrs transitLook(style::Attrs attrs);   // a feature's attributes in Transit
 style::Attrs lookAttrs(style::Attrs attrs, int look);
 // A painted lane area of the street detail: attribute 100 = 18 (PavementArea) with marking colour 101 = 1. Bus lanes, bike lanes and others share

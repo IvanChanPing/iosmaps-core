@@ -6,6 +6,8 @@
 // Slice 2: colours, widths and draw order come from Apple's stylesheet (style.hpp); see buildStyledScene.
 #include "style.hpp"
 #include "vmp4.hpp"
+#include <cmath>
+#include <algorithm>
 #include <array>
 #include <string>
 #include <cstdint>
@@ -40,7 +42,35 @@ struct DrawBatch {
     // Lane lines of the street detail (kind 2, mesh.cpp): dash periods over the whole length of the line's Apple mesh, 0 = solid (map.vert turns
     // the distance stored per vertex into the map.frag stripe), and the sideways shift of each half of a double line, in tile units.
     float runPeriods = 0, sideOffset = 0;
+    // Zooming (joinZooms, mesh.cpp): `paired` = the look one whole style zoom below and above is known too; alpha 0 = not drawn at that zoom.
+    // Like Apple, widths follow the exact zoom between this one and the next (getRoadWidths 0x1b65216c8), and so do colours whose style says so
+    // (PID 108, RoadStyle::layout 0x1b6b8b168). Everything else would step at a whole zoom; it fades instead (owner 2026-12-24), see lookAt.
+    bool paired = false, zoomColour = false;
+    bool once = false;   // a line that must blend once per pixel when it is see-through (mask, then cover)
+    std::uint32_t argbPrev = 0, argbNext = 0;
+    float halfWidthNextPt = 0, sideOffsetNext = 0;
 };
+inline bool shows(std::uint32_t argb) { return argb >> 24 != 0; }
+inline std::uint32_t withAlpha(std::uint32_t argb, float share) { return (argb & 0xffffffu) | std::uint32_t(std::lround(float(argb >> 24) * share)) << 24; }
+// Between two colours. One that is only on one side comes in during the first half, or goes out during the second, so nothing gets paler half way.
+inline std::uint32_t mixColour(std::uint32_t from, std::uint32_t to, float t) {
+    if (!shows(from)) return withAlpha(to, std::min(1.f, 2 * t));
+    if (!shows(to)) return withAlpha(from, std::min(1.f, 2 - 2 * t));
+    std::uint32_t out = 0;
+    for (int s = 0; s < 32; s += 8) out |= std::uint32_t(std::lround(float(from >> s & 255) * (1 - t) + float(to >> s & 255) * t)) << s;
+    return out;
+}
+struct BatchLook { std::uint32_t argb; float half, side; };
+// step = -1..1: where the fade between whole style zooms is, from the zoom below (-1) over this one (0) to the one above (1).
+// part = 0..1: the exact zoom, from this whole style zoom to the next.
+inline BatchLook lookAt(const DrawBatch& b, float step, float part) {
+    if (!b.paired) return {b.argb, b.halfWidthPt, b.sideOffset};
+    const bool follow = b.zoomColour && shows(b.argb) && shows(b.argbNext);
+    const std::uint32_t here = follow ? mixColour(b.argb, b.argbNext, part) : b.argb;
+    const std::uint32_t argb = step == 0 ? here : step < 0 ? mixColour(b.zoomColour && shows(b.argbPrev) && shows(here) ? here : b.argbPrev, here, 1 + step)
+                                                           : mixColour(here, follow ? here : b.argbNext, step);
+    return {argb, b.halfWidthPt + (b.halfWidthNextPt - b.halfWidthPt) * part, b.sideOffset + (b.sideOffsetNext - b.sideOffset) * part};
+}
 struct SceneGeometry {
     std::vector<float> vertices;
     std::vector<DrawBatch> batches;

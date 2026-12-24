@@ -44,7 +44,7 @@ public:
     bool detachSurface(std::string& error);
     bool attachSurface(ANativeWindow* window, std::string& error);
     bool hasSurface() const { return swapchain_ != VK_NULL_HANDLE; }
-    bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||lookBusy_; }
+    bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||lookBusy_||styleBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
     // Looks of the map (mesh.hpp kLook...): a style key = style zoom + kLookKeys x look. from >= 0: tiles still show look `from`, moving to the
@@ -177,7 +177,7 @@ public:
         using Identity=TileId;
         TileId id;
         TileKey family,region; // joint selection identity and exact dyadic world clip
-        float opacity=1;
+        float opacity=1,opacityThin=1;   // for solid and for see-through paint (tile_fade.hpp)
         std::uint64_t paintStage=0;
         float transform[4];   // tile -> logical clip (camera.cpp tileTransform)
         bool clip;            // fallback ancestor: draw only inside `rect` (iOS fallback node for one missing tile)
@@ -236,6 +236,9 @@ private:
     bool labelRetry_=true,fadeWasActive_=false;
     bool markingsVisible_ = true; // render-owned display option; skips only style58 lane/crosswalk passes
     int lookFrom_ = -1; float lookMix_ = 1, navBuildings_ = 0; bool lookBusy_ = false, lookReady_ = false;   // setLook, each frame
+    // The whole style zoom the colours have faded to (-1 = none yet): moves to the camera's in kStyleSeconds and is never more than one behind.
+    static constexpr double kStyleSeconds = .5;
+    double styleAt_ = -1; bool styleBusy_ = false;
     std::vector<std::vector<DrawBatch>> mixed_;   // this frame's tiles between two looks
     bool buildings3d_ = false;    // 3D switch (core.cpp buildings3d), copied each frame
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -262,6 +265,7 @@ private:
     VkPipeline stencilPipe_ = VK_NULL_HANDLE, coverPipe_ = VK_NULL_HANDLE, linePipe_ = VK_NULL_HANDLE,
                groundDepthPipe_ = VK_NULL_HANDLE,   // linePipe_ + depth test/write: raised street ground (terrain-on step 4)
                lineMaskPipe_ = VK_NULL_HANDLE,solidPipe_ = VK_NULL_HANDLE,fadeSurfacePipe_ = VK_NULL_HANDLE,
+               fadeGroundPipe_ = VK_NULL_HANDLE, groundDepthOnlyPipe_ = VK_NULL_HANDLE, globeFadeSurfacePipe_ = VK_NULL_HANDLE,   // fade-claim with height test, its depth, on the globe
                solidGlobePipe_ = VK_NULL_HANDLE, solidGlobeDepthPipe_ = VK_NULL_HANDLE,   // items 11-13: buildings under the perspective camera
                globeGroundDepthPipe_ = VK_NULL_HANDLE;   // map_globe + depth test/write: raised ground, 3D-button view
     // Globe path (see setGlobe): own pipeline layout = map push block + one read-only storage buffer of tile records,

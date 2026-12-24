@@ -8,7 +8,7 @@
 using namespace iosmaps::core;
 struct Item {
     struct Identity { TileKey key;std::uint64_t revision=1;bool operator==(const Identity& o)const{return key==o.key&&revision==o.revision;} };
-    Identity id;TileKey family,region;float opacity=1;std::uint64_t paintStage=0;float transform[4]{},rect[4]{};bool clip=true;
+    Identity id;TileKey family,region;float opacity=1,opacityThin=1;std::uint64_t paintStage=0;float transform[4]{},rect[4]{};bool clip=true;
 };
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 Item source(TileKey key){Item item;item.id.key=item.family=item.region=key;return item;}
@@ -30,28 +30,37 @@ int main(){try{
     require(std::abs(nearEnd.p-.9f)<.0001f&&std::abs(nearEnd.alpha-.81f)<.0001f,"visible-to-hide progress clamp");
     label.target(false,16,1,totals);label.advance(0,16.399f,totals);require(label.state==LabelFade::State::Hiding,"zoom cutoff early");
     label.advance(0,16.401f,totals);require(label.alpha==0&&totals.zoomCuts==1,"own-zoom cutoff");
-    CameraState camera{.5,.5,4,1024,1024,1,false};
+    CameraState camera;camera.zoom=4;camera.widthPx=camera.heightPx=1024;
     const TileKey parent{3,4,4},child{4,8,8};camera.cx=4.5/8;camera.cy=4.5/8;
     TileFades<Item> tiles;auto coarse=source(parent),fine=source(child);
     tiles.select({coarse},camera,0,totals);tiles.advance(camera,.5);tiles.presented();
     const auto count=totals.tiles;tiles.select({coarse},camera,.6,totals);require(totals.tiles==count,"identical reupload restarted fade");
-    // iOS VectorKit has no time-based 2D tile fade: an admitted source is drawn at full opacity at once and the
-    // presented parent is no longer submitted where it is covered (it stays only where nothing covers it yet).
-    tiles.select({fine},camera,1,totals);tiles.advance(camera,1);
-    bool parentUnderChild=false,childFull=false;tiles.each([&](const Item& item){parentUnderChild|=item.id.key==parent&&item.region==child;
-        childFull|=item.id.key==child&&item.opacity==1;});
-    require(childFull&&!parentUnderChild,"child did not replace the covered parent at once");tiles.presented();
-    tiles.select({coarse},camera,1.3,totals);tiles.advance(camera,1.3);require(!tiles.active(),"tile clock stayed active");
-    tiles.each([&](const Item& item){require(item.id.key==parent&&item.opacity==1,"zoom-out kept covered child or faded the parent");});
+    // Owner 2026-12-24: the new tile comes in over the old one, then the old one goes; what both show is never paler than one full layer.
+    const auto run=[&](TileFades<Item>& t,const TileKey& in,const TileKey& out,const char* what){
+        float last=0;int frames=0;
+        for(;t.active()||!frames;++frames){t.advance(camera,1/60.);float a=0,b=0;
+            t.each([&](const Item& i){if(!tileContains(i.region,child))return;if(i.id.key==in)a=std::max(a,i.opacity);if(i.id.key==out)b=std::max(b,i.opacity);});
+            require(a>=last-1e-5f&&a-last<.09f,what);require(std::max(a,b)>.9999f,what);last=a;t.presented();require(frames<60,what);}
+        require(frames>=28&&frames<=32,"a tile fade is not half a second");};
+    tiles.advance(camera,.5);tiles.presented();
+    tiles.select({fine},camera,1,totals);run(tiles,child,parent,"zoom in jumped or let the background through");
+    unsigned left=0;tiles.each([&](const Item& i){left+=i.id.key==parent&&tileContains(i.region,child);});require(!left,"old tile stayed after the fade");
+    tiles.select({coarse},camera,1.3,totals);run(tiles,parent,child,"zoom out jumped or let the background through");
+    // Changing direction half way goes on from what is seen.
+    tiles.select({fine},camera,2,totals);for(int i=0;i<8;++i)tiles.advance(camera,1/60.);tiles.presented();
+    float seen=0;tiles.each([&](const Item& i){if(i.id.key==child)seen=i.opacity;});
+    tiles.select({coarse},camera,2.2,totals);tiles.advance(camera,1/60.);float now=0;bool whole=false;
+    tiles.each([&](const Item& i){if(i.id.key==child)now=i.opacity;whole|=i.id.key==parent&&i.region==child&&i.opacity==1;});
+    require(whole&&std::abs(now-seen)<.09f,"a change of direction jumped");
     // Continuing a still-fading parent under a split clip must not submit that parent twice there.
-    TileFades<Item> split;split.select({coarse},camera,0,totals);split.advance(camera,.25);split.presented();
-    auto remaining=coarse;remaining.region={4,9,8};split.select({remaining,fine},camera,.25,totals);split.advance(camera,.3);
+    TileFades<Item> split;split.select({coarse},camera,0,totals);split.advance(camera,1/60.);split.presented();
+    auto remaining=coarse;remaining.region={4,9,8};split.select({remaining,fine},camera,.25,totals);split.advance(camera,1/60.);
     unsigned retainedCopies=0;split.each([&](const Item& item){if(item.id.key==parent&&item.region==remaining.region)++retainedCopies;});
     require(retainedCopies==1,"continued parent duplicated inside split clip");
     // A changed member set (3D source arrival) is a new joint family even when base IDs are unchanged.
     TileFades<Item> changed;changed.select({coarse},camera,0,totals);changed.advance(camera,.5);changed.presented();
     auto building=fine;building.family=parent;
-    changed.select({coarse,building},camera,1,totals);changed.advance(camera,1.25);
+    changed.select({coarse,building},camera,1,totals);changed.advance(camera,1/60.);
     bool base=false;changed.each([&](const Item& item){base|=item.id.key==parent&&item.opacity==1;});
     require(base,"changed family blanked its unchanged base layer");
     // Satellite mode: an empty selection keeps every presented piece (nothing covers it); the renderer then clears the
@@ -63,5 +72,5 @@ int main(){try{
     require(kept==0&&satellite.size()==0,"clear() left a map piece over the satellite imagery");satellite.presented();
     satellite.select({coarse},camera,2,totals);satellite.advance(camera,2);kept=0;
     satellite.each([&](const Item& item){kept+=item.id.key==parent&&item.opacity==1;});require(kept==1,"map did not return after clear()");
-    std::cout<<"production fades: clamps, easing, reversals, zoom cutoff, instant tile arrival, identical source, retained refinement/coarsening passed\n";return 0;
+    std::cout<<"production fades: clamps, easing, reversals, zoom cutoff, half-second tile change, identical source, retained refinement/coarsening passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -171,7 +171,7 @@ void colorOf(std::uint32_t argb, float out[4]) {
 }
 }  // namespace
 
-struct VkRenderer::Live { const GpuTile* tile;const DrawItem* item;VkRect2D scissor;const std::vector<DrawBatch>* batches;const DrawCullingGrid* visibility; };
+struct VkRenderer::Live { const GpuTile* tile;const DrawItem* item;VkRect2D scissor;const std::vector<DrawBatch>* batches;const DrawCullingGrid* visibility;float step,part; };   // step, part: scene.hpp lookAt
 VkRenderer::VkRenderer(ANativeWindow*window,FadeTotals& fades):window_(window),fades_(fades){}
 
 // Purpose: retire the render session. Invocation: render-owner destruction.
@@ -191,7 +191,7 @@ VkRenderer::~VkRenderer() {
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
         tiles_.clear();
         destroyRetired(true);   // after vkDeviceWaitIdle: nothing is in flight
-        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, groundDepthPipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,solidGlobeDepthPipe_,fadeSurfacePipe_,
+        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, groundDepthPipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,solidGlobeDepthPipe_,fadeSurfacePipe_,fadeGroundPipe_,groundDepthOnlyPipe_,globeFadeSurfacePipe_,
                              globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeGroundDepthPipe_, globeBasePipe_,
                              skyAtmoPipe_, skyStarsPipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
         if (skyLayout_) vkDestroyPipelineLayout(device_, skyLayout_, nullptr);
@@ -591,7 +591,9 @@ bool VkRenderer::createPipelines(std::string& error) {
         if(mode==4||mode==7){dss.depthTestEnable=VK_TRUE;dss.depthWriteEnable=VK_TRUE;dss.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;}
         // Mode 6 = mode 2 (opaque line/fill) + depth test LessEqual + write: the raised street ground (terrain-on step 4).
         // iOS draws its opaque style-58/79 ground depth-tested LessEqual with depth writes (0x1b7516668, Codex seam note).
-        if(mode==6){dss.depthTestEnable=VK_TRUE;dss.depthWriteEnable=VK_TRUE;dss.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;}
+        // Mode 8 = the depth of mode 6 without colour, mode 9 = mode 5 on top of it: a fading street ground shows its upper bridges only, once.
+        if(mode==9){dss.depthTestEnable=VK_TRUE;dss.depthWriteEnable=VK_FALSE;dss.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;}
+        if(mode==6||mode==8){dss.depthTestEnable=VK_TRUE;dss.depthWriteEnable=VK_TRUE;dss.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;}
         VkStencilOpState s{}; s.compareMask = 0xff; s.writeMask = 0xff; s.reference = 0;
         s.failOp = VK_STENCIL_OP_KEEP; s.depthFailOp = VK_STENCIL_OP_KEEP;
         if (mode == 0) {
@@ -609,13 +611,13 @@ bool VkRenderer::createPipelines(std::string& error) {
             dss.front = dss.back = s;
         }
         VkPipelineColorBlendAttachmentState blend{};
-        if(mode==5)claimFadeSample(dss);
-        blend.colorWriteMask = mode == 0 || mode == 3 || mode == 7 ? 0 :   // 7 = buildings, depth only
+        if(mode==5||mode==9)claimFadeSample(dss);
+        blend.colorWriteMask = mode == 0 || mode == 3 || mode == 7 || mode == 8 ? 0 :   // 7 = buildings, depth only
              (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
         // Apple's style colours carry alpha (state borders #b3009e at 70 %, casing 35 %): standard "over" blending.
         // Without it Vulkan writes the colour unmodified (run 48599350941: opaque magenta border). UNORM swapchain = blend in
         // encoded sRGB values. Shader output is straight RGBA; alpha itself uses ONE, preserving opaque destination alpha.
-        if (mode == 1 || mode == 2 || mode == 4 || mode == 5 || mode == 6) {
+        if (mode == 1 || mode == 2 || mode == 4 || mode == 5 || mode == 6 || mode == 9) {
             blend.blendEnable = VK_TRUE;
             blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
             blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -637,12 +639,15 @@ bool VkRenderer::createPipelines(std::string& error) {
     if (r == VK_SUCCESS) r = make(6, &groundDepthPipe_);
     if (r == VK_SUCCESS) r = make(3, &lineMaskPipe_);
     if (r == VK_SUCCESS) r = make(5, &fadeSurfacePipe_);
+    if (r == VK_SUCCESS) r = make(8, &groundDepthOnlyPipe_);
+    if (r == VK_SUCCESS) r = make(9, &fadeGroundPipe_);
     // Globe variants: identical stencil/blend states, map_globe.vert + map.frag, globe layout (storage buffer of records).
     stages[0].module = modules.m[4]; pipeLayout = globeLayout_;
     if (r == VK_SUCCESS) r = make(0, &globeStencilPipe_);
     if (r == VK_SUCCESS) r = make(1, &globeCoverPipe_);
     if (r == VK_SUCCESS) r = make(2, &globeLinePipe_);
     if (r == VK_SUCCESS) r = make(3, &globeLineMaskPipe_);
+    if (r == VK_SUCCESS) r = make(5, &globeFadeSurfacePipe_);
     // Terrain-on step 4 in the 3D-button view: raised street ground written to depth (LessEqual + write) with real
     // perspective z (map_globe.vert extra.x), so solid_globe buildings behind decks are hidden.
     if (r == VK_SUCCESS) r = make(6, &globeGroundDepthPipe_);
@@ -1207,27 +1212,27 @@ float VkRenderer::GroundSampler::at(double lat, double lon) const {
 }
 
 // Batches between two looks of the same geometry: shared shapes move from their old colour and width to the new ones, shapes only one look has
-// fade out or in. Old-only batches go first and pairs (mask + cover) stay neighbours, as the draw code needs.
+// fade out or in. Old-only batches go first.
 static void mixBatches(const std::vector<DrawBatch>& a, const std::vector<DrawBatch>& b, float t, std::vector<DrawBatch>& out) {
     const auto key = [](const DrawBatch& d) { return std::uint64_t(d.first) << 16 | std::uint64_t(d.pass) << 8 | (d.sideOffset < 0 ? 128u : 0u) | std::uint64_t(d.kind); };
-    const auto alpha = [](std::uint32_t c, float f) { return (c & 0xffffffu) | std::uint32_t(std::lround(float(c >> 24) * f)) << 24; };
+    const auto fade = [](DrawBatch& d, float f) { d.argb = withAlpha(d.argb, f); d.argbPrev = withAlpha(d.argbPrev, f); d.argbNext = withAlpha(d.argbNext, f); };
     std::unordered_map<std::uint64_t, const DrawBatch*> old; old.reserve(a.size());
     for (const auto& d : a) old.emplace(key(d), &d);
     out.clear(); out.reserve(a.size() + b.size());
     std::vector<DrawBatch> fresh; fresh.reserve(b.size());
     for (DrawBatch d : b) {
         const auto it = old.find(key(d));
-        if (it == old.end()) d.argb = alpha(d.argb, t);
+        if (it == old.end()) fade(d, t);
         else {
-            std::uint32_t c = 0;
-            for (int s = 0; s < 32; s += 8) c |= std::uint32_t(std::lround(float(it->second->argb >> s & 255) * (1 - t) + float(d.argb >> s & 255) * t)) << s;
-            d.argb = c; d.halfWidthPt = it->second->halfWidthPt * (1 - t) + d.halfWidthPt * t;
-            d.sideOffset = it->second->sideOffset * (1 - t) + d.sideOffset * t;
+            const DrawBatch& o = *it->second;
+            d.argb = mixColour(o.argb, d.argb, t); d.argbPrev = mixColour(o.argbPrev, d.argbPrev, t); d.argbNext = mixColour(o.argbNext, d.argbNext, t);
+            d.halfWidthPt = o.halfWidthPt * (1 - t) + d.halfWidthPt * t; d.halfWidthNextPt = o.halfWidthNextPt * (1 - t) + d.halfWidthNextPt * t;
+            d.sideOffset = o.sideOffset * (1 - t) + d.sideOffset * t; d.sideOffsetNext = o.sideOffsetNext * (1 - t) + d.sideOffsetNext * t;
             old.erase(it);
         }
         fresh.push_back(d);
     }
-    for (DrawBatch d : a) if (old.count(key(d))) { d.argb = alpha(d.argb, 1 - t); out.push_back(d); }
+    for (DrawBatch d : a) if (old.count(key(d))) { fade(d, 1 - t); out.push_back(d); }
     out.insert(out.end(), fresh.begin(), fresh.end());
 }
 
@@ -1295,7 +1300,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     clock_.tick();
     const bool selectionChanged=sceneChanged&&tileFades_.changed(items);
     if(sceneChanged)tileFades_.select(items,camera_,clock_.now,fades_);
-    const auto completedTiles=tileFades_.advance(camera_,clock_.now);
+    const auto completedTiles=tileFades_.advance(camera_,clock_.dt);
     paintItems_.clear();paintItems_.reserve(tileFades_.size());
     tileFades_.each([&](const DrawItem& item){paintItems_.push_back(item);});
     // Purpose: OWNER DESIGN 2026-12-14 (not iOS): detail streets (layer 2) and buildings (layer 3) fade in when they start
@@ -1312,10 +1317,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if(const int begun=fade.step(present,clock_.dt,clock_.now))
             diag::log("layer fade start layer=%s direction=%s alpha=%.3f configuredMs=500",kMeshLayerNames[layer],begun>0?"in":"out",fade.alpha);
         if(present){kept.clear();
-            for(auto& item:paintItems_)if(item.id.layer==layer){kept.push_back(item);item.opacity*=fade.alpha;}}
+            for(auto& item:paintItems_)if(item.id.layer==layer){kept.push_back(item);item.opacity*=fade.alpha;item.opacityThin*=fade.alpha;}}
         else if(fade.alpha>0){const auto stage=paintItems_.empty()?std::uint64_t(0):paintItems_.back().paintStage;
             for(auto item:kept){tileTransform(camera_,item.id.key,item.transform);tileScreenRect(camera_,item.region,item.rect);
-                item.clip=true;item.paintStage=stage;item.opacity*=fade.alpha;paintItems_.push_back(item);}}
+                item.clip=true;item.paintStage=stage;item.opacity*=fade.alpha;item.opacityThin*=fade.alpha;paintItems_.push_back(item);}}
         if(layerFadeWasActive_[k]&&!fade.active())
             diag::log("layer fade done layer=%s direction=%s elapsedMs=%.1f configuredMs=500",kMeshLayerNames[layer],fade.present?"in":"out",(clock_.now-fade.started)*1000);
         layerFadeWasActive_[k]=fade.active();
@@ -1329,7 +1334,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // per arrival stage erases roads from every earlier stage. Merge only the draw copies
     // so ground runs once below all roads, without changing TileFades presentation history.
     // Check the rotated pinch recording for missing roads as new tile families arrive.
-    if (globeOn_) for (auto& item : paintItems_) item.paintStage = 0;
+    // The flat map too (2026-12-24): old and new tiles fade in one set of passes, so a road both have never disappears under new ground.
+    for (auto& item : paintItems_) item.paintStage = 0;
     const bool cameraChanged=layoutCamera_.cx!=camera_.cx||layoutCamera_.cy!=camera_.cy||layoutCamera_.zoom!=camera_.zoom||
         layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||layoutCamera_.oblique!=camera_.oblique||
         layoutCamera_.pitch!=camera_.pitch||layoutCamera_.bearing!=camera_.bearing;
@@ -1465,6 +1471,17 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // while that tile catches up. A cache majority can vote roads out of existence
         // (trace 50397963500 frame 139: zoom 1 won over 2, losing all 104 road batches).
         const int frameZoom = styleZoom;
+        // Where the map is between whole style zooms (scene.hpp lookAt). Widths follow the camera itself. Colours, and roads that come or go, follow
+        // in time; the camera drags them along when it is faster than that, so they are always between two neighbouring zooms.
+        const double exactZoom = std::clamp(double(camera_.zoom) + camera_.zoomShift - 1, 0.0, 23.0);
+        {
+            const double goal = frameZoom % kLookKeys;
+            if (styleAt_ < 0) styleAt_ = goal;
+            const double most = std::min(clock_.dt, styleBusy_ ? .1 : 1 / 60.) / kStyleSeconds;
+            styleAt_ = std::clamp(styleAt_ + std::clamp(goal - styleAt_, -most, most), std::min(goal, exactZoom - 1), std::max(goal, exactZoom));
+            if (std::abs(goal - styleAt_) < 1e-4) styleAt_ = goal;
+            styleBusy_ = styleAt_ != goal;
+        }
         bool lookMissing = false; std::size_t mixedCount = 0;
         if (lookFrom_ >= 0 && mixed_.size() < paintItems_.size()) mixed_.resize(paintItems_.size());   // before any pointer into it
         if (lookFrom_ < 0 && !mixed_.empty()) std::vector<std::vector<DrawBatch>>().swap(mixed_);
@@ -1520,7 +1537,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (item.id.layer == 6 && pick->second->batches.empty() && emptyRoadDraws_++ == 0) {
                 emptyRoadKey_ = item.id.key; emptyRoadPicked_ = pick->first; emptyRoadFrame_ = frameZoom;
             }
-            live.push_back({&it->second, &item, sc, batches, &pick->second->visibility});
+            const int listZoom = pick->first % kLookKeys;
+            live.push_back({&it->second, &item, sc, batches, &pick->second->visibility, float(std::clamp(styleAt_ - listZoom, -1.0, 1.0)), float(std::clamp(exactZoom - listZoom, 0.0, 1.0))});
             ++stats.tiles;
         }
         lookReady_ = !lookMissing;
@@ -1642,54 +1660,55 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 push.view[2] = static_cast<float>(l.tile->heightMetres * lift * camera_.pixelsPerWorld() / n / metres);
             }
         };
-        const auto drawBatch = [&](const DrawBatch& b,bool claim=false) {
+        // claim: 1 = only where nothing of this run has painted yet (fade_pass.hpp), 2 = depth alone (the street ground's heights before that).
+        const auto submitBatch = [&](const DrawBatch& b,DrawBatch::Kind kind,const BatchLook& look,float opacity,int claim) {
             if(b.bounded&&!globeOn_){
                 // Reuse stencil-then-bounded-cover: avoid thousands of full-tile cover rasters and offscreen draws.
                 // Bounds include one packed-position quantum plus stroke/miter and pixel rounding, in logical pixels.
                 const auto* t=current->item->transform;
                 const float x0=(b.bounds[0]*t[0]+t[2]+1)*w/2,x1=(b.bounds[2]*t[0]+t[2]+1)*w/2;
                 const float y0=(b.bounds[1]*t[1]+t[3]+1)*h/2,y1=(b.bounds[3]*t[1]+t[3]+1)*h/2;
-                const float pad=2*b.halfWidthPt*density_+1+std::max(std::abs(push.transform[0])*w,std::abs(push.transform[1])*h)/65534.f;
+                const float pad=2*look.half*density_+1+std::max(std::abs(push.transform[0])*w,std::abs(push.transform[1])*h)/65534.f;
                 float rect[]={std::min(x0,x1)-pad,std::min(y0,y1)-pad,std::max(x0,x1)+pad,std::max(y0,y1)+pad};
                 if(current->item->clip){rect[0]=std::max(rect[0],current->item->rect[0]);rect[1]=std::max(rect[1],current->item->rect[1]);
                     rect[2]=std::min(rect[2],current->item->rect[2]);rect[3]=std::min(rect[3],current->item->rect[3]);}
                 VkRect2D scissor;if(rect[0]>=rect[2]||rect[1]>=rect[3]||!physicalScissor(rect,scissor))return false;
                 setScissor(scissor);
             }
-            const auto mode=b.kind==DrawBatch::Kind::Stencil?0:
-                b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::LineCover?1:b.kind==DrawBatch::Kind::LineMask?3:2;
+            const auto mode=kind==DrawBatch::Kind::Stencil?0:
+                kind==DrawBatch::Kind::Cover||kind==DrawBatch::Kind::LineCover?1:kind==DrawBatch::Kind::LineMask?3:2;
             const VkPipeline direct[]={stencilPipe_,coverPipe_,linePipe_,lineMaskPipe_};
             const VkPipeline globeDirect[]={globeStencilPipe_,globeCoverPipe_,globeLinePipe_,globeLineMaskPipe_};
             // Opaque street-detail fills/lines write the raised ground's depth so buildings behind decks are hidden (step 4).
             // 3D-button view: the same rule through map_globe (globeGroundDepthPipe_, real perspective depth via extra.x).
-            const VkPipeline pipe=globeOn_?(mode==2&&globeNearDraw&&(flatTurned||terrainG_>0)&&current->item->id.layer==2?globeGroundDepthPipe_:globeDirect[mode]):
-                claim?fadeSurfacePipe_:mode==2&&groundDepthW>0&&current->item->id.layer==2?groundDepthPipe_:direct[mode];
+            const VkPipeline pipe=globeOn_?(claim?globeFadeSurfacePipe_:mode==2&&globeNearDraw&&(flatTurned||terrainG_>0)&&current->item->id.layer==2?globeGroundDepthPipe_:globeDirect[mode]):
+                claim==2?groundDepthOnlyPipe_:claim?(groundDepthW>0&&current->item->id.layer==2?fadeGroundPipe_:fadeSurfacePipe_):mode==2&&groundDepthW>0&&current->item->id.layer==2?groundDepthPipe_:direct[mode];
             if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
             push.extra[0] = flatTurned && current->item->id.layer == 2 ? 2.f : pipe == globeGroundDepthPipe_ ? 1.f : 0.f;
-            colorOf(b.argb, push.color);push.line[3]=current->item->opacity;
-            const bool line = b.kind == DrawBatch::Kind::Line || b.kind == DrawBatch::Kind::LineMask || b.kind == DrawBatch::Kind::LineCover;
+            colorOf(look.argb, push.color);push.line[3]=opacity;
+            const bool line = kind == DrawBatch::Kind::Line || kind == DrawBatch::Kind::LineMask || kind == DrawBatch::Kind::LineCover;
             // Purpose: reuse the flat shader for metre-width lane paint and source-mapped crosswalk stripes.
             // Invocation: each retained batch. Contract: tile-local width scales with its original tile, including
             // fallback; ordinary road widths stay in points. Affine mapping is converted to the packed position domain.
             // Visual: white/coloured lane markings and 1:1 crosswalk bars. Verification: detail fixture and CI screenshots.
             const float units = b.widthInTileUnits ? std::abs(current->item->transform[0]) * w / 2 : density_;
-            push.line[2] = line ? b.halfWidthPt * units : 0.f;
+            push.line[2] = line ? look.half * units : 0.f;
             // Globe: map_globe.vert widens in tile units before bending (ribbon_vertex order). OURS: point widths use
             // this tile's on-screen pixels per tile unit; iOS's RibbonStyle width source is not traced yet.
-            if (globeOn_) push.line[2] = line ? (b.widthInTileUnits ? b.halfWidthPt : b.halfWidthPt * density_ / globeTilePx) : 0.f;
+            if (globeOn_) push.line[2] = line ? (b.widthInTileUnits ? look.half : look.half * density_ / globeTilePx) : 0.f;
             // Transit lines: sideways offset per vertex, stored / kOffsetRange (mesh.cpp pushHeight), in the unit of line.z.
             push.extra[1] = current->item->id.layer == 8 ? kOffsetRange * density_ / (globeOn_ ? globeTilePx : 1.f) : 0.f;
             // Lane lines: dash periods over the stored distance, and the shift of one half of a double line in the unit of line.z.
             push.extra[2] = line ? b.runPeriods : 0.f;
-            push.extra[3] = line ? b.sideOffset * (globeOn_ ? 1.f : units) : 0.f;
+            push.extra[3] = line ? look.side * (globeOn_ ? 1.f : units) : 0.f;
             const float* q = current->tile->quant;
             push.stripe[0] = b.stripe[0] * q[0]; push.stripe[1] = b.stripe[1] * q[1];
             push.stripe[2] = b.stripe[0] * q[2] + b.stripe[1] * q[3] + b.stripe[2];
-            push.stripe[3] = b.kind == DrawBatch::Kind::LineMask || b.kind == DrawBatch::Kind::Stencil ? 0 : b.stripe[3];
+            push.stripe[3] = kind == DrawBatch::Kind::LineMask || kind == DrawBatch::Kind::Stencil ? 0 : b.stripe[3];
             // Dashed line (PID 300, scene.hpp dashPeriodPt): one stripe period per dash period in points, measured along
             // tile x with this tile's on-screen pixels per tile unit (globe: globeTilePx; flat: transform). OURS: exact for
             // east-west lines (the globe latitude lines); phase starts at the tile's west edge.
-            if (line && b.dashPeriodPt > 0 && b.kind != DrawBatch::Kind::LineMask) {
+            if (line && b.dashPeriodPt > 0 && kind != DrawBatch::Kind::LineMask) {
                 const float tilePx = globeOn_ ? globeTileEastPx : std::abs(current->item->transform[0]) * w / 2;
                 const float k = tilePx / (b.dashPeriodPt * density_);
                 push.stripe[0] = k * q[0]; push.stripe[1] = 0.f; push.stripe[2] = k * q[2] + 0.5f; push.stripe[3] = 0.5f;   // + 0.5: the painted half comes first
@@ -1712,20 +1731,26 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Purpose: distinguish prepared content from submitted visible colour draws for parity acceptance.
             // Invocation: this frame's clipped detail batches; contract: exclude stencil-only masks, no per-draw logging.
             // Verification: Actions requires surfaces, lanes and crosswalk submissions during the real-touch tour.
-            if (current->item->id.layer == 2 && b.kind != DrawBatch::Kind::LineMask && b.count) {
+            if (current->item->id.layer == 2 && kind != DrawBatch::Kind::LineMask && b.count) {
                 if (b.pass == 4) ++stats.detailLanes;
                 else if (b.pass == 5) ++stats.detailCrosswalks;
                 else ++stats.detailSurfaces;
             }
             return true;
         };
+        const auto drawBatch = [&](const DrawBatch& b,int claim=0) {
+            const BatchLook look = lookAt(b, current->step, current->part);
+            const float opacity = look.argb >> 24 == 255 ? current->item->opacity : current->item->opacityThin;
+            if (!shows(look.argb) || !(opacity > 0)) return false;
+            // A see-through or fading line is masked, then covered over the same triangles, so its overlaps blend once.
+            if (!b.once || claim || (look.argb >> 24 == 255 && opacity >= 1)) return submitBatch(b, b.kind, look, opacity, claim);
+            return submitBatch(b, DrawBatch::Kind::LineMask, look, opacity, 0) && submitBatch(b, DrawBatch::Kind::LineCover, look, opacity, 0);
+        };
         // Purpose: source terrain sits below base land-use fills, exactly as MapFlatLayers orders the flat reference.
         // Contract: independent resource clips; all geometry stays retained. Verification: Actions park/street captures.
         // Purpose: paint retained earlier pieces, then newly admitted sources, each stage in its own pass order.
-        // Invocation: acquired frames. Contract: admitted sources appear at full opacity at once, as in iOS
-        // VectorKit 24B156 (no time-based 2D tile fade; its map fades are per-draw shader constants). Earlier
-        // pieces stay only where no admitted source covers them yet. No offscreen copy or extra pass.
-        // Verification: fade_check instant-arrival cases and Actions tour receipts.
+        // Invocation: acquired frames. Contract: tile_fade.hpp sets the opacities; all pieces share one stage. No offscreen copy or extra pass.
+        // Verification: hostcheck/fade_check.cpp.
         for(std::size_t stageBegin=0;stageBegin<live.size();){
             const auto paintStage=live[stageBegin].item->paintStage;
             std::size_t stageEnd=stageBegin;while(stageEnd<live.size()&&live[stageEnd].item->paintStage==paintStage)++stageEnd;
@@ -1753,14 +1778,17 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (l.item->id.layer != 0) continue;
             // Globe ground (F2b): this tile's bent background grid first, in the background colour (globeLinePipe_: no
             // stencil, zero normals = plain fill). Same record/horizon as the tile, so it follows its patch exactly.
-            if (globeOn_) {
+            // While it fades, a tile's ground is painted from the top down, each pixel once, so its areas do not shine through each other.
+            const bool fadingBase = l.item->opacity < 1;
+            const auto paintGrid = [&] {
                 use(l);   // record index, scissor and tile scale of this tile
                 const VkBuffer gridBuffers[2] = {globeGridBuffer_, globeGridBuffer_};
                 const VkDeviceSize gridOffsets[2] = {0, 0};   // binding 1 unused by map_globe.vert
                 vkCmdBindVertexBuffers(f.cmd, 0, 2, gridBuffers, gridOffsets);
                 vkCmdBindIndexBuffer(f.cmd, globeGridBuffer_, kGlobeGridIndexOffset, VK_INDEX_TYPE_UINT16);
                 current = nullptr;   // the next use(l) rebinds the tile's own buffers
-                if (globeLinePipe_ != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, globeLinePipe_); bound = globeLinePipe_; }
+                const VkPipeline gridPipe = fadingBase ? globeFadeSurfacePipe_ : globeLinePipe_;
+                if (gridPipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gridPipe); bound = gridPipe; }
                 Push ground = push;
                 ground.transform[0] = ground.transform[1] = ground.transform[2] = ground.transform[3] = 0.5f;
                 colorOf(background, ground.color);
@@ -1769,7 +1797,15 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 vkCmdPushConstants(f.cmd, globeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ground, &ground);
                 pushed = ground; havePush = true; ++stats.pushes;
                 vkCmdDrawIndexed(f.cmd, kGlobeGridIndices, 1, 0, 0, 0);
+            };
+            if (fadingBase) {
+                if (!(l.item->opacity > 0)) continue;
+                for (auto b = l.batches->rbegin(); b != l.batches->rend(); ++b) if (b->pass == 0) { use(l); drawBatch(*b, 1); }
+                if (globeOn_) paintGrid();
+                resetFadeSamples(f.cmd, full);
+                continue;
             }
+            if (globeOn_) paintGrid();
             // Globe (F1): a Cover right after its Stencil covers with the stencil's own triangles (scene.hpp globeAreaCover).
             const auto& batches = *l.batches;
             for (std::size_t i = 0; i < batches.size(); ++i) {
@@ -1843,7 +1879,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if(l.item->id.layer==3)continue; // footprint batches belong solely to pass0;3D has its own indexed pass
                 // Display-only switch: retain source beds/kerbs, skip lane/crosswalk masks AND colour submissions.
                 if (!markingsVisible_ && l.item->id.layer == 2 && (pass == 4 || pass == 5)) continue;
-                for (const auto& b : *l.batches) if (b.pass == pass) run.push_back({&l, &b});
+                for (const auto& b : *l.batches) if (b.pass == pass && (shows(b.argb) || l.step != 0)) run.push_back({&l, &b});
             }
             std::sort(run.begin(),run.end(),[](const auto& a,const auto& b){
                 if(a.second->order!=b.second->order)return a.second->order<b.second->order;
@@ -1855,12 +1891,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Visual: overlapping road beds retain their colour. Verification: Vulkan pixel check.
             const auto fadingSurface=[&](const auto& entry){   // globe: no fade-claim pipeline, plain order
                 return !globeOn_ && pass==3 && entry.first->item->opacity<1 && entry.second->kind==DrawBatch::Kind::Line &&
-                       (entry.second->argb>>24)==255;
+                       (lookAt(*entry.second,entry.first->step,entry.first->part).argb>>24)==255;
             };
             for(auto it=run.begin();it!=run.end();){
                 if(!fadingSurface(*it)){use(*it->first);drawBatch(*it->second);++it;continue;}
                 auto end=std::find_if_not(it,run.end(),fadingSurface);
-                for(auto back=end;back!=it;){--back;use(*back->first);drawBatch(*back->second,true);}
+                if(groundDepthW>0)for(auto each=it;each!=end;++each){use(*each->first);drawBatch(*each->second,2);}
+                for(auto back=end;back!=it;){--back;use(*back->first);drawBatch(*back->second,1);}
                 resetFadeSamples(f.cmd,full);
                 it=end;
             }
@@ -1922,7 +1959,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 push.stripe[0]=terrainG_;push.stripe[1]=push.stripe[2]=push.stripe[3]=0.f;   // solid.vert G
 
                 std::uint32_t color=0xffd8d5cfu;
-                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=b.argb;break;}
+                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=lookAt(b,l.step,l.part).argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
                 if(havePush&&std::memcmp(&push,&pushed,sizeof push)==0)++stats.commandsSkipped;
                 else{vkCmdPushConstants(f.cmd,layout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
@@ -1971,7 +2008,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 push.extra[2]=flatTurned?1.f:0.f;   // solid_globe.vert: 1 = flat footprint style colour, unshaded
                 push.extra[3]=seeThrough?navBuildings_:0.f;   // solid_globe.vert: share of the navigation colours
                 std::uint32_t color=0xffd8d5cfu;
-                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=b.argb;break;}
+                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=lookAt(b,l.step,l.part).argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
                 if(havePush&&std::memcmp(&push,&pushed,sizeof push)==0)++stats.commandsSkipped;
                 else{vkCmdPushConstants(f.cmd,globeLayout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
@@ -2137,11 +2174,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // First-visible label cost receipts are emitted only after the actual successful presentation.
     labels_->presented();tileFades_.presented();
     const auto activeFades=tileFades_.active()+labels_->activeCount();fades_.peak=std::max(fades_.peak,std::uint64_t(activeFades));
-    if(completedTiles)diag::log("tile shown count=%zu fadeMs=0",completedTiles); // iOS: admitted sources appear at once
+    if(completedTiles)diag::log("tile shown count=%zu fadeMs=500",completedTiles);
     const bool countersChanged=fades_.shows!=loggedFades_.shows||fades_.hides!=loggedFades_.hides||fades_.tiles!=loggedFades_.tiles||
         fades_.zoomCuts!=loggedFades_.zoomCuts||fades_.peak!=loggedFades_.peak;
     if(countersChanged||selectionChanged||(!fading()&&fadeWasActive_))
-        diag::log("fade session shows=%llu hides=%llu tiles=%llu zoomCuts=%llu peak=%llu midLabels=%llu midTiles=%llu active=%zu showMs=400 hideMs=400 tileMs=0",
+        diag::log("fade session shows=%llu hides=%llu tiles=%llu zoomCuts=%llu peak=%llu midLabels=%llu midTiles=%llu active=%zu showMs=400 hideMs=400 tileMs=500",
             (unsigned long long)fades_.shows,(unsigned long long)fades_.hides,(unsigned long long)fades_.tiles,
             (unsigned long long)fades_.zoomCuts,(unsigned long long)fades_.peak,(unsigned long long)fades_.midLabels,(unsigned long long)fades_.midTiles,activeFades);
     loggedFades_=fades_;fadeWasActive_=fading();

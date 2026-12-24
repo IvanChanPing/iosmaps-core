@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 21:31 — Zooming in and out: nothing jumps any more. Roads get wider or thinner evenly with your fingers, colours change softly, and roads, ground and buildings that come or go fade in half a second.
 - 2026-12-24 21:01 — Highway interchanges: the upper road now covers the lower one, also on the flat and the turned map, so you can see which ramp goes over which.
 - 2026-12-24 21:01 — The round dots on top of highways are gone: they were the bridge pillars, which now stay hidden under the road.
 - 2026-12-24 21:01 — Zoomed out a little, white bridge pieces no longer cover the roads.

@@ -571,7 +571,7 @@ Picture picture(const StationMark& mark, int size, float density) {
     return out;
 }
 
-StyledTile style(const MeshStyle& mesh, int zoom) {
+static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom) {
     StyledTile out;
     out.features = mesh.features.size();
     std::uint32_t from = 99, to = 0;
@@ -586,7 +586,9 @@ StyledTile style(const MeshStyle& mesh, int zoom) {
         const auto argb = n(edge ? kEdge : kFill);
         if (!(argb >> 24) || (edge && !(more > 0))) continue;
         out.batches.push_back({DrawBatch::Kind::Line, f.firstIndex, f.indexCount, argb, edge ? half + more : half, n(kGroup) * 2 + (edge ? 0 : 1), 8});
+        out.batches.back().once = true;
     }
     return out;
 }
+StyledTile style(const MeshStyle& mesh, int zoom) { return styleAround(std::clamp(zoom, 0, 23), [&](int z, bool) { return styleAtZoom(mesh, z); }); }
 }  // namespace iosmaps::core::transit

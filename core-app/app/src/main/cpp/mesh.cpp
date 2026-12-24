@@ -896,7 +896,7 @@ bool lanePavement(const style::Attrs& attrs) {
 // Invocation: local restyle/build worker. Contract: rings distinguish feature geometry inside a base tile; all area
 // batches precede line passes, and Vulkan sorts casing/fill across both source layers by native PID104.
 // Verification: existing style fixtures plus mixed base restyle/disk checks; no new renderer or data source.
-StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
+static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool notes) {
     // Navigation changes the street detail only. Read from real New York tiles (2026-12-24): Apple's sheet has no navigation style for part of the
     // base water (two blues side by side), and gives small roads zero width (its detailed ground draws them), which would erase them here.
     if (look == kLookNav && mesh.kind != 2) look = kLookBrowse;
@@ -1004,11 +1004,7 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
                     b.sideOffset = -b.sideOffset;
                 }
             }
-            if ((color >> 24) != 255 && !painted) {   // a material area's triangles never overlap: drawn once, no mask
-                auto mask = b; mask.kind = DrawBatch::Kind::LineMask; mask.argb = 0;
-                out.batches.push_back(mask);
-                b.kind = DrawBatch::Kind::LineCover;
-            }
+            b.once = !painted;   // a material area's triangles never overlap: no mask
             out.batches.push_back(b);
         }
         std::stable_sort(out.batches.begin(), out.batches.end(), [](const DrawBatch& a, const DrawBatch& b) {
@@ -1030,7 +1026,7 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
         std::stable_sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.order < b.order; });
         for (const auto& a : areas) out.batches.push_back({DrawBatch::Kind::Fill, a.first, a.count, a.argb, 0, a.order, 0});
     }
-    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; float dash; };
+    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; float dash; bool zoomColour; };
     // PID 300 dash pattern: uint16 little-endian lengths in points with two fraction bits (VectorKit dash decoder
     // 0x1b69167fc: [4,0] -> [1,0] solid, [12,12,12,12] -> 3 pt on / 3 pt off). The shader stripe (map.frag) draws a
     // 50 % duty pattern, so only equal on/off lengths become a dash (period = on + off); anything else stays solid (OURS).
@@ -1072,8 +1068,8 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
             continue;
         }
         list.push_back({v.integer(style::kOrder), hasFill ? fill : 0u, hasCasing ? casing : 0u, width / 2, casingWidth / 2,
-                        f.firstIndex, f.indexCount, dashPeriod(v)});
-        if (const std::uint32_t cls = mesh.roadClass[f.attrs]) {
+                        f.firstIndex, f.indexCount, dashPeriod(v), v.integer(108) != 0});
+        if (const std::uint32_t cls = notes ? mesh.roadClass[f.attrs] : 0u) {
             const std::pair<std::uint32_t, std::uint32_t> look{hasFill ? fill : 0u, hasCasing ? casing : 0u};
             ++classes[cls][look];
             example.emplace(std::make_pair(cls, look), &f);
@@ -1081,25 +1077,14 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
     }
     std::stable_sort(list.begin(), list.end(), [](const Road& a, const Road& b) { return a.order < b.order; });
     for (const bool casingPass : {true, false}) {
-        // A translucent stroke is masked then covered over the SAME triangles, so it blends once per feature.
-        for (std::size_t i = 0; i < list.size();) {
-            const auto colour = [&](const Road& r) { return casingPass ? r.casing : r.fill; };
-            const auto half = [&](const Road& r) { return casingPass ? r.casingHalf : r.fillHalf; };
-            std::size_t j = i + 1;
-            const bool opaque = (colour(list[i]) >> 24) == 255;
-            while (opaque && j < list.size() && colour(list[j]) == colour(list[i]) && half(list[j]) == half(list[i]) &&
-                   list[j].order == list[i].order && list[j].dash == list[i].dash &&
-                   list[j].first == list[j - 1].first + list[j - 1].count) ++j;   // merge only adjacent index ranges
-            const std::uint32_t first = list[i].first, count = list[j - 1].first + list[j - 1].count - first;
-            if (visible(colour(list[i])) && half(list[i]) > 0 && count) {
-                const std::uint8_t pass = casingPass ? 1 : 2;
-                if (!opaque) out.batches.push_back({DrawBatch::Kind::LineMask, first, count, 0, half(list[i]), list[i].order, pass});
-                DrawBatch paint{opaque ? DrawBatch::Kind::Line : DrawBatch::Kind::LineCover,
-                                first, count, colour(list[i]), half(list[i]), list[i].order, pass};
-                paint.dashPeriodPt = list[i].dash;
-                out.batches.push_back(paint);
-            }
-            i = j;
+        // See-through strokes are masked, then covered (once), so they blend once per feature. joinZooms puts equal neighbours together.
+        for (const auto& road : list) {
+            const auto colour = casingPass ? road.casing : road.fill;
+            const float half = casingPass ? road.casingHalf : road.fillHalf;
+            if (!visible(colour) || !(half > 0) || !road.count) continue;
+            DrawBatch paint{DrawBatch::Kind::Line, road.first, road.count, colour, half, road.order, std::uint8_t(casingPass ? 1 : 2)};
+            paint.dashPeriodPt = road.dash; paint.zoomColour = road.zoomColour; paint.once = true;
+            out.batches.push_back(paint);
         }
     }
     for (const auto& [cls, pairs] : classes) {
@@ -1116,6 +1101,54 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
                                   " casing=#" + hex(top.second) + " z16 fill=#" + hex(fill16) + " casing=#" + hex(casing16));
     }
     return out;
+}
+
+StyledTile joinZooms(StyledTile below, StyledTile now, StyledTile above) {
+    auto& out = now.batches;
+    // One shape in the lists of two zooms: same triangles, same pass, same side of a double line, same half (edge / fill) of a transit line.
+    const auto key = [](const DrawBatch& b) {
+        return std::uint64_t(b.first) << 16 | std::uint64_t(b.pass) << 8 | (b.sideOffset < 0 ? 128u : 0u) | (b.pass == 8 && b.order & 1 ? 64u : 0u) | std::uint64_t(b.kind);
+    };
+    for (auto& b : out) { b.paired = true; b.halfWidthNextPt = b.halfWidthPt; b.sideOffsetNext = b.sideOffset; }
+    const std::size_t own = out.size();
+    std::unordered_map<std::uint64_t, std::size_t> at;
+    const auto join = [&](const std::vector<DrawBatch>& other, bool next) {
+        const auto put = [&](DrawBatch& b, const DrawBatch& o) {
+            if (next) { b.argbNext = o.argb; b.halfWidthNextPt = o.halfWidthPt; b.sideOffsetNext = o.sideOffset; } else b.argbPrev = o.argb;
+        };
+        bool alike = other.size() == out.size();   // the usual case: the same shapes in the same order
+        for (std::size_t i = 0; alike && i < out.size(); ++i) alike = key(out[i]) == key(other[i]);
+        if (alike) { for (std::size_t i = 0; i < out.size(); ++i) put(out[i], other[i]); return; }
+        if (at.empty()) { at.reserve(out.size() + other.size()); for (std::size_t i = 0; i < out.size(); ++i) at.emplace(key(out[i]), i); }
+        for (const auto& o : other) {
+            const auto [it, fresh] = at.try_emplace(key(o), out.size());
+            if (fresh) {   // drawn at that zoom only
+                DrawBatch b = o; b.paired = true; b.argb = b.argbPrev = b.argbNext = 0; b.halfWidthNextPt = b.halfWidthPt; b.sideOffsetNext = b.sideOffset;
+                out.push_back(b);
+            }
+            put(out[it->second], o);
+        }
+    };
+    join(below.batches, false);
+    join(above.batches, true);
+    if (out.size() != own) std::stable_sort(out.begin(), out.end(), [](const DrawBatch& a, const DrawBatch& b) { return std::tie(a.pass, a.order) < std::tie(b.pass, b.order); });
+    // Neighbouring road pieces that look the same at all three zooms become one draw; see-through ones stay apart (each blends once).
+    const auto plain = [](std::uint32_t c) { return !shows(c) || c >> 24 == 255; };
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const DrawBatch b = out[i];
+        if (kept && (b.pass == 1 || b.pass == 2) && b.kind == DrawBatch::Kind::Line && !b.widthInTileUnits && b.stripe[3] == 0 && plain(b.argb) && plain(b.argbPrev) && plain(b.argbNext)) {
+            DrawBatch& l = out[kept - 1];
+            const auto look = [](const DrawBatch& d) { return std::tie(d.kind, d.pass, d.order, d.argb, d.argbPrev, d.argbNext, d.halfWidthPt, d.halfWidthNextPt, d.dashPeriodPt, d.zoomColour, d.once, d.widthInTileUnits, d.stripe); };
+            if (l.first + l.count == b.first && look(l) == look(b)) { l.count += b.count; continue; }
+        }
+        out[kept++] = b;
+    }
+    out.resize(kept);
+    return now;
+}
+StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
+    return styleAround(std::clamp(zoom, 0, 23), [&](int z, bool notes) { return styleAtZoom(mesh, z, look, notes); });
 }
 
 // ---- disk form ------------------------------------------------------------------------------------------------------

@@ -2,8 +2,9 @@
 // Purpose: retain the actual presented world pieces beneath joint source-family fades in either zoom direction.
 // Invocation: renderer scene changes, then scalar advance on acquired frames and commit only after present.
 // Contract: no substitute parent lookup, extra colour clear, whole-view hold or animation-only allocation.
-// Admitted sources appear at full opacity at once, as in iOS VectorKit 24B156 (no time-based 2D tile fade;
-// labels and buildings fade separately). Earlier pieces remain only where no admitted source covers them yet.
+// Owner 2026-12-24 ("every road and change on zoom in or out should fade"; iOS has no such fade): a new tile fades in over the pieces it
+// replaces during the first half of kSeconds, the old ones fade out during the second half, so what both show never gets paler half way.
+// See-through paint would get darker while both show, so it changes places over the whole time (opacityThin). Labels fade on their own.
 // Verification: Actions production transition fixture and presented midpoint/count/elapsed receipts.
 #include "camera.hpp"
 #include "fade_state.hpp"
@@ -15,17 +16,19 @@ inline bool tileContains(const TileKey& outer,const TileKey& inner){
 }
 template<class Item> class TileFades {
     static constexpr std::size_t none=std::numeric_limits<std::size_t>::max();
-    struct Group { TileKey family;std::uint64_t revision,stage;double started;float alpha; };
-    struct Paint { Item item;std::size_t group=none,coveredBy=none;float frozen=1;bool enabled=true; };
+    struct Group { TileKey family;std::uint64_t revision,stage;double started;float p; };   // p = 0..1 of kSeconds
+    struct Paint { Item item;std::size_t group=none,coveredBy=none;float in=1;bool enabled=true; };   // in = 0..1 of its own arrival
     std::vector<Group> groups_;
     std::vector<Item> wanted_;
     std::vector<Paint> paint_,shown_;
     std::uint64_t stage_=0;
-    bool haveShown_=false;
+    bool haveShown_=false,begun_=false;
+    static float arrived(const Paint& old){return old.item.opacity>=1?old.in:old.item.opacity/2;}   // so that a change of mind goes on from what is seen
     static bool same(const Item& a,const Item& b){return a.id==b.id&&a.family==b.family&&a.region==b.region;}
     static bool inView(const TileKey& key,const CameraState& camera){float r[4];tileScreenRect(camera,key,r);
         return r[2]>0&&r[0]<camera.widthPx&&r[3]>camera.groundTop()&&r[1]<camera.heightPx-camera.groundTop();}
 public:
+    static constexpr float kSeconds=.5f;
     bool changed(const std::vector<Item>& items)const{
         if(items.size()!=wanted_.size())return true;
         for(std::size_t i=0;i<items.size();++i){
@@ -37,7 +40,7 @@ public:
     void select(const std::vector<Item>& items,const CameraState& camera,double now,FadeTotals& totals){
         if(!changed(items))return;
         std::vector<Group> next;next.reserve(items.size());
-        const auto cohort=++stage_;
+        const auto cohort=++stage_;begun_=true;
         for(const auto& item:items){if(std::any_of(next.begin(),next.end(),[&](const auto& g){return g.family==item.family&&g.revision==item.id.revision;}))continue;
             auto old=std::find_if(groups_.begin(),groups_.end(),[&](const auto& g){return g.family==item.family&&g.revision==item.id.revision;});
             const auto member=[&](const Item& candidate){return candidate.family==item.family&&candidate.id.revision==item.id.revision;};
@@ -50,6 +53,10 @@ public:
         std::vector<Paint> nextPaint;
         // Partition retained content only when selection changes. Each piece gets one foreground owner,
         // so completion merely flips enabled; no per-frame splitting, allocation, or geometry work.
+        // A part of a source that was on screen goes on as it is; a source that grows over more ground fades in there like a new one.
+        const auto before=[&](const Item& item)->const Paint*{const Paint* best=nullptr;
+            for(const auto& old:shown_)if(old.enabled&&old.item.id==item.id&&tileContains(old.item.region,item.region)&&(!best||arrived(old)>arrived(*best)))best=&old;
+            return best;};
         const auto retain=[&](auto&& self,const Paint& old,const TileKey& region)->void{
             if(!inView(region,camera))return;
             std::size_t cover=none;bool subdivide=false;
@@ -65,34 +72,40 @@ public:
                 }
                 return;
             }
-            // A continuing source may now be split into smaller clips. Replace its old foreground
-            // representation in those regions, while keeping the actual older underlays beneath it.
-            if(cover!=none&&old.group!=none&&next[cover].stage==old.item.paintStage&&
-                std::any_of(items.begin(),items.end(),[&](const auto& item){return item.id==old.item.id&&item.family==old.item.family&&tileContains(item.region,region);}))return;
-            if(cover!=none&&next[cover].alpha>=1)return;
-            Paint p=old;p.item.region=region;p.group=none;p.coveredBy=cover;p.frozen=old.item.opacity;p.enabled=true;
+            // A source that goes on under a smaller clip or another family is not kept twice.
+            if(cover!=none&&
+                std::any_of(items.begin(),items.end(),[&](const auto& item){return item.id==old.item.id&&tileContains(item.region,region)&&before(item);}))return;
+            if(cover!=none&&next[cover].p>=1)return;
+            // Zooming on during a fade: what already goes out under a solid piece does not come back for the next one.
+            if(cover!=none&&old.coveredBy!=none&&next[cover].p<=0&&groups_[old.coveredBy].p>=.5f)return;
+            Paint p=old;p.item.region=region;p.group=none;p.coveredBy=cover;p.in=arrived(old);p.enabled=true;
             nextPaint.push_back(p);
         };
         if(haveShown_)for(const auto& old:shown_)if(old.enabled){
-            const bool continuing=old.group!=none&&std::any_of(items.begin(),items.end(),[&](const auto& item){return same(old.item,item)&&next[groupFor(item)].stage==old.item.paintStage;});
+            const bool continuing=std::any_of(items.begin(),items.end(),[&](const auto& item){return same(old.item,item);});
             if(!continuing)retain(retain,old,old.item.region);
         }
-        for(auto item:items){const auto group=groupFor(item);item.paintStage=next[group].stage;nextPaint.push_back({item,group,none,1,true});}
+        for(auto item:items){const auto group=groupFor(item);item.paintStage=next[group].stage;
+            const Paint* old=before(item);
+            nextPaint.push_back({item,group,none,old?arrived(*old):shown_.empty()?1.f:0.f,true});}   // on an empty screen the map is there at once
         groups_=std::move(next);paint_=std::move(nextPaint);wanted_=items;
         std::stable_sort(paint_.begin(),paint_.end(),[](const auto& a,const auto& b){return a.item.paintStage<b.item.paintStage;});
         shown_.reserve(paint_.size());
     }
-    std::size_t advance(const CameraState& camera,double /*now*/){
+    std::size_t advance(const CameraState& camera,double dt){
+        // The frame that starts a fade may come after a long rest, and a slow frame must not skip it (as LayerFade).
+        const float step=float(std::min(dt,begun_?1/60.:.1))/kSeconds;begun_=false;
         std::size_t completed=0;
-        for(auto& g:groups_)if(g.alpha<1){g.alpha=1;++completed;}
-        for(auto& p:paint_){p.enabled=p.coveredBy==none||groups_[p.coveredBy].alpha<1;
-            p.item.opacity=p.group==none?p.frozen:groups_[p.group].alpha;
+        for(auto& g:groups_)if(g.p<1){g.p=std::min(1.f,g.p+step);completed+=g.p>=1;}
+        for(auto& p:paint_){const float out=p.coveredBy==none?0.f:groups_[p.coveredBy].p;p.enabled=out<1;
+            p.in=std::min(1.f,p.in+step);
+            p.item.opacity=std::min(1.f,2*p.in)*std::min(1.f,2-2*out);p.item.opacityThin=p.in*(1-out);
             tileTransform(camera,p.item.id.key,p.item.transform);tileScreenRect(camera,p.item.region,p.item.rect);p.item.clip=true;}
         return completed;
     }
     template<class Visit> void each(Visit visit)const{for(const auto& p:paint_)if(p.enabled)visit(p.item);}
-    float opacity(TileKey family,std::uint64_t revision)const{for(const auto& g:groups_)if(g.family==family&&g.revision==revision)return g.alpha;return 1;}
-    std::size_t active()const{std::size_t count=0;for(const auto& g:groups_)if(g.alpha<1)++count;return count;}
+    float opacity(TileKey,std::uint64_t)const{return 1;}   // names: they fade on their own (label_gpu), never with a tile
+    std::size_t active()const{std::size_t count=0;for(const auto& g:groups_)count+=g.p<1;for(const auto& p:paint_)count+=p.enabled&&p.in<1;return count;}
     std::size_t size()const{return paint_.size();}
     void presented(){shown_.assign(paint_.begin(),paint_.end());haveShown_=true;}
     // Purpose: forget every kept piece (satellite mode: the core hands no vector items, and an empty selection covers

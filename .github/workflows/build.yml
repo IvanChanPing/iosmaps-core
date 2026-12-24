@@ -48,6 +48,9 @@ jobs:
             "$c"/{flyover,globe,camera,mesh,solid_mesh,style,vmp4,vertex_pool}.cpp \
             "$c"/third_party/meshoptimizer/{allocator,indexgenerator}.cpp "$obj"/*.o -lz -o "$RUNNER_TEMP/flyover_check"
           "$RUNNER_TEMP/flyover_check"
+          # Tiles that replace each other while zooming fade, without a jump or a gap (core-app/hostcheck/fade_check.cpp).
+          g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/fade_check.cpp "$c"/{camera,globe}.cpp -o "$RUNNER_TEMP/fade_check"
+          "$RUNNER_TEMP/fade_check"
 
       - name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
