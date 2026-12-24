@@ -38,6 +38,8 @@ struct LabelData;
 // 7 = traffic: Apple's live speeds on the roads (traffic.hpp), only while the Traffic switch is on; never saved to disk.
 // 8 = transit: train and bus lines (transit.hpp), only in Map Modes > Transit; never saved to disk.
 inline constexpr std::size_t kMeshLayers = 9;
+/// The kind a layer's tiles carry on disk (readMesh refuses any other): latitude lines (5) are built and stored as roads (buildGeoLineMesh).
+inline constexpr std::uint8_t diskKind(std::uint8_t layer) { return layer == 5 ? 1 : layer; }
 inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic", "transit"};
 struct MeshVertex { std::int16_t x, y, nx, ny; };
 static_assert(sizeof(MeshVertex) == 8, "8-byte vertex");

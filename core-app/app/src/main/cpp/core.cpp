@@ -220,6 +220,7 @@ struct MarkPinState {
 struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; std::uint32_t hidden = 0;
                        std::vector<float> heights; int heightsLogged = -1; };
 float markMinZoom = 15, markLiftPx = 0;
+std::vector<GlassPiece> glassPieces; float glassSaturation = 1;   // under mutex: what setGlass last asked for
 LocationPuck puck;                                       // under mutex: the location dot (setUserLocation / setUserHeading / hideUser)
 Clock::time_point puckDue = Clock::time_point::max();    // under mutex: when its picture changes by itself (pulse, glide, fades)
 double steadyS() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
@@ -928,7 +929,7 @@ void localWorker(bool textOnly) {
                 const std::string path = meshPath(job.id, *svc);
                 auto mesh = std::make_shared<TileMesh>();
                 std::string why;
-                if (path.empty() || !readMesh(path, job.id.layer, styles, *mesh, why)) {
+                if (path.empty() || !readMesh(path, diskKind(job.id.layer), styles, *mesh, why)) {
                     const bool bad = !path.empty() && why != "missing";
                     if (bad) {
                         diag::log("disk cache bad file %s: %s (deleted, downloading again)", tileName(job.id).c_str(), why.c_str());
@@ -2985,6 +2986,7 @@ void renderLoop() {
             }
             renderer->setMarks(std::move(mf));
         }
+        { std::lock_guard<std::mutex> l(mutex); renderer->setGlass(glassPieces, glassSaturation); }
         double cpuMs = 0;
         VkRenderer::FrameStats stats;
         const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildings3d(buildings3d.load());renderer->setCamera(cam);
@@ -3683,6 +3685,12 @@ void setUserHeading(float degrees, float accuracyDeg) {
 }
 void userLocationLost() {
     { std::lock_guard<std::mutex> l(mutex); puck.lost(); dirty = true; }
+    changed.notify_all();
+}
+void setGlass(const float* pieces, std::size_t count, float saturation) {
+    std::vector<GlassPiece> list(count);
+    for (std::size_t i = 0; i < count; ++i) list[i] = {pieces[6 * i], pieces[6 * i + 1], pieces[6 * i + 2], pieces[6 * i + 3], pieces[6 * i + 4], pieces[6 * i + 5]};
+    { std::lock_guard<std::mutex> l(mutex); glassPieces = std::move(list); glassSaturation = saturation; dirty = true; }
     changed.notify_all();
 }
 void hideUser() {

@@ -41,6 +41,8 @@ void setMarkingsVisible(bool visible);
 void setUserLocation(double lat, double lon, float accuracyM);
 void setUserHeading(float degrees, float accuracyDeg);
 void hideUser();
+/// The map blurred behind pieces of the screen (glass_gpu.hpp). pieces: count x {x, y, width, height, corner radius, alpha} in map-surface pixels.
+void setGlass(const float* pieces, std::size_t count, float saturation);
 void userLocationLost();   // the dot stays and turns grey until the next setUserLocation
 // 3D switch: raised buildings, landmark models and (in satellite mode) Flyover only while on; tilt alone stays flat.
 void setBuildings3d(bool on);

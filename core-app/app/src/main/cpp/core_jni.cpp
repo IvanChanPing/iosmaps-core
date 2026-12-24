@@ -83,6 +83,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_userLocation(
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_userHeading(JNIEnv*, jobject, jfloat degrees, jfloat accuracyDeg) {
     iosmaps::core::setUserHeading(degrees, accuracyDeg);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setGlass(JNIEnv* env, jobject, jfloatArray pieces, jfloat saturation) {
+    std::vector<float> p(std::size_t(env->GetArrayLength(pieces)));
+    env->GetFloatArrayRegion(pieces, 0, jsize(p.size()), p.data());
+    iosmaps::core::setGlass(p.data(), p.size() / 6, saturation);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_hideUser(JNIEnv*, jobject) { iosmaps::core::hideUser(); }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_userLocationLost(JNIEnv*, jobject) { iosmaps::core::userLocationLost(); }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setTransit(JNIEnv*, jobject, jboolean on) {

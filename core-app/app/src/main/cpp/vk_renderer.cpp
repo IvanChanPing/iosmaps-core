@@ -59,6 +59,12 @@ const std::uint32_t kSatFragmentShader[] =
 #include "sat.frag.inc"
 ;
 // App pins / route lines (marks_gpu.hpp), drawn after the labels.
+const std::uint32_t kGlassVertexShader[] =
+#include "glass.vert.inc"
+;
+const std::uint32_t kGlassFragmentShader[] =
+#include "glass.frag.inc"
+;
 const std::uint32_t kMarksVertexShader[] =
 #include "marks.vert.inc"
 ;
@@ -179,6 +185,7 @@ VkRenderer::~VkRenderer() {
         landmarks_.reset();
         satellite_.reset();   // before globeSetLayout_ (its pipeline layout references it)
         marks_.reset();
+        glass_.reset();
         flyover_.reset();
         destroySwapchain();
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
@@ -202,6 +209,7 @@ VkRenderer::~VkRenderer() {
             if (g.memory) vkFreeMemory(device_, g.memory, nullptr);   // unmapped implicitly
         }
         if (renderPass_) vkDestroyRenderPass(device_, renderPass_, nullptr);
+        if (glassMapPass_) vkDestroyRenderPass(device_, glassMapPass_, nullptr);
         for (auto& f : frames_) {
             if (f.fence) vkDestroyFence(device_, f.fence, nullptr);
             if (f.acquired) vkDestroySemaphore(device_, f.acquired, nullptr);
@@ -384,7 +392,7 @@ bool VkRenderer::createSwapchain(std::string& error) {
     if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface_; ci.minImageCount = count; ci.imageFormat = colorFormat_; ci.imageColorSpace = colorSpace_;
-    ci.imageExtent = extent_; ci.imageArrayLayers = 1; ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.imageExtent = extent_; ci.imageArrayLayers = 1; ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);   // copied for the frosted glass
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.preTransform = transform_; ci.compositeAlpha = alpha;
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR; ci.clipped = VK_TRUE;
     if ((r = vkCreateSwapchainKHR(device_, &ci, nullptr, &swapchain_)) != VK_SUCCESS) { error = vkError("vkCreateSwapchainKHR", r); return false; }
@@ -423,6 +431,8 @@ bool VkRenderer::createSwapchain(std::string& error) {
         // Purpose: one map pass: swapchain colour cleared once, shared depth/stencil. Invocation: initial surface.
         // Verification: existing surface-recovery tests and Actions tour.
         if(!makeMapPass(device_,colorFormat_,stencilFormat_,renderPass_,error))return false;
+        // The same pass for frames with frosted glass (glass_gpu.hpp): it leaves the picture ready to be copied instead of presented.
+        if(!makeMapPass(device_,colorFormat_,stencilFormat_,glassMapPass_,error,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL))return false;
     }
     views_.resize(images_.size()); framebuffers_.resize(images_.size()); rendered_.resize(images_.size());
     for (std::size_t i = 0; i < images_.size(); ++i) {
@@ -438,15 +448,31 @@ bool VkRenderer::createSwapchain(std::string& error) {
         VkSemaphoreCreateInfo s{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         if ((r = vkCreateSemaphore(device_, &s, nullptr, &rendered_[i])) != VK_SUCCESS) { error = vkError("present semaphore", r); return false; }
     }
+    prepareGlass((caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
     diag::log("vk swapchain %ux%u logical %ux%u transform=%d images=%zu format=%d", extent_.width, extent_.height,
               logical_.width, logical_.height, static_cast<int>(transform_), images_.size(), static_cast<int>(colorFormat_));
     return true;
+}
+
+// Frosted glass is an extra: if this GPU cannot do it, the map runs on without it and the log says why, once.
+void VkRenderer::prepareGlass(bool canCopy) {
+    if (glassFailed_) return;
+    std::string why = canCopy ? "" : "the screen image cannot be copied";
+    if (why.empty() && !glass_) {
+        glass_ = std::make_unique<VkGlass>(device_, physical_);
+        glass_->init(colorFormat_, kGlassVertexShader, sizeof kGlassVertexShader, kGlassFragmentShader, sizeof kGlassFragmentShader, why);
+    }
+    if (why.empty()) glass_->resize(views_, extent_, why);
+    if (why.empty()) return;
+    glassFailed_ = true; glass_.reset();
+    diag::log("glass off: %s (buttons and cards are only tinted)", why.c_str());
 }
 
 // Purpose: release only surface-size resources while retaining source geometry. Invocation: idle detach/resize.
 // Contract: framebuffers die before the stencil view they reference; pipelines survive a new extent.
 // Verification: existing surface-recovery route.
 void VkRenderer::destroySwapchain() {
+    if (glass_) glass_->release();
     for (auto s : rendered_) if (s) vkDestroySemaphore(device_, s, nullptr);
     for (auto f : framebuffers_) if (f) vkDestroyFramebuffer(device_, f, nullptr);
     for (auto v : views_) if (v) vkDestroyImageView(device_, v, nullptr);
@@ -1319,7 +1345,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     std::memcpy(clears[0].color.float32, bg, sizeof bg);
     clears[1].depthStencil = {1.f, 0};
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rb.renderPass = renderPass_; rb.framebuffer = framebuffers_[index]; rb.renderArea = {{0, 0}, extent_};
+    const bool glass = glass_ && glass_->ready() && !glassPieces_.empty();
+    rb.renderPass = glass ? glassMapPass_ : renderPass_; rb.framebuffer = framebuffers_[index]; rb.renderArea = {{0, 0}, extent_};
     rb.clearValueCount = 2; rb.pClearValues = clears;
     vkCmdBeginRenderPass(f.cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
     {
@@ -1963,6 +1990,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     float textRotation[4];rotationFor(transform_,textRotation);labels_->draw(f.cmd,frame_,textRotation,stats.labels);
     stats.batches+=marks_->draw(f.cmd,frame_,textRotation,extent_);   // app pins / route lines above the labels
     vkCmdEndRenderPass(f.cmd);
+    if (glass) {
+        glass_->record(f.cmd, index, images_[index], glassPieces_, logical_, textRotation, 12 * float(camera_.density), glassSaturation_);
+        if (!glassLogged_) { glassLogged_ = true; diag::log("glass on pieces=%zu blur px=%.0f", glassPieces_.size(), 12 * camera_.density); }
+    }
     if (timestamps_) vkCmdWriteTimestamp(f.cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamps_, frame_ * 2 + 1);
     if ((r = vkEndCommandBuffer(f.cmd)) != VK_SUCCESS) { error = vkError("vkEndCommandBuffer", r); return Result::Failed; }
     finishRecordPart(3);

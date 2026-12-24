@@ -91,7 +91,7 @@ unset(CMAKE_VISIBILITY_INLINES_HIDDEN)
 # --- shaders (offline SPIR-V, embedded as C words) -------------------------------------------------------------------
 find_program(IOSMAPS_GLSLC NAMES glslc HINTS "${CMAKE_ANDROID_NDK}/shader-tools/linux-x86_64" REQUIRED)
 set(IOSMAPS_SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-foreach(program map label solid globe_base sky_atmo sky_stars ground landmark sat flyover_mesh flyover_splat marks)
+foreach(program map label solid globe_base sky_atmo sky_stars ground landmark sat flyover_mesh flyover_splat marks glass)
  foreach(stage vert frag)
   set(output "${IOSMAPS_SHADER_OUT}/${program}.${stage}.inc")
   add_custom_command(OUTPUT "${output}"
@@ -159,7 +159,7 @@ file(WRITE "${IOSMAPS_SHADER_OUT}/sky20grey.rgba.inc" "${IOSMAPS_SKYGREY_BYTES}"
 # Verification: detail_check uses these same sources before the Android build.
 set(IOSMAPS_RENDERER "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../renderer-core")
 add_library(iosmapscore SHARED
-    core_jni.cpp core.cpp camera.cpp globe.cpp diag.cpp net.cpp vmp4.cpp elevation_raster.cpp scene.cpp mesh.cpp solid_mesh.cpp vk_renderer.cpp vertex_pool.cpp apple_tiles.cpp style.cpp text_engine.cpp label_gpu.cpp ground.cpp ground_gpu.cpp landmark.cpp landmark_gpu.cpp satellite.cpp sat_gpu.cpp flyover.cpp flyover_gpu.cpp marks_gpu.cpp
+    core_jni.cpp core.cpp camera.cpp globe.cpp diag.cpp net.cpp vmp4.cpp elevation_raster.cpp scene.cpp mesh.cpp solid_mesh.cpp vk_renderer.cpp vertex_pool.cpp apple_tiles.cpp style.cpp text_engine.cpp label_gpu.cpp ground.cpp ground_gpu.cpp landmark.cpp landmark_gpu.cpp satellite.cpp sat_gpu.cpp flyover.cpp flyover_gpu.cpp marks_gpu.cpp glass_gpu.cpp
     apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp nav_engine.cpp nav_matcher.cpp nav_session.cpp nav_camera.cpp route_drape.cpp traffic.cpp transit.cpp puck.cpp
     third_party/libtess2/Source/bucketalloc.c third_party/libtess2/Source/dict.c third_party/libtess2/Source/geom.c
     third_party/libtess2/Source/mesh.c third_party/libtess2/Source/priorityq.c third_party/libtess2/Source/sweep.c third_party/libtess2/Source/tess.c

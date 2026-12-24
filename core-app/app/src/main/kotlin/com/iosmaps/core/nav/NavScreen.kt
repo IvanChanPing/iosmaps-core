@@ -9,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -214,14 +215,16 @@ fun NavScreen(onEnd: () -> Unit) {
     LaunchedEffect(Unit) { NavArrows.load(ctx.assets); NavMapLayer.init(ctx); NavMapLayer.flat = !prefs.getBoolean("nav3D", true) }
     LaunchedEffect(night) { NavMapLayer.setNight(night) }
     LaunchedEffect(s, model) { NavMapLayer.update(s, model) }
-    DisposableEffect(Unit) { onDispose { NavMapLayer.clear() } }
+    DisposableEffect(Unit) { onDispose { NavMapLayer.clear(); MapGlass.clear() } }
 
     // ---- per-frame: map bearing for the compass, puck arrow and route width (NavMapLayer.onFrame) ----
+    var glassIos by remember { mutableStateOf(prefs.getBoolean("navGlassIos", false)) }
     var bearing by remember { mutableDoubleStateOf(0.0) }
     LaunchedEffect(Unit) {
         while (true) withFrameNanos {
             val cam = NativeCore.mapCamera()
             NavMapLayer.onFrame(cam)
+            MapGlass.publish(if (glassIos) tune("NAV_GLASS_SATURATION", 1.6).toFloat() else 1f)   // test app: iOS Glass = stronger map colours
             if (cam.size > 4 && cam[4] != bearing) bearing = cam[4]
         }
     }
@@ -243,7 +246,6 @@ fun NavScreen(onEnd: () -> Unit) {
     var detailsOpen by remember { mutableStateOf(false) }
     var voiceLevel by remember { mutableIntStateOf(prefs.getInt(NavTrip.KEY_VOICE_LEVEL, 0).coerceIn(0, 2)) }
     var volume by remember { mutableIntStateOf(prefs.getInt(NavTrip.KEY_VOICE_VOLUME, 1).let { if (it in 0..2) it else 1 }) }
-    var glassIos by remember { mutableStateOf(prefs.getBoolean("navGlassIos", false)) }
     var threeD by remember { mutableStateOf(prefs.getBoolean("nav3D", true)) }
     var satellite by remember { mutableStateOf(prefs.getBoolean("navSatellite", false)) }
     val tray = remember { Animatable(0f) }   // 0 closed .. 1 open (rows shown)
@@ -339,7 +341,8 @@ fun NavScreen(onEnd: () -> Unit) {
         AnimatedVisibility(!showArrival, Modifier.align(Alignment.TopCenter), enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp)
                 .graphicsLayer { translationY = -(1 - enter.value) * (size.height + 40.dp.toPx()) }
-                .onGloballyPositioned { if (!listExpanded) signBottom = it.boundsInRoot().bottom }) {
+                .onGloballyPositioned { if (!listExpanded) signBottom = it.boundsInRoot().bottom }
+                .mapGlass(38.dp, !s.stepsOnly, glassFade())) {
                 val bottomRound = if (thenShown || listExpanded) 0.dp else 38.dp
                 Column(Modifier.fillMaxWidth().shadow(6.dp, RoundedCornerShape(38.dp, 38.dp, bottomRound, bottomRound))
                     .clip(RoundedCornerShape(38.dp, 38.dp, bottomRound, bottomRound)).background(signFill)
@@ -445,22 +448,23 @@ fun NavScreen(onEnd: () -> Unit) {
         val buttonsVisible = !s.stepsOnly && !listExpanded && !showArrival
         AnimatedVisibility(buttonsVisible, Modifier.align(Alignment.TopEnd).padding(top = sideTop, end = 16.dp),
             enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
+            val shown = glassFade(); val fade = { shown() * enter.value }
             Column(Modifier.alpha(enter.value), horizontalAlignment = Alignment.CenterHorizontally) {
-                RoundButton(if (overviewMode) "tbt" else "route", if (overviewMode) "Turn-by-Turn Mode" else "Overview Mode", buttonFill, ink, Modifier.padding(top = 10.dp)) {
+                RoundButton(if (overviewMode) "tbt" else "route", if (overviewMode) "Turn-by-Turn Mode" else "Overview Mode", buttonFill, ink, Modifier.padding(top = 10.dp), fade = fade) {
                     overviewMode = !overviewMode
                     if (overviewMode) NavMapLayer.overview() else NavMapLayer.recenter()
                     DiagLog.post("iosnav " + if (overviewMode) "overview mode" else "turn-by-turn mode")
                 }
                 RoundButton("audio$voiceLevel", arrayOf("All Voice Guidance", "Alerts Only", "No Voice Guidance")[voiceLevel], buttonFill, ink, Modifier.padding(top = 10.dp),
-                    onLong = { settingsOpen = true; DiagLog.post("iosnav settings open") }) { mapOpen = false; voiceOpen = !voiceOpen }
-                RoundButton("layers", "Map", buttonFill, ink, Modifier.padding(top = tune("NAV_MAP_BUTTON_GAP_PT", 10.0).dp), size = tune("NAV_MAP_BUTTON_SIZE_PT", 60.0).dp) {
+                    onLong = { settingsOpen = true; DiagLog.post("iosnav settings open") }, fade = fade) { mapOpen = false; voiceOpen = !voiceOpen }
+                RoundButton("layers", "Map", buttonFill, ink, Modifier.padding(top = tune("NAV_MAP_BUTTON_GAP_PT", 10.0).dp), size = tune("NAV_MAP_BUTTON_SIZE_PT", 60.0).dp, fade = fade) {
                     voiceOpen = false; mapOpen = !mapOpen
                 }
             }
         }
         AnimatedVisibility(!following && !s.stepsOnly && !showArrival, Modifier.align(Alignment.TopStart).padding(top = sideTop + 12.dp, start = 16.dp),
             enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
-            Box(Modifier.size(60.dp).shadow(4.dp, CircleShape).clip(CircleShape).background(buttonFill)
+            Box(Modifier.size(60.dp).shadow(4.dp, CircleShape).clip(CircleShape).mapGlass(30.dp, !night, glassFade()).background(buttonFill)
                 .clickable { DiagLog.post("iosnav compass tapped -> north up"); NavMapLayer.northUp() }
                 .semantics { contentDescription = "Compass, heading ${(((bearing % 360) + 360) % 360).roundToInt()} degrees" }) {
                 CompassGlyph(bearing, ink, Modifier.fillMaxSize())
@@ -473,7 +477,7 @@ fun NavScreen(onEnd: () -> Unit) {
             Box(Modifier.fillMaxWidth()) {
                 androidx.compose.animation.AnimatedVisibility(!following && !overviewMode && !showArrival, Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = tune("NAV_RECENTER_TRAY_GAP_PT", 16.3).dp),
                     enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
-                    RoundButton("recenter", "Recenter", buttonFill, ink, Modifier) {
+                    RoundButton("recenter", "Recenter", buttonFill, ink, Modifier, fade = glassFade()) {
                         if (s.stepsOnly) NavMapLayer.frameStep(stepsIdx) else NavMapLayer.recenter()
                     }
                 }
@@ -484,12 +488,12 @@ fun NavScreen(onEnd: () -> Unit) {
                         .shadow(4.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).background(if (night) Color(0xFF1C1C1E) else Color.White)
                         .padding(horizontal = 14.dp, vertical = 7.dp)) { T(roadPillText, 20f, Color(0xFF1766DF), FontWeight.Bold) }
             }
-            TrafficAlertCard(s.alert.takeIf { !showArrival && !s.stepsOnly }, if (night) Color(0xFF1C1C1E) else Color.White, label, secondary)
+            TrafficAlertCard(s.alert.takeIf { !showArrival && !s.stepsOnly }, trayFill, label, secondary)
             // etaTray
             AnimatedVisibility(!listExpanded, enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
                 Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = tune("NAV_TRAY_BOTTOM_PT", 8.0).dp)
                     .onGloballyPositioned { if (s.stepsOnly || showArrival || roadPillText.isEmpty()) viewBottom = it.boundsInRoot().top }
-                    .shadow(8.dp, RoundedCornerShape(40.dp)).clip(RoundedCornerShape(40.dp)).background(trayFill).padding(vertical = 6.dp)) {
+                    .shadow(8.dp, RoundedCornerShape(40.dp)).clip(RoundedCornerShape(40.dp)).mapGlass(40.dp, !night, glassFade()).background(trayFill).padding(vertical = 6.dp)) {
                     var dragStartFrac = 0f
                     Column(Modifier.fillMaxWidth()
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !showArrival) {
@@ -594,7 +598,7 @@ fun NavScreen(onEnd: () -> Unit) {
         }
         AnimatedVisibility(voiceOpen, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(8.dp),
             enter = slideInVertically(tween(CARD_MS, easing = CARD)) { it }, exit = slideOutVertically(tween(CARD_MS, easing = CARD)) { it + 40 }) {
-            Column(Modifier.fillMaxWidth().shadow(12.dp, RoundedCornerShape(44.dp)).clip(RoundedCornerShape(44.dp)).background(glassCard)
+            Column(Modifier.fillMaxWidth().shadow(12.dp, RoundedCornerShape(44.dp)).clip(RoundedCornerShape(44.dp)).mapGlass(44.dp, !night).background(glassCard)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { voiceBump++ }
                 .padding(start = 15.4.dp, end = 15.4.dp, top = 22.dp, bottom = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -633,7 +637,7 @@ fun NavScreen(onEnd: () -> Unit) {
             enter = slideInVertically(tween(tune("NAV_MAP_CARD_MS", CARD_MS.toDouble()).toInt(), easing = CARD)) { it },
             exit = slideOutVertically(tween(tune("NAV_MAP_CARD_MS", CARD_MS.toDouble()).toInt(), easing = CARD)) { it + 40 }) {
             val rad = tune("NAV_MAP_CARD_RADIUS_PT", 44.0).dp
-            Column(Modifier.fillMaxWidth().shadow(12.dp, RoundedCornerShape(rad)).clip(RoundedCornerShape(rad)).background(glassCard)
+            Column(Modifier.fillMaxWidth().shadow(12.dp, RoundedCornerShape(rad)).clip(RoundedCornerShape(rad)).mapGlass(rad, !night).background(glassCard)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { mapBump++ }
                 .padding(start = 15.4.dp, end = 15.4.dp, top = 22.dp, bottom = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -727,10 +731,17 @@ private fun Metrics(s: NavTrip.State, st: org.json.JSONObject?, blank: Boolean, 
     }
 }
 
+/** The fade of the AnimatedVisibility around a glass piece, for the blur the map draws behind it (same time and curve as the fades here). */
+@Composable
+private fun androidx.compose.animation.AnimatedVisibilityScope.glassFade(): () -> Float {
+    val a = transition.animateFloat({ tween(ANIM_MS, easing = EASE) }, label = "glass") { if (it == androidx.compose.animation.EnterExitState.Visible) 1f else 0f }
+    return { a.value }
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun RoundButton(kind: String, desc: String, fill: Color, ink: Int, modifier: Modifier, size: Dp = 60.dp, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
-    Box(modifier.size(size).shadow(tune("NAV_BUTTON_SHADOW_DP", 4.0).dp, CircleShape).clip(CircleShape).background(fill)
+private fun RoundButton(kind: String, desc: String, fill: Color, ink: Int, modifier: Modifier, size: Dp = 60.dp, onLong: (() -> Unit)? = null, fade: () -> Float = { 1f }, onClick: () -> Unit) {
+    Box(modifier.size(size).shadow(tune("NAV_BUTTON_SHADOW_DP", 4.0).dp, CircleShape).clip(CircleShape).mapGlass(size / 2, fill.alpha < 1f, fade).background(fill)
         .combinedClickable(onLongClick = onLong, onClick = { DiagLog.post("iosnav button $desc"); onClick() })
         .semantics { contentDescription = desc }) {
         NavGlyph(kind, ink, Modifier.fillMaxSize(), holeInk = if (ink == 0xFF000000.toInt()) 0xFFFFFFFF.toInt() else 0xFF2C2C2E.toInt())
@@ -812,7 +823,7 @@ private fun TrafficAlertCard(alert: org.json.JSONObject?, fill: Color, label: Co
         val bar = remember(key) { Animatable((1f - (System.currentTimeMillis() - a.optLong("sinceMs")) / (seconds * 1000f)).coerceIn(0f, 1f)) }
         LaunchedEffect(key) { DiagLog.post("iosnav alert card ${a.optString("style")}"); bar.animateTo(0f, tween((bar.value * seconds * 1000).toInt(), easing = androidx.compose.animation.core.LinearEasing)) }
         fun answer(yes: Boolean) { DiagLog.post("iosnav alert answer yes=$yes"); NavTrip.answerAlert(yes) }
-        Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = 8.dp).shadow(8.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp)).background(fill)
+        Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = 8.dp).shadow(8.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp)).mapGlass(28.dp, fill.alpha < 1f, glassFade()).background(fill)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (a.optInt("kind") > 0) Box(Modifier.padding(end = 12.dp)) { com.iosmaps.rea.IncidentIcon(a.optInt("kind"), 40f) }

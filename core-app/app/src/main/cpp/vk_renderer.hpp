@@ -16,6 +16,7 @@
 #include "landmark_gpu.hpp"
 #include "sat_gpu.hpp"
 #include "marks_gpu.hpp"
+#include "glass_gpu.hpp"
 #include "flyover_gpu.hpp"
 #include "satellite.hpp"
 #include <android/native_window.h>
@@ -79,6 +80,8 @@ public:
     // App pins / route lines (marks_gpu.hpp, map API for the REA screens): core sets the frame's marks (map-surface pixels,
     // projected with the same camera) before drawTiles; a fade-only frame keeps the last ones (same camera).
     void setMarks(MarkFrame frame) { marksFrame_ = std::move(frame); }
+    /// Pieces of the screen that show the map blurred, in map-surface pixels; empty = none. Kept until the next call.
+    void setGlass(std::vector<GlassPiece> pieces, float saturation) { glassPieces_ = std::move(pieces); glassSaturation_ = saturation; }
     // Terrain-on factor G of the last drawn frame (route lines rise by height * G like the raised roads; one frame behind).
     float terrainG() const { return terrainG_; }
     // Ground metres at lat/lon (degrees) from the finest loaded street-detail elevation raster (the one point labels use), NaN
@@ -246,6 +249,7 @@ private:
     VkDeviceMemory stencilMemory_ = VK_NULL_HANDLE;
     VkImageView stencilView_ = VK_NULL_HANDLE;
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
+    VkRenderPass glassMapPass_ = VK_NULL_HANDLE;      // the map pass of a frame with frosted glass
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline stencilPipe_ = VK_NULL_HANDLE, coverPipe_ = VK_NULL_HANDLE, linePipe_ = VK_NULL_HANDLE,
                groundDepthPipe_ = VK_NULL_HANDLE,   // linePipe_ + depth test/write: raised street ground (terrain-on step 4)
@@ -294,6 +298,9 @@ private:
     std::unique_ptr<VkLandmarks> landmarks_;          // item 13: DVas landmark models (landmark_gpu.hpp)
     std::unique_ptr<VkSatellite> satellite_;          // satellite mode imagery (sat_gpu.hpp)
     std::unique_ptr<VkMarks> marks_;                  // app pins / route lines (marks_gpu.hpp)
+    std::unique_ptr<VkGlass> glass_;                  // the map blurred behind the trip screen (glass_gpu.hpp)
+    std::vector<GlassPiece> glassPieces_; float glassSaturation_ = 1; bool glassFailed_ = false, glassLogged_ = false;
+    void prepareGlass(bool canCopy);
     MarkFrame marksFrame_;
     std::unique_ptr<VkFlyover> flyover_;              // item 13c-S2: Apple Flyover tiles (flyover_gpu.hpp)
     std::vector<FlyDraw> flyDraws_;

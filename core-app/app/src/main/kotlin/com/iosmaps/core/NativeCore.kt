@@ -67,6 +67,8 @@ object NativeCore {
     /** Its compass wedge: degrees clockwise from true north, accuracy in degrees (< 0 = no compass, no wedge). */
     external fun userHeading(degrees: Float, accuracyDeg: Float)
     external fun hideUser()
+    /** The map blurred behind pieces of the screen: {x, y, width, height, corner radius, alpha} each, in map pixels; empty = none. */
+    external fun setGlass(pieces: FloatArray, saturation: Float)
     /** The phone cannot get a location any more: the dot stays where it is, grey, until the next [userLocation]. */
     external fun userLocationLost()
     /** Map Modes > Traffic: Apple's live speeds as coloured lines on the roads (not in Satellite). */
