@@ -484,6 +484,7 @@ fun NavScreen(onEnd: () -> Unit) {
                         .shadow(4.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)).background(if (night) Color(0xFF1C1C1E) else Color.White)
                         .padding(horizontal = 14.dp, vertical = 7.dp)) { T(roadPillText, 20f, Color(0xFF1766DF), FontWeight.Bold) }
             }
+            TrafficAlertCard(s.alert.takeIf { !showArrival && !s.stepsOnly }, if (night) Color(0xFF1C1C1E) else Color.White, label, secondary)
             // etaTray
             AnimatedVisibility(!listExpanded, enter = fadeIn(tween(ANIM_MS, easing = EASE)), exit = fadeOut(tween(ANIM_MS, easing = EASE))) {
                 Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = tune("NAV_TRAY_BOTTOM_PT", 8.0).dp)
@@ -792,7 +793,51 @@ private fun SwitchRow(glyph: String, title: String, on: Boolean, label: Color, o
     }
 }
 
-/** settingsCard — "Voice & Settings": avoid tolls / highways / live traffic, distances, voice, spoken voice, volume, wake. */
+/**
+ * trafficAlertCard — Apple's traffic alert during a drive (owner 2026-12-24): white rounded card right above the arrival tray. Left the incident's
+ * icon (the one on the map), then a bold title ("Crash Ahead") over a grey line ("I-95 N · 2.1 mi", the distance counts down), X at the right. A faster
+ * route has two capsules below: grey "No", green "Yes" (drives it). The thin bar at the bottom runs out in the time Apple gives (20 s), then the card
+ * goes by itself, which means "No". Off switch: "Traffic Alerts" in Voice & Settings and in Preferences. [alert] = NavTrip.State.alert.
+ * Status: compile-only; phone UNVERIFIED.
+ */
+@Composable
+private fun TrafficAlertCard(alert: org.json.JSONObject?, fill: Color, label: Color, secondary: Color) {
+    val ctx = LocalContext.current
+    var last by remember { mutableStateOf<org.json.JSONObject?>(null) }   // stays for the way out
+    if (alert != null) last = alert
+    AnimatedVisibility(alert != null, enter = slideInVertically(tween(CARD_MS, easing = CARD)) { it } + fadeIn(tween(ANIM_MS, easing = EASE)),
+        exit = slideOutVertically(tween(ANIM_MS, easing = EASE)) { it } + fadeOut(tween(ANIM_MS, easing = EASE))) {
+        val a = last ?: return@AnimatedVisibility
+        val key = a.optString("key"); val seconds = a.optInt("seconds", 20).coerceAtLeast(1)
+        val bar = remember(key) { Animatable((1f - (System.currentTimeMillis() - a.optLong("sinceMs")) / (seconds * 1000f)).coerceIn(0f, 1f)) }
+        LaunchedEffect(key) { DiagLog.post("iosnav alert card ${a.optString("style")}"); bar.animateTo(0f, tween((bar.value * seconds * 1000).toInt(), easing = androidx.compose.animation.core.LinearEasing)) }
+        fun answer(yes: Boolean) { DiagLog.post("iosnav alert answer yes=$yes"); NavTrip.answerAlert(yes) }
+        Column(Modifier.fillMaxWidth().padding(start = 17.dp, end = 17.dp, bottom = 8.dp).shadow(8.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp)).background(fill)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (a.optInt("kind") > 0) Box(Modifier.padding(end = 12.dp)) { com.iosmaps.rea.IncidentIcon(a.optInt("kind"), 40f) }
+                Column(Modifier.weight(1f)) {
+                    T(a.optString("title"), 20f, label, FontWeight.Bold, maxLines = 2)
+                    val line = a.optString("subtitle").replace("{distance}", formatDistance(ctx, a.optDouble("metres", 0.0)))
+                    if (line.isNotEmpty()) T(line, 17f, secondary, maxLines = 2)
+                }
+                CloseX(32.dp, Color(0x1F767680), label) { answer(false) }
+            }
+            val buttons = a.optJSONArray("buttons")
+            if (buttons != null && buttons.length() > 0) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (i in 0 until buttons.length()) {
+                    val yes = buttons.getJSONArray(i).optBoolean(1)
+                    Box(Modifier.weight(1f).height(48.dp).clip(CircleShape).background(if (yes) Color(0xFF34C759) else Color(0x1F767680)).clickable { answer(yes) }, contentAlignment = Alignment.Center) {
+                        T(buttons.getJSONArray(i).optString(0), 18f, if (yes) Color.White else label, FontWeight.SemiBold)
+                    }
+                }
+            }
+            Box(Modifier.fillMaxWidth(bar.value).height(3.dp).background(SYSTEM_BLUE))
+        }
+    }
+}
+
+/** settingsCard — "Voice & Settings": traffic alerts, avoid tolls / highways / live traffic, distances, voice, spoken voice, volume, wake. */
 @Composable
 private fun SettingsCard(prefs: android.content.SharedPreferences, fill: Color, label: Color, onClose: () -> Unit, onVoiceLevel: (Int) -> Unit, onVolume: (Int) -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
@@ -806,6 +851,7 @@ private fun SettingsCard(prefs: android.content.SharedPreferences, fill: Color, 
         Column(Modifier.heightIn(max = maxH).verticalScroll(rememberScrollState())) {
             key(tick) {
                 fun toggle(key: String, def: Boolean) { prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply(); NavTrip.pushSettings(); tick++ }
+                SettingRow("Traffic Alerts", if (prefs.getBoolean(NavTrip.KEY_TRAFFIC_ALERTS, true)) "On" else "Off", label) { toggle(NavTrip.KEY_TRAFFIC_ALERTS, true) }
                 SettingRow("Avoid Tolls", if (prefs.getBoolean(NavTrip.KEY_AVOID_TOLLS, false)) "On" else "Off", label) { toggle(NavTrip.KEY_AVOID_TOLLS, false) }
                 SettingRow("Avoid Highways", if (prefs.getBoolean(NavTrip.KEY_AVOID_HIGHWAYS, false)) "On" else "Off", label) { toggle(NavTrip.KEY_AVOID_HIGHWAYS, false) }
                 SettingRow("Ignore Live Traffic", if (prefs.getBoolean("NavigationDirectionsIgnoreLiveTraffic", false)) "On" else "Off", label) { toggle("NavigationDirectionsIgnoreLiveTraffic", false) }

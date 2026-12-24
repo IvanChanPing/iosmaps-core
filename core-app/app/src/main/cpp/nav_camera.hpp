@@ -12,5 +12,7 @@ void cameraRoute(const double* latLon, std::size_t points, const double* steps, 
 // transport 0 car / 1 on foot / 2 bike};
 // top / bottom = pixels covered by the sign and by the road pill. Out = {centre lat, lng, app zoom, bearing, tilt, rule, curviness,
 // car x px, car y px, distance m}; empty = no camera (no route or no screen size).
+// Places (lat/lng pairs) of the traffic alert on screen; none = the ordinary cameras.
+void cameraIncident(const double* latLon, std::size_t points);
 std::vector<double> cameraUpdate(const double* in, std::size_t count);
 }  // namespace iosmaps::core::nav

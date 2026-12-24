@@ -39,6 +39,7 @@ object NavTrip {
     const val KEY_VOICE_LEVEL = "NavigationVoiceGuidanceLevelDriving" // 0 all, 1 alerts only, 2 none
     const val KEY_VOICE_VOLUME = "SpokenGuidanceVolumeUserChoice"            // index into VOICE_VOLUMES (default 1 = Normal)
     const val KEY_SPOKEN_VOICE = "NavSpokenVoice"                     // NavVoice.CHOICES
+    const val KEY_TRAFFIC_ALERTS = "NavTrafficAlerts"                // Apple's traffic alerts during a drive (default on)
     const val KEY_WAKE_DEVICE = "SpokenDirectionsWakeDevice"
     val VOICE_VOLUMES = floatArrayOf(0.3f, 1.0f, 2.0f)
     private const val SAVE = "nav-trip"
@@ -58,6 +59,8 @@ object NavTrip {
         val routeVersion get() = json.optInt("routeVersion")
         val lastFixMs get() = json.optLong("lastFixMs")
         val status: JSONObject? get() = json.optJSONObject("status")
+        /** The traffic alert to show now (nav_session.cpp snapshot), or null. */
+        val alert: JSONObject? get() = json.optJSONObject("alert")
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -119,8 +122,11 @@ object NavTrip {
         if (!::app.isInitialized) return
         val p = app.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
         NativeCore.navSettings(p.getBoolean(KEY_AVOID_TOLLS, false), p.getBoolean(KEY_AVOID_HIGHWAYS, false), isMetric(app),
-            p.getInt(KEY_VOICE_LEVEL, 0).coerceIn(0, 2))
+            p.getInt(KEY_VOICE_LEVEL, 0).coerceIn(0, 2), p.getBoolean(KEY_TRAFFIC_ALERTS, true))
     }
+
+    /** The traffic alert's card was answered: "Yes" (drive the faster route) or "No" / X. */
+    fun answerAlert(accept: Boolean) = NativeCore.navAnswerAlert(accept)
 
     /** Saved destination {lat, lng, name} of a trip that was running when the app process ended, or null. */
     fun savedTrip(ctx: Context): Triple<Double, Double, String>? {

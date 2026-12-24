@@ -109,6 +109,8 @@ object NativeCore {
     external fun navCameraRoute(line: DoubleArray, steps: DoubleArray, marks: DoubleArray)
     /** One position -> {centre lat, lng, zoom, bearing, tilt, ...} for [followTo] with row 0.5; empty = no camera yet. */
     external fun navCameraUpdate(input: DoubleArray): DoubleArray
+    /** Places (lat, lng pairs) of the traffic alert on screen: the camera then shows the car and them from above; empty = ordinary cameras. */
+    external fun navCameraIncident(places: DoubleArray)
     /** [latLon] pairs -> [xy] pairs in map-surface pixels for the last frame on screen; NaN where not visible.
      *  Returns that frame's id (0 = no frame yet); the id changes whenever the map moves. */
     external fun project(latLon: DoubleArray, xy: FloatArray): Long
@@ -154,13 +156,16 @@ object NativeCore {
     /** Starts a trip to [lat]/[lng] named [name] (replaces a running one); [stepsOnly] = iOS "Steps" trip, nothing spoken;
      *  [transport] 0 car, 1 on foot, 2 bike. */
     external fun navStart(lat: Double, lng: Double, name: String, stepsOnly: Boolean, transport: Int)
-    /** Trip settings: avoid tolls/highways (next route request), metric spoken distances, voice level 0 all / 1 alerts / 2 none. */
-    external fun navSettings(avoidTolls: Boolean, avoidHighways: Boolean, metric: Boolean, voiceLevel: Int)
+    /** Trip settings: avoid tolls/highways (next route request), metric spoken distances, voice level 0 all / 1 alerts / 2 none,
+     *  Apple's traffic alerts by car on/off. */
+    external fun navSettings(avoidTolls: Boolean, avoidHighways: Boolean, metric: Boolean, voiceLevel: Int, trafficAlerts: Boolean)
     /** One GPS fix; negative accuracy / course / courseAccuracy / speed = unknown; [timeMs] wall clock when it was taken. */
     external fun navFix(lat: Double, lng: Double, accuracy: Double, course: Double, courseAccuracy: Double, speed: Double, timeMs: Long)
     external fun navPrecise(precise: Boolean)
     external fun navServiceFailed(reason: String)
     external fun navRetry()
+    /** Answer of the traffic alert's card: true = its "Yes" (drive the faster route), false = "No" or X. */
+    external fun navAnswerAlert(accept: Boolean)
     external fun navSelectAlternate(index: Int)
     /** The voice could not play prompt [seq] (audio focus refused): C++ may pick that line again while its window lasts. */
     external fun navSpokenResult(seq: Long, ok: Boolean)

@@ -442,7 +442,7 @@ internal object MapIncident {
 
 /** incidentIcon — the icon of the map, from the same picture (assets/traffic-incidents.webp: cells of 114 pixels, the largest icons in the last row). */
 @Composable
-private fun IncidentIcon(kind: Int, sizeDp: Float) {
+internal fun IncidentIcon(kind: Int, sizeDp: Float) {
     val assets = androidx.compose.ui.platform.LocalContext.current.assets
     val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, kind) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

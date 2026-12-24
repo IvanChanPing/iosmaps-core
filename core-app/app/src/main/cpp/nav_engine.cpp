@@ -236,6 +236,17 @@ double NavEngine::remainingSeconds(double along, int st) const {
     return sec;
 }
 
+void NavEngine::updateTimes(double along, const std::vector<int>& seconds) {
+    int st = 0;
+    while (st < int(stepEndDist_.size()) - 1 && along >= stepEndDist_[std::size_t(st)]) ++st;
+    for (std::size_t i = std::size_t(st); i < std::min(seconds.size(), stepTime_.size()); ++i) {
+        if (seconds[i] < 0) continue;
+        const double start = i == 0 ? 0 : stepEndDist_[i - 1], length = stepEndDist_[i] - start;
+        const double left = i == std::size_t(st) && length > 0 ? (stepEndDist_[i] - along) / length : 1;
+        if (left > 0.02) stepTime_[i] = int(std::lround(seconds[i] / std::min(1.0, left)));   // nearly done: keep the old time
+    }
+}
+
 Status NavEngine::copyLast(const std::string& note) const {
     Status s;
     if (!last_) { s.note = note; return s; }

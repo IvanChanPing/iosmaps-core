@@ -33,23 +33,7 @@ std::future<std::vector<std::uint8_t>> start(const Request& request, bool phonet
     }).detach();
     return future;
 }
-}  // namespace
-
-Json directions(const Request& request) {
-    const auto t0 = std::chrono::steady_clock::now();
-    auto written = start(request, false);
-    auto phonetic = start(request, true);
-    const auto wr = written.get();   // throws the written failure
-    std::vector<std::uint8_t> ph;
-    bool havePhonetic = false;
-    if (phonetic.wait_for(std::chrono::seconds(3)) == std::future_status::ready) {
-        try { ph = phonetic.get(); havePhonetic = true; } catch (const std::exception& e) { diag::log("directions phonetic failed: %s", e.what()); }
-    } else diag::log("directions phonetic reply later than 3 s after the written one: not used");
-    Json result = compactFromResponses(wr, havePhonetic ? &ph : nullptr);
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    result["ms"] = ms;
-    diag::log("directions %s routes=%zu phonetic=%d ms=%lld", request.mode.c_str(), result["routes"].size(), havePhonetic ? 1 : 0,
-              static_cast<long long>(ms));
+void heights(const Json& result) {
     // Route heights (owner 2026-12-21 item 22): each route's polyline + elevationCm to core, so its route line can rise onto the
     // raised roads. One hook for both callers (NativeCore.directions preview and the nav session). Same doubles as the JSON
     // Kotlin gets, so markLine finds them by exact lat/lon.
@@ -70,6 +54,32 @@ Json directions(const Request& request) {
         }
         if (ok) core::routeHeights(ll, metres);
     }
+}
+}  // namespace
+
+Json directions(const Request& request) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto written = start(request, false);
+    auto phonetic = start(request, true);
+    const auto wr = written.get();   // throws the written failure
+    std::vector<std::uint8_t> ph;
+    bool havePhonetic = false;
+    if (phonetic.wait_for(std::chrono::seconds(3)) == std::future_status::ready) {
+        try { ph = phonetic.get(); havePhonetic = true; } catch (const std::exception& e) { diag::log("directions phonetic failed: %s", e.what()); }
+    } else diag::log("directions phonetic reply later than 3 s after the written one: not used");
+    Json result = compactFromResponses(wr, havePhonetic ? &ph : nullptr, request.live);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    result["ms"] = ms;
+    diag::log("directions %s routes=%zu phonetic=%d ms=%lld", request.mode.c_str(), result["routes"].size(), havePhonetic ? 1 : 0,
+              static_cast<long long>(ms));
+    heights(result);
+    return result;
+}
+
+Json tripUpdate(const Json& ask) {
+    Json result = tripUpdateFromResponse(fetch(tripUpdateEnvelope(ask)), ask);
+    diag::log("directions trip update status=%d steps=%zu alerts=%zu routes=%zu", result["status"].get<int>(), result["steps"].size(), result["alerts"].size(), result["routes"].size());
+    heights(result);
     return result;
 }
 }  // namespace iosmaps::core::directions

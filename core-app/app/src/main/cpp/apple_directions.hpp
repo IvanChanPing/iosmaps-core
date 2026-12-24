@@ -24,12 +24,21 @@ struct Request {
     std::string mode = "drive";       // drive | transit | walk | cycle
     bool avoidTolls = false, avoidHighways = false;
     double course = -1;               // the car's course 0..360 at the origin, -1 none
+    bool live = false;                // a drive with traffic alerts: routes also carry "alerts" and what tripUpdate needs ("update")
 };
 
 // The exact ARPC request (written = with unabbreviated localisation capability, phonetic = without).
 std::vector<std::uint8_t> envelope(const Request& request, bool phonetic);
 // Both replies (with their 10-byte ARPC header) -> compact JSON. phonetic may be null/empty/malformed (optional).
-Json compactFromResponses(const std::vector<std::uint8_t>& written, const std::vector<std::uint8_t>* phonetic);
+Json compactFromResponses(const std::vector<std::uint8_t>& written, const std::vector<std::uint8_t>* phonetic, bool live = false);
+// Trip update, as iOS asks every 2 minutes during a drive (owner 2026-12-24, traffic alerts): same address, ARPC type 48. ask = {route (a route's
+// "update"), along (metres driven), lat, lng, course, speed, toLat, toLng, avoidTolls, avoidHighways, seconds (since the start), session [2 numbers as
+// text], trip (16 characters), last (response id), shown (alert id)}. Reply = {status 0 = fine, last, sessionState, steps [[id, seconds]] still ahead,
+// alerts, routes (compact, better or other ways from here)}. An alert = {id, style, type, title, subtitle, spoken (each {text, args}), show, hide,
+// incident (metres left to the end of the route), seconds, min, pause, priority, kind (of incident), saved (seconds), buttons [[text, accept]], points}.
+std::vector<std::uint8_t> tripUpdateEnvelope(const Json& ask);
+Json tripUpdateFromResponse(const std::vector<std::uint8_t>& reply, const Json& ask);
+Json tripUpdate(const Json& ask);   // network, blocks
 // Network: both requests in parallel, phonetic waited for at most 3 s after the written reply; adds "ms".
 Json directions(const Request& request);
 

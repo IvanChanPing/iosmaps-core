@@ -312,6 +312,12 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         SwitchRow("Avoid Tolls", RoutePrefs.avoidTolls) { RoutePrefs.setAvoid(ctx, it, RoutePrefs.avoidHighways) }
         RowDivider()
         SwitchRow("Avoid Highways", RoutePrefs.avoidHighways) { RoutePrefs.setAvoid(ctx, RoutePrefs.avoidTolls, it) }
+        RowDivider()
+        // trafficAlertsRow — green switch: Apple's alerts during a drive (crash ahead, faster route), same value as in the trip's Voice & Settings.
+        val trip = com.iosmaps.core.nav.NavTrip
+        val saved = ctx.getSharedPreferences(trip.SETTINGS, Context.MODE_PRIVATE)
+        var alerts by androidx.compose.runtime.remember { mutableStateOf(saved.getBoolean(trip.KEY_TRAFFIC_ALERTS, true)) }
+        SwitchRow("Traffic Alerts", alerts) { alerts = it; saved.edit().putBoolean(trip.KEY_TRAFFIC_ALERTS, it).apply(); trip.pushSettings() }
     }
     // iOS sim frames 2026-12-06: Walking / Cycling avoid switches, Transit kind checkmarks, then Maps Settings +
     // Enable Notifications links. Only Transit changes Google routes (see RoutePrefs).

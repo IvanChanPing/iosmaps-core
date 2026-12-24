@@ -181,7 +181,7 @@ add_custom_command(OUTPUT "${IOSMAPS_NAVCAM_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/navcam"
             "${IOSMAPS_CARGO}" build --release --locked --target ${IOSMAPS_RUST_TARGET} --manifest-path "${IOSMAPS_NAVCAM}/Cargo.toml"
     DEPENDS "${IOSMAPS_NAVCAM}/Cargo.toml" "${IOSMAPS_NAVCAM}/Cargo.lock" "${IOSMAPS_NAVCAM}/src/lib.rs" "${IOSMAPS_NAVCAM}/src/table.rs" "${IOSMAPS_NAVCAM}/src/drape.rs" "${IOSMAPS_NAVCAM}/src/traffic.rs"
-            "${IOSMAPS_NAVCAM}/src/traffic_join.rs" "${IOSMAPS_NAVCAM}/src/puck.rs" "${IOSMAPS_NAVCAM}/src/route_match.rs" "${IOSMAPS_NAVCAM}/src/transit.rs" "${IOSMAPS_NAVCAM}/src/transit_layout.rs"
+            "${IOSMAPS_NAVCAM}/src/traffic_join.rs" "${IOSMAPS_NAVCAM}/src/puck.rs" "${IOSMAPS_NAVCAM}/src/route_match.rs" "${IOSMAPS_NAVCAM}/src/alerts.rs" "${IOSMAPS_NAVCAM}/src/transit.rs" "${IOSMAPS_NAVCAM}/src/transit_layout.rs"
     VERBATIM)
 add_custom_target(iosmaps_navcam DEPENDS "${IOSMAPS_NAVCAM_LIB}")
 add_dependencies(iosmapscore iosmaps_navcam)

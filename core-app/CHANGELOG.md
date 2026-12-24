@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 12:44 — Live traffic alerts while you drive, from Apple: a card and a spoken line for a crash or hazard ahead, with the distance counting down, and the map shows it together with your car. When there is a faster route, "Yes" switches to it. The card goes away by itself after 20 seconds.
+- 2026-12-24 12:44 — Traffic Alerts can be turned off in Voice & Settings during a trip, or in Preferences under Driving.
 - 2026-12-24 11:56 — Navigation starts in 3D, with raised buildings. The 3D switch on the trip's Map card turns it flat and is remembered; after the trip the map goes back to what it was.
 - 2026-12-24 11:56 — GO now works for walking and cycling: spoken turns, rerouting and arrival, with the iPhone's own rules for finding you on the route on foot and by bike, and its walking and cycling cameras.
 - 2026-12-24 11:15 — The app no longer writes or sends any logs.

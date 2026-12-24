@@ -10,12 +10,12 @@
 //!    iOS repeats step 3 every frame against its moving camera; here it is repeated until it settles and the app glides there.
 //!
 //! Differences from iOS, on purpose: freeway / ramp come from Apple's route steps (endsOnFwy / toFreeway), not from the matched map road;
-//! the road's speed limit is not known (Apple's cameras for "unknown" are used); no incident alerts exist in the app, so their camera is left
-//! out; ground is flat here.
+//! the road's speed limit is not known (Apple's cameras for "unknown" are used); ground is flat here.
 //!
 //! Who picks what (Maps.app 24B156, 0x100075c94, 0x100077784, 0x1005b8ec4): lane change, slow traffic and untilted stretches are marks in
 //! Apple's route reply, valid while the car is inside them; turns close to each other count as one group (0x1005b7180, 0x1005b6d08).
 #![allow(clippy::too_many_arguments)]
+pub mod alerts;
 mod drape;
 mod table;
 pub mod puck;
@@ -24,7 +24,7 @@ pub mod traffic;
 pub mod traffic_join;
 pub mod transit;
 pub mod transit_layout;
-use table::{FIRST_LANE, RULES, STYLES};
+use table::{FIRST_LANE, INCIDENT, RULES, STYLES};
 
 pub struct Style {
     pub pitch: f64, pub pitch_far: f64, pub max_pitch: f64,   // tilt; below iOS zoom 15; most from zoom 16 on
@@ -83,7 +83,8 @@ pub struct Output {
 #[derive(Clone, Copy, Default)]
 pub struct Mark { pub from: f64, pub to: f64, pub key: u32, pub lanes: u32 }
 
-pub struct NavCam { lat: Vec<f64>, lng: Vec<f64>, cum: Vec<f64>, steps: Vec<Step>, grouped: Vec<u8>, marks: Vec<Mark>, bucket: u8, height: f64, focus: Option<(f64, f64, f64)> }
+pub struct NavCam { lat: Vec<f64>, lng: Vec<f64>, cum: Vec<f64>, steps: Vec<Step>, grouped: Vec<u8>, marks: Vec<Mark>, bucket: u8, height: f64, focus: Option<(f64, f64, f64)>,
+    incident: Vec<(f64, f64)> }
 
 fn hav(a: (f64, f64), b: (f64, f64)) -> f64 {
     let (p, q) = (a.0.to_radians(), b.0.to_radians());
@@ -121,7 +122,7 @@ impl NavCam {
         let (lat, lng): (Vec<f64>, Vec<f64>) = line.iter().map(|p| (p[0], p[1])).unzip();
         let mut cum = vec![0.0; lat.len()];
         for i in 1..lat.len() { cum[i] = cum[i - 1] + hav((lat[i - 1], lng[i - 1]), (lat[i], lng[i])); }
-        NavCam { lat, lng, cum, steps: steps.to_vec(), grouped: groups(steps), marks: marks.to_vec(), bucket: 0, height: 0.0, focus: None }
+        NavCam { lat, lng, cum, steps: steps.to_vec(), grouped: groups(steps), marks: marks.to_vec(), bucket: 0, height: 0.0, focus: None, incident: Vec::new() }
     }
     fn end_of(&self, step: usize) -> f64 {
         let i = self.steps[step].end_index;
@@ -133,6 +134,21 @@ impl NavCam {
         let len = self.cum[i] - self.cum[i - 1];
         let t = if len > 0.0 { ((along - self.cum[i - 1]) / len).clamp(0.0, 1.0) } else { 0.0 };
         (self.lat[i - 1] + (self.lat[i] - self.lat[i - 1]) * t, self.lng[i - 1] + (self.lng[i] - self.lng[i - 1]) * t)
+    }
+    /// While a traffic alert shows: the places Apple names in it, each moved onto the route (Maps.app 0x100112b00). The camera then looks straight
+    /// down on the car and these places. Empty = no alert.
+    pub fn set_incident(&mut self, places: &[[f64; 2]]) {
+        self.incident = places.iter().filter_map(|p| {
+            let k = p[0].to_radians().cos();
+            (1..self.lat.len()).map(|i| {
+                let (ax, ay) = ((self.lng[i - 1] - p[1]) * k, self.lat[i - 1] - p[0]);
+                let (dx, dy) = ((self.lng[i] - self.lng[i - 1]) * k, self.lat[i] - self.lat[i - 1]);
+                let l = dx * dx + dy * dy;
+                let t = if l > 0.0 { (-(ax * dx + ay * dy) / l).clamp(0.0, 1.0) } else { 0.0 };
+                let (x, y) = (ax + dx * t, ay + dy * t);
+                (x * x + y * y, (self.lat[i - 1] + (self.lat[i] - self.lat[i - 1]) * t, self.lng[i - 1] + (self.lng[i] - self.lng[i - 1]) * t))
+            }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1)
+        }).collect();
     }
     fn mark(&self, key: u32, along: f64) -> Option<&Mark> { self.marks.iter().find(|m| m.key == key && along >= m.from && along <= m.to) }
     /// The route points strictly between two distances plus the end point.
@@ -188,7 +204,10 @@ impl NavCam {
         };
         let a = self.attributes(i, step, sinuosity);
         let lanes = self.mark(LANE_CHANGE, i.along).map_or(0, |m| m.lanes as usize);
-        let rule = if i.transport > 0 {
+        let incident = !self.incident.is_empty() && i.transport == 0 && i.arrived == 0;
+        let rule = if incident {
+            INCIDENT
+        } else if i.transport > 0 {
             FIRST_LANE + 4 + 3 * (i.transport.min(2) as usize - 1) + match a[1] { 1 => 0, 6 => 2, _ => 1 }
         } else if (1..=4).contains(&lanes) && a[0] == 1 && a[1] == 2 {
             FIRST_LANE + lanes - 1
@@ -197,7 +216,7 @@ impl NavCam {
         };
         let flat_here = self.mark(FLAT, i.along).is_some();
         let s = &STYLES[RULES[rule].style[a[8] as usize * 2 + flat_here as usize] as usize];
-        let (mut points, focus) = if s.tracking > 0.0 { (Vec::new(), None) } else { self.points(s, i.along, step) };
+        let (mut points, focus) = if incident { (self.incident.clone(), None) } else if s.tracking > 0.0 { (Vec::new(), None) } else { self.points(s, i.along, step) };
         // The slow-traffic camera also shows where the slow stretch ends (updatePointsToFrame, alternate source 4).
         if RULES[rule].name == "Traffic.Traffic" { if let Some(m) = self.mark(TRAFFIC, i.along) { points.push(self.at(m.to)); } }
         self.focus = focus;
@@ -315,6 +334,12 @@ pub unsafe extern "C" fn navcam_new(line: *const f64, points: usize, steps: *con
 pub unsafe extern "C" fn navcam_update(cam: *mut NavCam, input: *const Input, output: *mut Output) -> i32 {
     let (Some(cam), Some(input)) = (cam.as_mut(), input.as_ref()) else { return 0 };
     match cam.update(input) { Some(o) if [o.center_lat, o.center_lng, o.distance, o.heading].iter().all(|v| v.is_finite()) => { *output = o; 1 } _ => 0 }
+}
+/// # Safety
+/// cam from navcam_new or null; places = 2 * count doubles (lat, lng).
+#[no_mangle]
+pub unsafe extern "C" fn navcam_incident(cam: *mut NavCam, places: *const f64, count: usize) {
+    if let Some(cam) = cam.as_mut() { cam.set_incident(if places.is_null() || count == 0 { &[] } else { std::slice::from_raw_parts(places as *const [f64; 2], count) }); }
 }
 /// Name of a rule in Apple's table (UTF-8, not NUL-terminated; length in *len).
 /// # Safety

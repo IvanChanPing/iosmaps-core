@@ -562,7 +562,7 @@ int maneuverNumber(const Json& name) {
     return it == e.end() ? 0 : it->second;
 }
 
-void enrich(Json& route) {
+void enrich(Json& route, bool keepLine = false) {   // keepLine: a trip update sends the raw line back
     const Json& basics = list(route, "basicPoints");
     if (!basics.empty()) route["polyline"] = basicPoints(unbase64(javaString(basics[0])));
     route.erase("basicPoints");
@@ -586,7 +586,7 @@ void enrich(Json& route) {
             (*step)["pathEndIndex"] = std::int64_t(k);
             if (!step->contains("distanceMeters")) (*step)["distanceMeters"] = numberD(*step, "distanceCm", 0) / 100;
         }
-        route.erase("pathLeg");
+        if (!keepLine) route.erase("pathLeg");
     }
     Json spoken = Json::array();
     for (const Json* e : objects(std::as_const(route), "guidanceEvents")) if (e->contains("spokenGuidance"))
@@ -738,7 +738,41 @@ Json events(const Json& step, const EventLines* ph) {
     return {{"spoken", spoken}, {"lanes", lanes}, {"signs", signs}};
 }
 
-Json compact(const Json& j, const std::map<const Json*, EventLines>& ph) {
+// ---- traffic alerts (iOS MNTrafficIncidentAlert) ----
+Json formatted(const Json& f) {   // text with {tokens} and what they stand for
+    const Json& strings = list(f, "formatStrings");
+    Json args = Json::array();
+    for (const Json* a : objects(f, "formatArguments"))
+        args.push_back({{"token", text(*a, "token", "")}, {"value", numberL(*a, "valInt1", 0)}, {"text", text(*a, "valString", "")}});
+    return {{"text", strings.empty() ? "" : clean(javaString(strings[0]))}, {"args", args}};
+}
+Json alerts(const Json& route, const char* key) {
+    Json out = Json::array();
+    for (const Json* bp : objects(route, key)) {
+        const Json& b = *bp;
+        const Json& range = object(b, "triggerRange");
+        const Json& camera = object(b, "cameraInput");
+        const auto one = [&](const char* k) { const auto all = objects(b, k); return formatted(all.empty() ? Json::object() : *all[0]); };
+        const auto metres = [&](const char* k) { return numberD(object(range, k), "distanceToEndCm", 0) / 100; };
+        Json buttons = Json::array(), points = Json::array();
+        for (const Json* x : objects(b, "buttons"))
+            buttons.push_back(Json::array({formatted(object(*x, "text"))["text"], text(*x, "action", "") == "TRAFFIC_BANNER_TEXT_BUTTON_ACTION_ACCEPT"}));
+        for (const Json* p : objects(camera, "eventPositions")) points.push_back(Json::array({numberD(*p, "lat", 0), numberD(*p, "lng", 0)}));
+        std::int64_t kind = 0;   // style attribute 0x10008: what kind of incident, numbered like the icons of the traffic layer
+        for (const Json* a : objects(object(camera, "cameraStyling"), "attributes")) if (numberL(*a, "key", 0) == 0x10008) kind = numberL(*a, "value", 0);
+        const std::string style = replaceAll(text(b, "bannerStyle", ""), "BANNER_STYLE_", "");
+        const Json title = one("bannerLargeText");
+        if (title["text"].get<std::string>().empty() || style == "SILENT_UPDATE" || range.empty()) continue;   // iOS shows nothing for these either
+        out.push_back({{"id", text(b, "bannerId", "")}, {"style", style}, {"type", numberL(b, "type", 0)}, {"title", title}, {"subtitle", one("bannerSmallText")},
+                       {"spoken", formatted(object(b, "spokenPrompt"))}, {"show", metres("showAtPoint")}, {"hide", metres("hideAtPoint")},
+                       {"incident", numberD(b, "incidentDistance", 0)}, {"seconds", numberL(range, "displayTime", 20)}, {"min", numberL(b, "minDisplayTime", 0)},
+                       {"pause", numberL(b, "overlapDelayTime", 0)}, {"priority", numberL(b, "priority", 0)}, {"kind", kind},
+                       {"saved", numberL(b, "secondsSaved", 0)}, {"buttons", buttons}, {"points", points}});
+    }
+    return out;
+}
+
+Json compact(const Json& j, const std::map<const Json*, EventLines>& ph, bool live) {
     Json routes = Json::array();
     std::vector<std::pair<const Json*, const Json*>> sources;
     for (const Json* w : objects(j, "waypointRoutes")) { const auto ls = objects(*w, "routeLegs"); if (!ls.empty()) sources.push_back({w, ls[0]}); }
@@ -809,19 +843,72 @@ Json compact(const Json& j, const std::map<const Json*, EventLines>& ph) {
                           {"trafficColors", opt(leg, "trafficColors")}, {"trafficColorOffsets", opt(leg, "trafficColorOffsets")},
                           {"polyline", value(leg, "polyline", Json::array())}, {"elevationCm", opt(leg, "elevationCm")},
                           {"spoken", value(leg, "spokenText", Json::array())}, {"steps", steps}, {"arrival", arrival}, {"signals", signals}, {"cameraMarks", cameraMarks}});
+        if (live) {
+            Json ids = Json::array();
+            for (const Json* s : objects(leg, "steps")) ids.push_back(Json::array({numberL(*s, "stepID", 0), numberL(*s, "distanceCm", 0), numberL(*s, "expectedTime", 0)}));
+            routes.back()["alerts"] = alerts(w, "rerouteBannerText");
+            routes.back()["update"] = {{"identifier", value(w, "identifier", 0)}, {"pathLeg", opt(leg, "pathLeg")}, {"destination", object(leg, "destinationWaypointInfo")},
+                                       {"steps", ids}, {"directionsResponseID", opt(j, "directionsResponseID")}, {"sessionState", opt(j, "sessionState")}};
+        }
     }
     return {{"status", opt(j, "status")}, {"routes", routes}};
 }
 
-// ARPC v1 reply: u16 version 1, i32 type 44, u32 body length == the rest.
-std::vector<std::uint8_t> reply(const std::vector<std::uint8_t>& raw) {
+// ARPC v1 reply: u16 version 1, i32 type (44 directions, 48 trip update), u32 body length == the rest.
+std::vector<std::uint8_t> reply(const std::vector<std::uint8_t>& raw, std::int32_t expected = 44) {
     if (raw.size() < 10) throw ProtoError("Truncated ARPC header");
     const unsigned version = (unsigned(raw[0]) << 8) | raw[1];
     const std::int32_t type = std::int32_t((std::uint32_t(raw[2]) << 24) | (std::uint32_t(raw[3]) << 16) | (std::uint32_t(raw[4]) << 8) | raw[5]);
     const std::uint32_t length = (std::uint32_t(raw[6]) << 24) | (std::uint32_t(raw[7]) << 16) | (std::uint32_t(raw[8]) << 8) | raw[9];
-    if (version != 1 || type != 44 || std::uint64_t(length) != raw.size() - 10)
+    if (version != 1 || type != expected || std::uint64_t(length) != raw.size() - 10)
         throw ProtoError("Unexpected ARPC reply v" + std::to_string(version) + " type " + std::to_string(type) + " length " + std::to_string(length));
     return {raw.begin() + 10, raw.end()};
+}
+
+// ---- parts both requests share ----
+Json place(double lat, double lng, double course) {
+    Json location = {{"latLng", {{"lat", lat}, {"lng", lng}}}};
+    if (course >= 0 && course < 360) location["course"] = course;
+    return location;
+}
+Json waypoint(const Json& location) { return {{"waypointType", 4}, {"waypointLocation", {{"location", location}}}}; }
+Json attributes(int transport, bool avoidTolls, bool avoidHighways) {
+    Json a = {{"mainTransportType", transport}, {"includeManeuverIcons", true}, {"includeLaneGuidance", true}, {"includeLaneWidths", true},
+              {"includeZilchPoints", true}, {"basicPointsToBeIncluded", 1}, {"includeTrafficAlongRoute", true}, {"includeTrafficIncidents", true},
+              {"includeRoutingPathLeg", true}, {"trafficType", 3}, {"directZilchByLaneFlowlines", true}, {"uiContexts", Json::array({2, 1, 4})}};
+    if (transport == 0 && (avoidTolls || avoidHighways))
+        a["automobileOptions"] = {{"userPreferences", {{"avoidTolls", avoidTolls}, {"avoidHighways", avoidHighways}}}};
+    return a;
+}
+Json capabilities(bool phonetic, bool live) {
+    Json c = {{"supportsMultipointRoutings", Json::array({0, 3, 2})}, {"supportedTransitFeatures", Json::array({1, 3, 4, 5})},
+              {"appMajorVersion", "1.0"}, {"appMinorVersion", "2972.31.6.17.141"}, {"hardwareModel", "iPhone17,1"}, {"supportsAdvancedMap", true},
+              {"maxManeuverTypeSupported", 81}, {"maxTrafficSpeedSupported", 4}, {"maxFormatterSupported", 19},
+              {"clusteredTransitRoutesSupported", true}, {"routeOptionsSupported", true}, {"transitMarketSupport", 3},
+              {"maxSupportedTransitFareVersion", 2}, {"snapToClosestStopSupported", true}, {"includeCrossLanguagePhonetics", true},
+              {"supportsLongShieldStrings", true}, {"maxZilchMessageVersionSupported", 4}, {"displayLanguages", Json::array({"en-US"})},
+              {"deviceCountryCode", "US"}};
+    for (const char* cap : CAPS) if (hasField("geo.ClientCapabilities", cap)) c[cap] = true;
+    Json f = {{"concatenatingFormatStringsSupported", true}, {"timestampFormatPatternSupported", true}, {"styleSupported", true}};
+    if (hasField("geo.FormattedStringClientCapabilities", "maxSupportedAppLinkValue")) f["maxSupportedAppLinkValue"] = 1;
+    c["formattedStringClientCapabilities"] = f;
+    if (!phonetic) c["localizationCapabilities"] = {{"supportedPhoneticTypes", Json::array({1})}};
+    if (live) {   // Apple sends alerts only to clients that queue them. Without incident reports it writes "Crash Ahead" instead of asking "Crash still
+                  // there?", a vote this app cannot send.
+        c.erase("supportsUserIncidentReports");
+        for (const char* cap : {"supportsBannerQueuing", "supportsBannerQueuingDirections", "supportsDodgeballCameraInput"}) c[cap] = true;
+    }
+    return c;
+}
+std::vector<std::uint8_t> packet(std::uint32_t type, const std::vector<std::uint8_t>& body) {
+    std::vector<std::uint8_t> out;
+    auto u16 = [&](unsigned v) { out.push_back(std::uint8_t(v >> 8)); out.push_back(std::uint8_t(v)); };
+    auto u32 = [&](std::uint32_t v) { for (int s = 24; s >= 0; s -= 8) out.push_back(std::uint8_t(v >> s)); };
+    u16(1);
+    for (const char* s : {"en-US_US", "com.apple.Maps", "26.1.23B85"}) { const std::size_t n = std::strlen(s); u16(unsigned(n)); out.insert(out.end(), s, s + n); }
+    u32(type); u32(std::uint32_t(body.size()));
+    out.insert(out.end(), body.begin(), body.end());
+    return out;
 }
 }  // namespace
 
@@ -851,40 +938,13 @@ std::vector<std::uint8_t> envelope(const Request& r, bool phonetic) {
     else if (r.mode == "walk") transport = 2;
     else if (r.mode == "cycle") transport = 3;
     else throw std::invalid_argument("Unsupported mode: " + r.mode);
-    Json originLocation = {{"latLng", {{"lat", r.fromLat}, {"lng", r.fromLng}}}};
-    if (r.course >= 0 && r.course < 360) originLocation["course"] = r.course;
-    const Json origin = {{"waypointType", 4}, {"waypointLocation", {{"location", originLocation}}}};
-    const Json dest = {{"waypointType", 4}, {"waypointLocation", {{"location", {{"latLng", {{"lat", r.toLat}, {"lng", r.toLng}}}}}}}};
-    Json a = {{"mainTransportType", transport}, {"includeManeuverIcons", true}, {"includeLaneGuidance", true}, {"includeLaneWidths", true},
-              {"includeZilchPoints", true}, {"basicPointsToBeIncluded", 1}, {"includeTrafficAlongRoute", true}, {"includeTrafficIncidents", true},
-              {"includeRoutingPathLeg", true}, {"trafficType", 3}, {"directZilchByLaneFlowlines", true}, {"uiContexts", Json::array({2, 1, 4})}};
-    if (transport == 0 && (r.avoidTolls || r.avoidHighways))
-        a["automobileOptions"] = {{"userPreferences", {{"avoidTolls", r.avoidTolls}, {"avoidHighways", r.avoidHighways}}}};
-    Json c = {{"supportsMultipointRoutings", Json::array({0, 3, 2})}, {"supportedTransitFeatures", Json::array({1, 3, 4, 5})},
-              {"appMajorVersion", "1.0"}, {"appMinorVersion", "2972.31.6.17.141"}, {"hardwareModel", "iPhone17,1"}, {"supportsAdvancedMap", true},
-              {"maxManeuverTypeSupported", 81}, {"maxTrafficSpeedSupported", 4}, {"maxFormatterSupported", 19},
-              {"clusteredTransitRoutesSupported", true}, {"routeOptionsSupported", true}, {"transitMarketSupport", 3},
-              {"maxSupportedTransitFareVersion", 2}, {"snapToClosestStopSupported", true}, {"includeCrossLanguagePhonetics", true},
-              {"supportsLongShieldStrings", true}, {"maxZilchMessageVersionSupported", 4}, {"displayLanguages", Json::array({"en-US"})},
-              {"deviceCountryCode", "US"}};
-    for (const char* cap : CAPS) if (hasField("geo.ClientCapabilities", cap)) c[cap] = true;
-    Json f = {{"concatenatingFormatStringsSupported", true}, {"timestampFormatPatternSupported", true}, {"styleSupported", true}};
-    if (hasField("geo.FormattedStringClientCapabilities", "maxSupportedAppLinkValue")) f["maxSupportedAppLinkValue"] = 1;
-    c["formattedStringClientCapabilities"] = f;
-    if (!phonetic) c["localizationCapabilities"] = {{"supportedPhoneticTypes", Json::array({1})}};
-    const auto body = encode(REQUEST, {{"waypointTypeds", Json::array({origin, dest})}, {"routeAttributes", a},
-                                       {"mainTransportTypeMaxRouteCount", 3}, {"clientCapabilities", c}});
-    std::vector<std::uint8_t> out;
-    auto u16 = [&](unsigned v) { out.push_back(std::uint8_t(v >> 8)); out.push_back(std::uint8_t(v)); };
-    auto u32 = [&](std::uint32_t v) { for (int s = 24; s >= 0; s -= 8) out.push_back(std::uint8_t(v >> s)); };
-    u16(1);
-    for (const char* s : {"en-US_US", "com.apple.Maps", "26.1.23B85"}) { const std::size_t n = std::strlen(s); u16(unsigned(n)); out.insert(out.end(), s, s + n); }
-    u32(44); u32(std::uint32_t(body.size()));
-    out.insert(out.end(), body.begin(), body.end());
-    return out;
+    const auto body = encode(REQUEST, {{"waypointTypeds", Json::array({waypoint(place(r.fromLat, r.fromLng, r.course)), waypoint(place(r.toLat, r.toLng, -1))})},
+                                       {"routeAttributes", attributes(transport, r.avoidTolls, r.avoidHighways)}, {"mainTransportTypeMaxRouteCount", 3},
+                                       {"clientCapabilities", capabilities(phonetic, r.live)}});
+    return packet(44, body);
 }
 
-Json compactFromResponses(const std::vector<std::uint8_t>& writtenRaw, const std::vector<std::uint8_t>* phoneticRaw) {
+Json compactFromResponses(const std::vector<std::uint8_t>& writtenRaw, const std::vector<std::uint8_t>* phoneticRaw, bool live) {
     const auto wb = reply(writtenRaw);
     Json written = decode(RESPONSE, wb.data(), wb.size());
     Json phonetic; bool havePhonetic = false;
@@ -893,8 +953,48 @@ Json compactFromResponses(const std::vector<std::uint8_t>& writtenRaw, const std
         catch (const std::exception&) { /* Python's optional phonetic future also ignores parse errors. */ }
     }
     for (Json* r : objects(written, "routes")) enrich(*r);
-    for (Json* w : objects(written, "waypointRoutes")) for (Json* r : objects(*w, "routeLegs")) enrich(*r);
+    for (Json* w : objects(written, "waypointRoutes")) for (Json* r : objects(*w, "routeLegs")) enrich(*r, live);
     const auto matches = alignPhonetic(written, havePhonetic ? &phonetic : nullptr);
-    return compact(written, matches);
+    return compact(written, matches, live);
+}
+
+std::vector<std::uint8_t> tripUpdateEnvelope(const Json& ask) {
+    const Json& route = object(ask, "route");
+    Json steps = Json::array();
+    for (const Json& s : list(route, "steps")) steps.push_back({{"stepID", s.at(0)}, {"distanceCm", s.at(1)}, {"expectedTime", s.at(2)}});
+    // The whole line from the route's start plus how far along it the car is.
+    Json leg = {{"pathLeg", route.at("pathLeg")}, {"steps", steps}, {"originWaypointInfo", {{"source", 1}}}};
+    if (!object(route, "destination").empty()) leg["destinationWaypointInfo"] = route.at("destination");
+    Json user = place(numberD(ask, "lat", 0), numberD(ask, "lng", 0), numberD(ask, "course", -1));
+    if (numberD(ask, "speed", -1) >= 0) user["speed"] = numberD(ask, "speed", 0);
+    const std::string trip = text(ask, "trip", "");
+    Json r = {{"currentUserLocation", user}, {"routeAttributes", attributes(0, truth(opt(ask, "avoidTolls")), truth(opt(ask, "avoidHighways")))},
+              {"includeBetterRouteSuggestion", true}, {"clientCapabilities", capabilities(false, true)}, {"maxAlternateRouteCount", 2},
+              {"tripID", base64(reinterpret_cast<const std::uint8_t*>(trip.data()), trip.size())}, {"requestingAppId", "com.apple.Maps"},
+              {"sessionID", {{"low", ask.at("session").at(0)}, {"high", ask.at("session").at(1)}}}, {"sessionRelativeTimestamp", numberD(ask, "seconds", 0)},
+              {"waypointTypeds", Json::array({waypoint(place(numberD(ask, "toLat", 0), numberD(ask, "toLng", 0), -1))})},
+              {"waypointRoute", {{"identifier", value(route, "identifier", 0)}, {"routeLegs", Json::array({leg})},
+                                 {"userOffsetCm", std::int64_t(std::max(0.0, numberD(ask, "along", 0)) * 100)}}}};
+    for (const char* k : {"directionsResponseID", "sessionState"}) if (truth(opt(route, k))) r[k] = route.at(k);
+    if (truth(opt(ask, "last"))) r["etauResponseID"] = ask.at("last");
+    if (truth(opt(ask, "shown"))) r["displayedBannerId"] = ask.at("shown");
+    return packet(48, encode("geo.ETATrafficUpdateRequest", r));
+}
+
+Json tripUpdateFromResponse(const std::vector<std::uint8_t>& raw, const Json& ask) {
+    const auto body = reply(raw, 48);
+    Json a = decode("geo.ETATrafficUpdateResponse", body.data(), body.size());
+    const Json& w = object(a, "waypointRoute");
+    Json steps = Json::array();
+    const auto legs = objects(w, "routeLegs");
+    if (!legs.empty()) for (const Json* s : objects(*legs[0], "steps")) steps.push_back(Json::array({numberL(*s, "stepID", 0), numberL(*s, "expectedTime", 0)}));
+    const Json state = truth(opt(a, "sessionState")) ? opt(a, "sessionState") : opt(object(ask, "route"), "sessionState");
+    // The other ways from here have the form of a directions reply; later updates on them go on with this trip's ids.
+    Json other = {{"status", "DIRECTIONS_RESPONSE_STATUS_SUCCESS"}, {"waypointRoutes", list(w, "newWaypointRoutes")}, {"sessionState", state},
+                  {"directionsResponseID", opt(object(ask, "route"), "directionsResponseID")}};
+    for (Json* n : objects(other, "waypointRoutes")) for (Json* r : objects(*n, "routeLegs")) enrich(*r, true);
+    const Json routes = compact(other, alignPhonetic(other, nullptr), true).at("routes");
+    return {{"status", numberL(a, "status", 0)}, {"last", opt(a, "responseId")}, {"sessionState", state}, {"steps", steps}, {"alerts", alerts(w, "trafficBannerTexts")},
+            {"routes", objects(w, "newWaypointRoutes").empty() ? Json::array() : routes}};
 }
 }  // namespace iosmaps::core::directions

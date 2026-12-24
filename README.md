@@ -13,6 +13,7 @@ Each build installs over the previous one, and the app offers new builds by itse
 - Starts in 3D; one switch turns it flat
 - Next-turn sign with lane arrows, the turn after it, and the full step list
 - Arrival time, minutes and distance left, refreshed during the trip
+- Live traffic alerts while driving: crashes and hazards ahead with their distance, and faster routes you take with one tap; can be turned off
 - Rerouting when you leave the route; other routes on the map, tap one to take it
 - A camera that follows the iPhone's rules: it changes angle and distance for turns, roundabouts, ramps, highways, lane changes, slow traffic and
   arriving
@@ -48,7 +49,6 @@ Each build installs over the previous one, and the app offers new builds by itse
 - Suggested places nearby, favourites, Home and Work
 
 ## Not there yet
-- Traffic alerts during a drive
 - Dark mode
 
 ## Code

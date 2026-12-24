@@ -132,6 +132,8 @@ object NavMapLayer {
                 rt.steps.flatMap { listOf(it.endIndex.toDouble(), it.maneuverNumber.toDouble(), it.distanceMeters, if (it.endsOnFreeway) 1.0 else 0.0, if (it.toFreeway) 1.0 else 0.0) }.toDoubleArray(),
                 rt.cameraMarks.filter { it.size == 4 }.flatMap { it.toList() }.toDoubleArray())
         }
+        val places = s.alert?.optJSONArray("points")
+        NativeCore.navCameraIncident(DoubleArray(2 * (places?.length() ?: 0)) { places!!.getJSONArray(it / 2).getDouble(it % 2) })
         val c = NativeCore.navCameraUpdate(doubleArrayOf(st.optDouble("lat"), st.optDouble("lng"), st.optDouble("course"), st.optDouble("along"),
             st.optDouble("toManeuver"), st.optInt("step").toDouble(), if (s.phase == "ARRIVED") 1.0 else 0.0, if (flat) 1.0 else 0.0, cam[6], cam[7], cam[8],
             chromeTop.toDouble().coerceAtLeast(0.0), if (chromeBottom > chromeTop) (cam[7] - chromeBottom).coerceAtLeast(0.0) else 0.0, puckBox() / 2.0, cam[3],

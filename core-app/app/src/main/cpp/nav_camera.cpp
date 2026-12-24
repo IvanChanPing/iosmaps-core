@@ -14,6 +14,7 @@ struct NavCamOutput { double centerLat, centerLng, distance, heading, pitch, puc
 struct NavCamMark { double from, to; std::uint32_t key, lanes; };
 NavCam* navcam_new(const double* line, std::size_t points, const NavCamStep* steps, std::size_t stepCount, const NavCamMark* marks, std::size_t markCount);
 std::int32_t navcam_update(NavCam*, const NavCamInput*, NavCamOutput*);
+void navcam_incident(NavCam*, const double* places, std::size_t count);
 const std::uint8_t* navcam_rule_name(std::int32_t rule, std::size_t* length);
 void navcam_free(NavCam*);
 }
@@ -36,6 +37,8 @@ void cameraRoute(const double* latLon, std::size_t points, const double* steps, 
     cam.reset(navcam_new(latLon, points, list.data(), list.size(), ranges.data(), ranges.size()));
     lastRule = -1;
 }
+
+void cameraIncident(const double* latLon, std::size_t points) { navcam_incident(cam.get(), latLon, points); }
 
 std::vector<double> cameraUpdate(const double* in, std::size_t count) {
     if (!cam || count < 16 || !(in[8] > 0 && in[9] > 0 && in[10] > 0)) return {};

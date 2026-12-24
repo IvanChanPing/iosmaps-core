@@ -2,8 +2,10 @@
 use crate::{Rule, Style};
 /// First of the 4 lane-change cameras (1..4 valid lanes); after them walking, then cycling: setting off, under way, arrived.
 pub const FIRST_LANE: usize = 83;
+/// While a traffic alert shows.
+pub const INCIDENT: usize = 93;
 /// Best score first. allow = bit mask of accepted values per attribute (order: lib.rs ATTR). style[sinuosity * 2 + flat stretch] -> STYLES.
-pub static RULES: [Rule; 93] = [
+pub static RULES: [Rule; 94] = [
     Rule { name: "Traffic.Traffic", allow: [0x3, 0x4, 0x1c0, 0x1fe, 0x39f, 0x40, 0x1, 0x3, 0x1f, 0x3, 0x2], style: [0, 1, 0, 1, 0, 1, 0, 1, 0, 1] },
     Rule { name: "HighSpeed.Approaching-NextNear-Elevated", allow: [0x2, 0x4, 0x3e, 0x1e, 0x39f, 0x40, 0x1, 0x3, 0x1f, 0x3, 0x3], style: [2, 3, 2, 3, 2, 3, 2, 3, 2, 3] },
     Rule { name: "HighSpeed.CurrentFar-Straight-Elevated", allow: [0x2, 0x4, 0x1c0, 0x1fe, 0x39f, 0x40, 0x1, 0x3, 0x1, 0x3, 0x1], style: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13] },
@@ -97,8 +99,9 @@ pub static RULES: [Rule; 93] = [
     Rule { name: "Camera-Cycling-Departing", allow: [0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0], style: [85, 85, 85, 85, 85, 85, 85, 85, 85, 85] },
     Rule { name: "Camera-Cycling-Default", allow: [0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0], style: [87, 87, 87, 87, 87, 87, 87, 87, 87, 87] },
     Rule { name: "Camera-Cycling-Arrived", allow: [0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0], style: [85, 85, 85, 85, 85, 85, 85, 85, 85, 85] },
+    Rule { name: "Incident.Default", allow: [0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0], style: [88, 88, 88, 88, 88, 88, 88, 88, 88, 88] },
 ];
-pub static STYLES: [Style; 88] = [
+pub static STYLES: [Style; 89] = [
     Style { pitch: 50.0, pitch_far: 0.0, max_pitch: 84.0, tracking: 0.0, min_pitch: 0.0, heading: 2, heading_delta: 180.0, heading_min: 6.0, max_height: 20000.0, min_height: 150.0, maneuvers: 1, max_maneuvers: 1, all_grouped: false, max_distance: 550.0, after: 170.0, ignore_behind: true, puck: [0.5, 0.0], puck_min: [0.0, 0.0], puck_max: [0.0, 0.0], inset: [10.0, 40.0, 10.0, 40.0], inset_prop: [0.152941, 0.003922, 0.003922, 0.003922], dead_h: [9999.0, 9999.0], dead_v: [0.0, 0.0] },
     Style { pitch: 0.0, pitch_far: 0.0, max_pitch: 84.0, tracking: 0.0, min_pitch: 0.0, heading: 2, heading_delta: 180.0, heading_min: 6.0, max_height: 20000.0, min_height: 150.0, maneuvers: 1, max_maneuvers: 1, all_grouped: false, max_distance: 550.0, after: 170.0, ignore_behind: true, puck: [0.5, 0.0], puck_min: [0.0, 0.0], puck_max: [0.0, 0.0], inset: [10.0, 40.0, 10.0, 40.0], inset_prop: [0.152941, 0.003922, 0.003922, 0.003922], dead_h: [9999.0, 9999.0], dead_v: [0.0, 0.0] },
     Style { pitch: 58.0, pitch_far: 58.0, max_pitch: 84.0, tracking: 0.0, min_pitch: 0.0, heading: 2, heading_delta: 0.0, heading_min: 6.0, max_height: 2000.0, min_height: 420.0, maneuvers: 2, max_maneuvers: 2, all_grouped: false, max_distance: 550.0, after: 170.0, ignore_behind: true, puck: [0.5, 0.15], puck_min: [80.0, 80.0], puck_max: [80.0, 0.0], inset: [10.0, 40.0, 10.0, 40.0], inset_prop: [0.152941, 0.003922, 0.003922, 0.003922], dead_h: [9999.0, 9999.0], dead_v: [0.0, 0.0] },
@@ -187,4 +190,5 @@ pub static STYLES: [Style; 88] = [
     Style { pitch: 0.0, pitch_far: 0.0, max_pitch: 84.0, tracking: 650.0, min_pitch: 0.0, heading: 0, heading_delta: 0.0, heading_min: 6.0, max_height: 1600.0, min_height: 150.0, maneuvers: 1, max_maneuvers: 2, all_grouped: false, max_distance: 200.0, after: 0.0, ignore_behind: false, puck: [0.5, 0.5], puck_min: [0.0, 0.0], puck_max: [0.0, 0.0], inset: [10.0, 40.0, 10.0, 40.0], inset_prop: [0.152941, 0.003922, 0.003922, 0.003922], dead_h: [0.0, 0.0], dead_v: [0.0, 0.0] },
     Style { pitch: 0.0, pitch_far: 0.0, max_pitch: 84.0, tracking: 650.0, min_pitch: 0.0, heading: 1, heading_delta: 0.0, heading_min: 6.0, max_height: 1600.0, min_height: 150.0, maneuvers: 1, max_maneuvers: 2, all_grouped: false, max_distance: 200.0, after: 0.0, ignore_behind: true, puck: [0.5, 0.3], puck_min: [0.0, 0.0], puck_max: [0.0, 0.0], inset: [10.0, 40.0, 10.0, 40.0], inset_prop: [0.152941, 0.003922, 0.003922, 0.003922], dead_h: [0.0, 0.0], dead_v: [0.0, 0.0] },
     Style { pitch: 0.0, pitch_far: 0.0, max_pitch: 84.0, tracking: 650.0, min_pitch: 0.0, heading: 1, heading_delta: 0.0, heading_min: 6.0, max_height: 1600.0, min_height: 150.0, maneuvers: 1, max_maneuvers: 2, all_grouped: false, max_distance: 200.0, after: 0.0, ignore_behind: true, puck: [0.5, 0.15], puck_min: [0.0, 0.0], puck_max: [0.0, 0.0], inset: [10.0, 40.0, 10.0, 40.0], inset_prop: [0.152941, 0.003922, 0.003922, 0.003922], dead_h: [0.0, 0.0], dead_v: [0.0, 0.0] },
+    Style { pitch: 0.0, pitch_far: 0.0, max_pitch: 84.0, tracking: 0.0, min_pitch: 0.0, heading: 1, heading_delta: 180.0, heading_min: 6.0, max_height: 99000000.0, min_height: 520.0, maneuvers: 0, max_maneuvers: 0, all_grouped: false, max_distance: 2200.0, after: 0.0, ignore_behind: false, puck: [0.5, 0.5], puck_min: [170.0, 500.0], puck_max: [170.0, 500.0], inset: [30.0, 90.0, 20.0, 90.0], inset_prop: [0.090196, 0.003922, 0.003922, 0.003922], dead_h: [0.0, 0.0], dead_v: [0.0, 0.0] },
 ];

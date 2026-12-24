@@ -1,7 +1,7 @@
 // nav_session_check — host check for nav_session.cpp (2026-12-19). The route source returns a golden compact route
 // (navport/dirport/fx/*.expected.json, the same replies the directions golden test checks) or a scripted error; the
 // clock and GPS are scripted. Checks: phases, 4xx not retried, transient retries, reroute (ok + failed keeps the route),
-// prompts once per window and their text, alerts-only voice, steps-only, end, spokenDistance. Exit 0 = all passed.
+// prompts once per window and their text, alerts-only voice, steps-only, end, spokenDistance, traffic alerts and trip updates. Exit 0 = all passed.
 // Run: tools/nav_session_check/run.sh <nlohmann single_include> <dirport fx dir>   (NAVCHECK_LOG=1 prints the session log)
 #include "apple_directions.hpp"
 #include "diag.hpp"
@@ -23,7 +23,10 @@ void log(const char* format, ...) {
     va_list a; va_start(a, format); std::vfprintf(stderr, format, a); va_end(a); std::fputc('\n', stderr);
 }
 }  // namespace diag
-namespace directions { Json directions(const Request&) { throw std::runtime_error("network not used on host"); } }
+namespace directions {
+Json directions(const Request&) { throw std::runtime_error("network not used on host"); }
+Json tripUpdate(const Json&) { throw std::runtime_error("network not used on host"); }
+}
 }  // namespace iosmaps::core
 
 using namespace iosmaps::core;
@@ -36,6 +39,9 @@ static std::string reply;                  // route text the source returns
 static std::vector<std::string> errors;    // scripted errors, used first (one per call)
 static int calls = 0;
 static std::string lastMode;                // drive / walk / cycle of the last request
+static bool lastLive = false;               // the last request asked for traffic alerts
+static std::string updateReply;             // what the trip update returns
+static Json lastAsk; static int updateCalls = 0;
 static Json state() { return Json::parse(nav::awaitState(-1))["state"]; }
 static void step(std::int64_t ms) { nowMs += ms; nav::testDrain(); }
 static std::string phase() { return state()["phase"].get<std::string>(); }
@@ -64,12 +70,12 @@ struct Drive {   // scripted GPS along route 0 (a NavEngine is used only for its
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: nav_session_check <dirport fx dir>\n"); return 2; }
-    nav::testHooks([](const std::string& mode, double, double, double, double, bool, bool, double) -> std::string {
-        lastMode = mode;
+    nav::testHooks([](const std::string& mode, bool live, double, double, double, double, bool, bool, double) -> std::string {
+        lastMode = mode; lastLive = live;
         ++calls;
         if (!errors.empty()) { const std::string e = errors.front(); errors.erase(errors.begin()); throw std::runtime_error(e); }
         return reply;
-    }, [] { return nowMs; });
+    }, [] { return nowMs; }, [](const std::string& ask) { ++updateCalls; lastAsk = Json::parse(ask); return updateReply; });
 
     // spokenDistance (IosNavView) samples, worked by hand from the Java formulas
     CHECK(nav::spokenDistance(30, true) == "50 metres", "%s", nav::spokenDistance(30, true).c_str());
@@ -225,6 +231,75 @@ int main(int argc, char** argv) {
             for (int i = 0; i < 10; ++i) step(1000);
             const double now = state()["status"]["along"];
             CHECK(walk ? now == was : now > was + 20, "%s without positions: %.0f -> %.0f", name, was, now);
+        }
+    }
+    // 9. traffic alerts by car, on two real replies of tools/trip_update_check {directions, update, along}
+    {
+        const auto load = [&](const char* name) { std::ifstream in(std::string(argv[1]) + "/" + name + ".trip.json"); return Json::parse(in); };
+        const auto begin = [&](const Drive& d, nav::Settings set, nav::Transport by = nav::Transport::Car) {
+            errors.clear(); calls = updateCalls = 0; nav::setSettings(set);
+            const auto dest = d.geo->pointAt(d.total); nav::start(dest[0], dest[1], "alerts", false, by); step(0); nav::onFix(d.at(0)); step(0);
+        };
+        const auto said = [](const char* what) { int n = 0; const Json s = state(); for (const auto& p : s["prompts"]) if (p["text"].get<std::string>().find(what) != std::string::npos) ++n; return n; };
+        nav::Settings metric; metric.metric = true;
+        {
+            const Json f = load("drive_incident"); reply = f["directions"].dump(); updateReply = f["update"].dump();
+            const Drive d(f["directions"]["routes"][0]);
+            begin(d, metric);
+            Json s = state(), a = s["alert"];
+            CHECK(lastLive && a.is_object() && a["title"] == "Hazard Ahead" && a["kind"] == 5 && a["buttons"].empty() && a["points"].size() == 1, "incident card %s", a.dump().c_str());
+            CHECK(a.is_object() && std::abs(a["metres"].get<double>() - 5469) < 60, "incident distance %s", a.dump().c_str());
+            CHECK(said("Hazard ahead on A-2 in 5.4 kilometres") == 1, "incident not spoken: %s", s["prompts"].dump().c_str());
+            const Json shown = Json::parse(nav::routesJson())["routes"][0];
+            CHECK(!shown.contains("update") && !shown.contains("alerts"), "raw trip data went to the screens");
+            const double before = s["status"]["remainingSec"];
+            int seconds = 0, again = 0; double metres = 1e9; bool falls = true;
+            for (double x = 15; x < 3000; x += 15) {
+                nav::onFix(d.at(x)); step(1000); s = state();
+                if (s["alert"].is_object()) { if (seconds >= 0) ++seconds; else ++again; falls = falls && s["alert"]["metres"].get<double>() < metres; metres = s["alert"]["metres"]; }
+                else if (seconds > 0) seconds = -seconds;
+            }
+            CHECK(seconds <= -18 && seconds >= -20 && again == 0 && falls, "incident shown %d s, again %d, distance falls %d", -seconds, again, falls);
+            CHECK(updateCalls == 2 && calls == 1, "updates %d, requests %d in 200 s", updateCalls, calls);
+            CHECK(lastAsk["along"].get<double>() > 1900 && lastAsk["route"]["pathLeg"].is_string() && lastAsk["last"] == f["update"]["last"] && !lastAsk["shown"].get<std::string>().empty(), "ask along %s last %s shown %s", lastAsk["along"].dump().c_str(), lastAsk["last"].dump().c_str(), lastAsk["shown"].dump().c_str());
+            const double left = s["status"]["remainingSec"];
+            CHECK(s["routeVersion"] == 1 && left > 0 && left < before, "time left %.0f -> %.0f", before, left);
+            std::printf("incident: shown %d s, time left %.0f -> %.0f s after 3 km\n", -seconds, before, left);
+            begin(d, metric); nav::answerAlert(false); step(0);   // the X
+            CHECK(state()["alert"].is_null() && state()["routeVersion"] == 1, "closed card stays");
+            nav::Settings q = metric; q.voiceLevel = 1; begin(d, q); CHECK(said("Hazard") == 1 && state()["prompts"].size() == 1, "alerts-only voice");
+            q.voiceLevel = 2; begin(d, q); CHECK(state()["prompts"].empty() && state()["alert"].is_object(), "muted voice");
+            q = metric; q.trafficAlerts = false; begin(d, q);
+            for (double x = 15; x < 2000; x += 15) { nav::onFix(d.at(x)); step(1000); if (state()["alert"].is_object()) break; }
+            CHECK(!lastLive && state()["alert"].is_null() && updateCalls == 0 && said("Hazard") == 0, "switched off: live %d updates %d", lastLive, updateCalls);
+            begin(d, metric); CHECK(state()["alert"].is_object(), "on again"); nav::setSettings(q); step(1000);
+            CHECK(state()["alert"].is_null(), "switched off during the drive: card stays");
+            begin(d, metric, nav::Transport::Cycle); CHECK(!lastLive, "alerts asked for by bike");
+        }
+        {
+            const Json f = load("drive_faster"); reply = f["directions"].dump(); updateReply = f["update"].dump();
+            const Drive d(f["directions"]["routes"][0]);
+            const auto toCard = [&] { double x = 0; for (; x < 900 && !state()["alert"].is_object(); x += 15) { nav::onFix(d.at(x)); step(1000); } return x; };
+            begin(d, metric); const double x = toCard();
+            Json a = state()["alert"];
+            CHECK(a.is_object() && a["title"] == "Change route to save 38 min?" && a["subtitle"] == "Faster route via DC-295 N" && a["buttons"].size() == 2 && x >= 225 && x < 420, "faster card at %.0f: %s", x, a.dump().c_str());
+            CHECK(said("Save 38 minutes via DC-295 N.") == 1, "faster not spoken: %s", state()["prompts"].dump().c_str());
+            nav::answerAlert(true); step(0);
+            Json s = state();
+            const Json now = Json::parse(nav::routesJson())["routes"][0];
+            CHECK(s["routeVersion"] == 2 && s["phase"] == "GUIDING" && s["alert"].is_null() && now["name"] == f["update"]["routes"][0]["name"], "Yes: %s %s", s["routeVersion"].dump().c_str(), now["name"].dump().c_str());
+            CHECK(std::abs(s["status"]["remainingSec"].get<double>() - f["update"]["routes"][0]["expectedTime"].get<double>()) < 60, "time after Yes %s", s["status"]["remainingSec"].dump().c_str());
+            const Drive n(now); const int asked = calls;
+            for (double y = 15; y < 1500; y += 15) { nav::onFix(n.at(y)); step(1000); }
+            CHECK(state()["phase"] == "GUIDING" && calls == asked && state()["status"]["misses"] == 0, "on the new route: %s requests %d", state()["status"].dump().c_str(), calls - asked);
+            begin(d, metric); toCard(); nav::answerAlert(false); step(0);
+            for (double y = 600; y < 1200; y += 15) { nav::onFix(d.at(y)); step(1000); }
+            CHECK(state()["routeVersion"] == 1 && state()["alert"].is_null(), "No: route changed or card back");
+            begin(d, metric); toCard(); for (int i = 0; i < 25; ++i) step(1000);
+            CHECK(state()["routeVersion"] == 1 && state()["alert"].is_null(), "no answer: route changed or card stays");
+            updateReply = R"({"error":"HTTP 500"})"; begin(d, metric);
+            for (double y = 15; y < 400; y += 15) { nav::onFix(d.at(y)); step(1000); }
+            CHECK(updateCalls == 1 && calls == 2 && state()["phase"] == "GUIDING", "failed update: updates %d requests %d", updateCalls, calls);
         }
     }
     std::printf("%d checks, %d failures\n", checks, failures);

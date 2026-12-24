@@ -72,6 +72,8 @@ public:
 
     Status onFix(const Fix& f);
     std::optional<Status> onTick(std::int64_t nowMs);   // about once a second
+    /// New times from a trip update asked for at `along`: seconds per step, -1 = not given; for the step under way only what is left of it.
+    void updateTimes(double along, const std::vector<int>& seconds);
     static void carryOver(const NavEngine& old, NavEngine& fresh);   // Java replaceRoute: reroute history + speed
     void noteReroute(const Fix& f);
     std::optional<std::string> rerouteBlockedReason(const Fix& f) const;   // nullopt = allowed

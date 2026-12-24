@@ -5,6 +5,7 @@
 #include "nav_session.hpp"
 #include "apple_directions.hpp"
 #include "diag.hpp"
+#include "nav_alerts.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -23,6 +24,7 @@ namespace iosmaps::core::nav {
 namespace {
 using Json = directions::Json;
 constexpr std::int64_t ETA_UPDATE_INTERVAL_MS = 120'000;   // NavigationConfig ETAUpdateInterval 120 s (REA)
+constexpr std::int64_t FIRST_UPDATE_MS = 15'000;            // OURS: a faster way is offered soon after GO or a reroute
 
 // ---- route data (NavRoute.parse port: only what the session/prompter need; screens read routesJson) ----
 struct Line { std::string type; int start = 0, end = 0, distanceMeters = -1; std::vector<std::string> texts; };
@@ -30,6 +32,7 @@ struct Step { std::string maneuver, name0; int endIndex = -1, expectedTimeSec = 
 struct Route {
     Json json; std::string name; double distanceMeters = 0; int expectedTimeSec = 0;
     std::vector<std::array<double, 2>> polyline; std::vector<Step> steps; std::optional<Arrival> arrival;
+    Json update; std::vector<Json> alerts;   // apple_directions.hpp tripUpdate; not in json, which goes to the screens
 };
 int optInt(const Json& o, const char* k, int fallback) {   // org.json optInt (numbers truncate, null/missing -> fallback)
     const auto it = o.find(k);
@@ -58,6 +61,8 @@ std::vector<Route> parse(const Json& j) {
     for (const auto& r : *rs) {
         if (!r.is_object()) continue;
         Route n; n.json = r; n.name = optString(r, "name");
+        if (const auto it = n.json.find("update"); it != n.json.end()) { n.update = std::move(*it); n.json.erase(it); }
+        if (const auto it = n.json.find("alerts"); it != n.json.end()) { if (it->is_array()) n.alerts.assign(it->begin(), it->end()); n.json.erase(it); }
         n.distanceMeters = optDouble(r, "distanceMeters", 0); n.expectedTimeSec = optInt(r, "expectedTime", 0);
         if (r.contains("polyline") && r["polyline"].is_array())
             for (const auto& p : r["polyline"]) if (p.is_array() && p.size() == 2) n.polyline.push_back({p[0].get<double>(), p[1].get<double>()});
@@ -110,6 +115,24 @@ std::string lineTextFor(const Line& ln, bool metric) {   // IosNavView.lineTextF
     const std::string t = ln.texts.empty() ? "" : ln.texts[0];
     return replaceAll(t, "{distance}", ln.distanceMeters >= 0 ? spokenDistance(float(ln.distanceMeters), metric) : "a moment");
 }
+std::string durationText(double seconds, bool spoken) {   // "32 min" / "1 hr 5 min"; spoken "32 minutes" / "1 hour 5 minutes"
+    const int total = std::max(1, int(std::lround(seconds / 60))), h = total / 60, m = total % 60;
+    const auto part = [&](int n, const char* unit, const char* word) { return std::to_string(n) + " " + (spoken ? std::string(word) + (n == 1 ? "" : "s") : std::string(unit)); };
+    return h == 0 ? part(m, "min", "minute") : part(h, "hr", "hour") + (m ? " " + part(m, "min", "minute") : "");
+}
+/// An alert's text with its {tokens} filled in; metres = to the incident now. On screen {distance} stays: the screen formats distances itself.
+std::string alertText(const Json& f, double metres, bool metric, bool spoken) {
+    std::string t = optString(f, "text");
+    const auto args = f.find("args");
+    if (args != f.end() && args->is_array()) for (const auto& a : *args) {
+        const std::string token = optString(a, "token");
+        if (token.empty()) continue;
+        if (token.find("distance") != std::string::npos) { if (spoken) t = replaceAll(t, token, spokenDistance(float(metres), metric)); }
+        else if (token.find("duration") != std::string::npos) t = replaceAll(t, token, durationText(optDouble(a, "value", 0), spoken));
+        else t = replaceAll(t, token, optString(a, "text").empty() ? std::to_string(optInt(a, "value", 0)) : optString(a, "text"));
+    }
+    return t;
+}
 const char* phaseName(int p) { static const char* n[] = {"LOCATING", "LOADING", "FAILED", "GUIDING", "REROUTING", "ARRIVED"}; return n[p]; }
 enum Phase { LOCATING, LOADING, FAILED, GUIDING, REROUTING, ARRIVED };
 
@@ -118,11 +141,12 @@ struct Task { std::int64_t due; std::uint64_t order; std::function<void()> fn; }
 struct Loop {
     std::mutex m; std::condition_variable cv; std::deque<Task> tasks; std::uint64_t order = 0; bool threadStarted = false, testMode = false;
     Clock clock = [] { return std::int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()); };
-    RouteSource source = [](const std::string& mode, double fLat, double fLng, double tLat, double tLng, bool tolls, bool highways, double course) {
+    RouteSource source = [](const std::string& mode, bool live, double fLat, double fLng, double tLat, double tLng, bool tolls, bool highways, double course) {
         directions::Request r; r.fromLat = fLat; r.fromLng = fLng; r.toLat = tLat; r.toLng = tLng; r.mode = mode;
-        r.avoidTolls = tolls; r.avoidHighways = highways; r.course = course;
+        r.avoidTolls = tolls; r.avoidHighways = highways; r.course = course; r.live = live;
         return directions::directions(r).dump();
     };
+    UpdateSource updates = [](const std::string& ask) { return directions::tripUpdate(Json::parse(ask)).dump(); };
     void post(std::function<void()> fn, std::int64_t delayMs = 0) {
         {
             std::lock_guard<std::mutex> l(m);
@@ -173,10 +197,17 @@ public:
     bool precise = true, ended = false;
     int routeVersion = 0, requestGen = 0;
     std::int64_t lastRefreshMs = 0;
+    // traffic alerts (car only)
+    AlertQueue queue; std::map<std::uint64_t, Json> alertsByKey; std::uint64_t showing = 0; std::int64_t alertSinceMs = 0;
+    std::vector<Route> offered;             // the other ways of the last trip update, best first
+    std::string lastUpdateId, shownAlertId; int updates = 0; const std::int64_t startedMs = loop().clock();
     // prompter (NavPrompter)
     std::set<std::string> spoken; int pRouteVersion = -1, pStep = -1;
     std::int64_t voiceEpoch = 0, promptSeq = 0; std::deque<Prompt> prompts;
     std::mt19937 rng{std::random_device{}()};
+    // Random names of this trip for the trip updates, as iOS makes them; new for every trip.
+    std::array<std::uint64_t, 2> tripIds{(std::uint64_t(rng()) << 32) | rng(), (std::uint64_t(rng()) << 32) | rng()};
+    std::string tripName = [this] { std::string s; for (int i = 0; i < 16; ++i) s += char('a' + rng() % 26); return s; }();
     static inline std::uint64_t ids = 0;
 
     void startTick() { tickLater(); }
@@ -187,7 +218,7 @@ public:
         if (ended) return;
         if (engine && (phase == GUIDING || phase == REROUTING)) {
             const auto s = engine->onTick(loop().clock());
-            if (s) apply(*s, nullptr); else notify();
+            if (s) apply(*s, nullptr); else { stepAlerts(); notify(); }
         } else notify();
         tickLater();
     }
@@ -209,8 +240,95 @@ public:
                       s.step, s.toManeuver, s.remaining, s.remainingSec, s.onRoute ? 1 : 0, s.misses, s.projecting ? 1 : 0, s.distanceFromRoute, s.note.c_str());
         if (s.arrived && phase != ARRIVED) { setPhase(ARRIVED); return; }
         if (s.wantsReroute && phase == GUIDING && f) { engine->noteReroute(*f); requestRoute(*f, true); return; }
-        if (f && phase == GUIDING && f->timeMs - lastRefreshMs >= ETA_UPDATE_INTERVAL_MS && s.onRoute) refresh(*f);
+        if (f && phase == GUIDING && s.onRoute && f->timeMs - lastRefreshMs >= (canUpdate() && updates == 0 ? FIRST_UPDATE_MS : ETA_UPDATE_INTERVAL_MS)) {
+            if (canUpdate()) tripUpdate(*f); else refresh(*f);
+        }
+        stepAlerts();
         notify();
+    }
+    // ---- traffic alerts and trip updates (iOS GEOETAUpdater, MNTrafficIncidentAlertUpdater) ----
+    bool live() const { return transport == Transport::Car && !stepsOnly && settings.trafficAlerts; }
+    bool canUpdate() const { return live() && !routes.empty() && routes[0].update.is_object() && !optString(routes[0].update, "pathLeg").empty(); }
+    static bool wantsNewRoute(const Json& a) {
+        const auto b = a.find("buttons");
+        if (b != a.end() && b->is_array()) for (const auto& x : *b) if (x.is_array() && x.size() == 2 && x[1] == true) return true;
+        return false;
+    }
+    void useAlerts(const std::vector<Json>& list) {
+        std::vector<NavAlert> due;
+        for (const Json& a : list) {
+            if (wantsNewRoute(a) && offered.empty()) continue;   // nothing to change to
+            std::string id = optString(a, "id");
+            if (id.empty()) id = optString(a, "style") + a.value("title", Json()).dump() + optString(a, "incident");
+            const std::uint64_t key = std::hash<std::string>{}(id) | 1;
+            due.push_back({key, optDouble(a, "show", 0), optDouble(a, "hide", 0), optDouble(a, "seconds", 20), optDouble(a, "min", 0), optDouble(a, "pause", 0),
+                           std::uint32_t(std::max(0, optInt(a, "priority", 0)))});
+            alertsByKey[key] = a;
+        }
+        queue.set(due);
+    }
+    double toIncident() const { return status ? std::max(0.0, status->remaining - optDouble(alertsByKey.at(showing), "incident", 0)) : 0; }
+    void stepAlerts() {
+        const double now = double(loop().clock()) / 1000;
+        std::uint64_t key = 0;
+        if (live() && phase == GUIDING && status) key = queue.update(now, status->remaining, status->speed); else queue.close(now);
+        if (key == showing) return;
+        showing = key;
+        if (!key) { diag::log("nav alert gone"); return; }
+        const Json& a = alertsByKey.at(key);
+        alertSinceMs = loop().clock(); shownAlertId = optString(a, "id");
+        const std::string say = alertText(a.value("spoken", Json::object()), toIncident(), settings.metric, true);
+        diag::log("nav alert style=%s type=%d in %.0f m \"%s\"", optString(a, "style").c_str(), optInt(a, "type", 0), toIncident(), say.c_str());
+        if (!say.empty() && settings.voiceLevel < 2) { Prompt p; p.seq = ++promptSeq; p.text = say; prompts.push_back(std::move(p)); }   // also with "Alerts Only"
+    }
+    void answerAlert(bool accept) {
+        if (!showing) return;
+        const bool change = accept && wantsNewRoute(alertsByKey.at(showing)) && !offered.empty();
+        diag::log("nav alert answer=%d change=%d", accept ? 1 : 0, change ? 1 : 0);
+        queue.close(double(loop().clock()) / 1000); showing = 0;
+        if (change) {
+            std::vector<Route> next = std::move(offered);
+            offered.clear(); ++requestGen;
+            if (install(std::move(next), "faster route", true)) { lastRefreshMs = loop().clock(); updates = 1; if (lastFix) { apply(engine->onFix(*lastFix), nullptr); return; } }
+        }
+        notify();
+    }
+    void tripUpdate(const Fix& f) {
+        lastRefreshMs = f.timeMs; ++updates;
+        const auto me = id; const int gen = requestGen, version = routeVersion; const double along = status->along;
+        const Json ask = {{"route", routes[0].update}, {"along", along}, {"lat", status->lat}, {"lng", status->lng}, {"course", status->course}, {"speed", f.speed},
+                          {"toLat", destLat}, {"toLng", destLng}, {"avoidTolls", settings.avoidTolls}, {"avoidHighways", settings.avoidHighways},
+                          {"seconds", double(loop().clock() - startedMs) / 1000}, {"session", Json::array({std::to_string(tripIds[0]), std::to_string(tripIds[1])})},
+                          {"trip", tripName}, {"last", lastUpdateId}, {"shown", shownAlertId}};
+        auto work = [me, gen, version, along, f, text = ask.dump()] {
+            Json reply; std::string error;
+            try { reply = Json::parse(loop().updates(text)); if (reply.contains("error")) error = optString(reply, "error"); else if (optInt(reply, "status", 0) != 0) error = "status " + optString(reply, "status"); }
+            catch (const std::exception& e) { error = e.what(); }
+            loop().post([me, gen, version, along, f, reply = std::move(reply), error] {
+                auto* s = current(me);
+                if (!s || s->ended || gen != s->requestGen || version != s->routeVersion || s->phase != GUIDING || !s->status) return;
+                if (!error.empty()) { diag::log("nav session trip update failed: %s", error.c_str()); s->refresh(f); return; }
+                s->useUpdate(reply, along);
+            });
+        };
+        if (loop().testMode) work(); else std::thread(work).detach();
+    }
+    void useUpdate(const Json& reply, double along) {
+        Route& now = routes[0];
+        lastUpdateId = optString(reply, "last");
+        if (reply.contains("sessionState")) now.update["sessionState"] = reply["sessionState"];
+        std::map<int, int> byId;
+        for (const auto& s : reply.value("steps", Json::array())) if (s.is_array() && s.size() == 2) byId[s[0].get<int>()] = s[1].get<int>();
+        std::vector<int> seconds;
+        for (const auto& s : now.update.value("steps", Json::array())) { const auto it = byId.find(s[0].get<int>()); seconds.push_back(it == byId.end() ? -1 : it->second); }
+        if (seconds.size() == now.steps.size()) engine->updateTimes(along, seconds);
+        offered = parse(Json{{"status", "DIRECTIONS_RESPONSE_STATUS_SUCCESS"}, {"routes", reply.value("routes", Json::array())}});
+        offered.erase(std::remove_if(offered.begin(), offered.end(), [](const Route& r) { return r.steps.empty() || r.polyline.size() < 2; }), offered.end());
+        const Json list = reply.value("alerts", Json::array());
+        const double before = status->remainingSec;
+        useAlerts(std::vector<Json>(list.begin(), list.end()));
+        if (lastFix) apply(engine->onFix(*lastFix), nullptr);
+        diag::log("nav session trip update steps=%zu alerts=%zu others=%zu sec=%.0f (was %.0f)", byId.size(), list.size(), offered.size(), status->remainingSec, before);
     }
     double courseFor(const Fix& f) const { return f.course >= 0 && f.speed > 0 ? f.course : -1; }   // course only when moving
     void requestRoute(const Fix& from, bool reroute) { requestRoute(from, reroute, 0, ++requestGen); }
@@ -222,7 +340,7 @@ public:
             if (got) {
                 if (got->empty() || (*got)[0].steps.empty() || (*got)[0].polyline.size() < 2) { fail(reroute, "no route in the reply"); return; }
                 if (!install(std::move(*got), reroute ? "reroute" : "route", reroute)) { fail(reroute, "no route in the reply"); return; }
-                lastRefreshMs = loop().clock();
+                lastRefreshMs = loop().clock(); updates = 0;
                 setPhase(GUIDING);
                 if (lastFix) apply(engine->onFix(*lastFix), nullptr);
                 return;
@@ -248,10 +366,11 @@ public:
         diag::log("DBG/navfix request from=%.6f,%.6f to=%.6f,%.6f course=%.1f", fLat, fLng, tLat, tLng, course);
         const bool car = transport == Transport::Car, tolls = car && settings.avoidTolls, highways = car && settings.avoidHighways;
         const std::string mode = car ? "drive" : transport == Transport::Walk ? "walk" : "cycle";
+        const bool withAlerts = live();
         auto work = [=] {
             std::optional<std::vector<Route>> got; std::string error;
             try {
-                const Json j = Json::parse(loop().source(mode, fLat, fLng, tLat, tLng, tolls, highways, course));
+                const Json j = Json::parse(loop().source(mode, withAlerts, fLat, fLng, tLat, tLng, tolls, highways, course));
                 if (j.contains("error")) error = j["error"].is_string() ? j["error"].get<std::string>() : "error";
                 else got = parse(j);
             } catch (const std::exception& e) { error = e.what(); }
@@ -309,6 +428,7 @@ public:
         routes = std::move(rs);
         ++routeVersion;
         const Route& now = routes[0];
+        offered.clear(); useAlerts(now.alerts);
         diag::log("nav session install %s name=%s steps=%zu m=%.0f s=%d arrival=%d alternates=%zu", why, now.name.c_str(), n, now.distanceMeters,
                   now.expectedTimeSec, now.arrival ? 1 : 0, routes.size() - 1);
         {   // DBG/navfix: the installed route's geometry (capped at 40 points) to compare with the fixes
@@ -371,7 +491,13 @@ public:
         Json s = {{"active", !ended}, {"ended", ended}, {"trip", id}, {"phase", phaseName(phase)}, {"failReason", failReason},
                   {"destName", destName}, {"destLat", destLat}, {"destLng", destLng}, {"stepsOnly", stepsOnly}, {"transport", int(transport)}, {"precise", precise},
                   {"routeVersion", routeVersion}, {"alternates", routes.empty() ? 0 : routes.size() - 1}, {"lastFixMs", lastFixMs},
-                  {"voiceEpoch", voiceEpoch}, {"status", nullptr}};
+                  {"voiceEpoch", voiceEpoch}, {"status", nullptr}, {"alert", nullptr}};
+        if (showing) {   // the card: {distance} in the subtitle is `metres`; the bar runs from `sinceMs` for `seconds`
+            const Json& a = alertsByKey.at(showing);
+            s["alert"] = {{"key", std::to_string(showing)}, {"style", optString(a, "style")}, {"kind", optInt(a, "kind", 0)}, {"metres", toIncident()},
+                          {"title", alertText(a.value("title", Json::object()), 0, settings.metric, false)}, {"subtitle", alertText(a.value("subtitle", Json::object()), 0, settings.metric, false)},
+                          {"sinceMs", alertSinceMs}, {"seconds", optInt(a, "seconds", 20)}, {"buttons", a.value("buttons", Json::array())}, {"points", a.value("points", Json::array())}};
+        }
         if (status) {
             const Status& t = *status;
             s["status"] = {{"onRoute", t.onRoute}, {"offRoute", t.offRoute}, {"arrived", t.arrived}, {"projecting", t.projecting},
@@ -454,6 +580,7 @@ void retry() {
     });
 }
 void selectAlternate(int index) { loop().post([index] { if (auto* s = active()) s->selectAlternate(index); }); }
+void answerAlert(bool accept) { loop().post([accept] { if (auto* s = active()) s->answerAlert(accept); }); }
 void spokenResult(std::int64_t seq, bool ok) { loop().post([seq, ok] { if (auto* s = active()) s->spokenResult(seq, ok); }); }
 void end(const std::string& why) {
     loop().post([why] {
@@ -471,10 +598,11 @@ std::string awaitState(std::int64_t lastVersion) {
 }
 std::string routesJson() { std::lock_guard<std::mutex> l(stateMutex); return routesText; }
 
-void testHooks(RouteSource source, Clock clock) {
+void testHooks(RouteSource source, Clock clock, UpdateSource updates) {
     auto& lp = loop();
     std::lock_guard<std::mutex> l(lp.m);
     lp.testMode = true; lp.source = std::move(source); lp.clock = std::move(clock);
+    lp.updates = updates ? std::move(updates) : [](const std::string&) { return std::string(R"({"error":"not in this check"})"); };
 }
 void testDrain() {
     auto& lp = loop();

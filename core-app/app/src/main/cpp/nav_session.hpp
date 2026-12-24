@@ -8,7 +8,8 @@
 // Phases (shown by the screen, nothing silent): Locating (no fix yet), Loading ("Getting directions"), Failed
 // ("Directions Not Available", failReason), Guiding, Rerouting, Arrived (iOS AutomaticallyEndOnArrival = false: the trip
 // stays until End Route). Refresh every 120 s (iOS NavigationConfig ETAUpdateInterval): a fresh route that does the same
-// remaining maneuvers replaces the current one silently. Reroute: NavEngine decides; asked from the fix with its course.
+// remaining maneuvers replaces the current one silently. By car with traffic alerts on, Apple's own trip update is asked instead (new step
+// times, alerts, faster routes; apple_directions tripUpdate); the old refresh is the fallback. Reroute: NavEngine decides; asked from the fix with its course.
 // Threading: everything runs on one session thread (like the Java Handler on the main looper); the JNI calls post to it.
 // Kotlin reads the state with awaitState() (blocking, returns a JSON snapshot when it changed) and the routes with
 // routesJson(). Spoken prompts travel in the snapshot ("prompts" with increasing seq; "voiceEpoch" bumps = drop pending).
@@ -21,10 +22,11 @@
 #include <string>
 
 namespace iosmaps::core::nav {
-struct Settings { bool avoidTolls = false, avoidHighways = false, metric = false; int voiceLevel = 0; double rerouteOriginSuppressM = 0; int routeRetries = 2; };
+struct Settings { bool avoidTolls = false, avoidHighways = false, metric = false; int voiceLevel = 0; double rerouteOriginSuppressM = 0; int routeRetries = 2; bool trafficAlerts = true; };
 
 // Route source: (fromLat, fromLng, toLat, toLng, avoidTolls, avoidHighways, course) -> compact route JSON text, or throws.
-using RouteSource = std::function<std::string(const std::string& mode, double, double, double, double, bool, bool, double)>;   // mode drive | walk | cycle
+using RouteSource = std::function<std::string(const std::string& mode, bool live, double, double, double, double, bool, bool, double)>;   // mode drive | walk | cycle; live = with traffic alerts
+using UpdateSource = std::function<std::string(const std::string& ask)>;   // directions::tripUpdate, as text
 using Clock = std::function<std::int64_t()>;   // wall-clock ms (the same clock Kotlin stamps fixes with)
 
 // Session control (any thread; work runs on the session thread).
@@ -37,12 +39,13 @@ void retry();                            // "Try Again"
 void selectAlternate(int index);
 void spokenResult(std::int64_t seq, bool ok);   // the voice could not play prompt seq (audio focus refused): may retry
 void end(const std::string& why);
+void answerAlert(bool accept);           // the traffic alert's card: true = "Yes" (drive the faster route), false = "No" / X
 // State for Kotlin: blocks until the state version differs from lastVersion (or 1 s passed), returns the JSON snapshot.
 std::string awaitState(std::int64_t lastVersion);
 std::string routesJson();                // {routeVersion, routes:[current, alternates...] (compact JSON), voiceLines:[...]}
 
 // Host checks only: replace the route source / clock and run the session thread's queue until idle.
-void testHooks(RouteSource source, Clock clock);
+void testHooks(RouteSource source, Clock clock, UpdateSource updates = {});
 void testDrain();
 
 // Pure text helpers (IosNavView ports), exposed for the host check.

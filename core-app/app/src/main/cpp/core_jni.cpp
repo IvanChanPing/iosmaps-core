@@ -359,8 +359,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navStart(JNIE
     nav::start(lat, lng, text(env, name), stepsOnly, transport == 1 ? nav::Transport::Walk : transport == 2 ? nav::Transport::Cycle : nav::Transport::Car);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navSettings(JNIEnv*, jobject, jboolean avoidTolls, jboolean avoidHighways,
-        jboolean metric, jint voiceLevel) {
-    nav::Settings s; s.avoidTolls = avoidTolls; s.avoidHighways = avoidHighways; s.metric = metric; s.voiceLevel = voiceLevel;
+        jboolean metric, jint voiceLevel, jboolean trafficAlerts) {
+    nav::Settings s; s.avoidTolls = avoidTolls; s.avoidHighways = avoidHighways; s.metric = metric; s.voiceLevel = voiceLevel; s.trafficAlerts = trafficAlerts;
     nav::setSettings(s);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navFix(JNIEnv*, jobject, jdouble lat, jdouble lng, jdouble accuracy,
@@ -370,6 +370,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navFix(JNIEnv
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navPrecise(JNIEnv*, jobject, jboolean precise) { nav::setPrecise(precise); }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navServiceFailed(JNIEnv* env, jobject, jstring reason) { nav::serviceFailed(text(env, reason)); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navAnswerAlert(JNIEnv*, jobject, jboolean accept) { nav::answerAlert(accept); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navCameraIncident(JNIEnv* env, jobject, jdoubleArray places) {
+    std::vector<double> p(std::size_t(env->GetArrayLength(places)));
+    env->GetDoubleArrayRegion(places, 0, jsize(p.size()), p.data());
+    nav::cameraIncident(p.data(), p.size() / 2);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navRetry(JNIEnv*, jobject) { nav::retry(); }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navSelectAlternate(JNIEnv*, jobject, jint index) { nav::selectAlternate(index); }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navSpokenResult(JNIEnv*, jobject, jlong seq, jboolean ok) { nav::spokenResult(seq, ok); }
