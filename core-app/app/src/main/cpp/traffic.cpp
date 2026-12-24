@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 #include <tuple>
+#include <zlib.h>
 extern "C" {   // core-app/navcam/src/traffic_join.rs, same field order
 struct TrafficRange { std::uint32_t first, count; };
 struct TrafficRoads { const float* xy; std::size_t points; const TrafficRange* sections; std::size_t sectionCount; const TrafficRange* roads; std::size_t roadCount;
@@ -14,8 +15,11 @@ TrafficStrokes* traffic_join(const std::uint8_t* skeleton, std::size_t skeletonB
 std::uint32_t traffic_look(std::uint32_t speed, std::uint32_t roadType, std::uint32_t zoom, bool raised, float* width);
 const TrafficStroke* traffic_strokes(const TrafficStrokes*, const float** xy, const float** z, std::size_t* points, std::size_t* count);
 void traffic_free(TrafficStrokes*);
-struct TrafficIncidentIn { double lat, lon; std::uint32_t kind, from, to; };   // traffic.rs Incident
-std::ptrdiff_t traffic_incidents(const std::uint8_t* live, std::size_t bytes, TrafficIncidentIn* out, std::size_t room);
+struct TrafficIncidentIn { double lat, lon; std::uint32_t kind, from, to; std::int64_t changed; };   // traffic.rs Incident
+struct TrafficIncidents;
+TrafficIncidents* traffic_incidents(const std::uint8_t* live, std::size_t bytes, const TrafficIncidentIn** list, std::size_t* count, const std::uint32_t** lengths,
+                                    const std::uint8_t** packed, std::size_t* packedBytes, std::size_t* raw);
+void traffic_incidents_free(TrafficIncidents*);
 }
 namespace iosmaps::core::traffic {
 Strokes join(const ShapeLayer& roads, const std::vector<std::uint8_t>& skeleton, const std::vector<std::uint8_t>& live) {
@@ -78,15 +82,30 @@ StyledTile style(const MeshStyle& mesh, int zoom) {
     return out;
 }
 std::vector<TrafficIncident> incidents(const std::vector<std::uint8_t>& live, const TileKey& key, const style::Sheet& sheet, bool& readable) {
-    const auto count = traffic_incidents(live.data(), live.size(), nullptr, 0);
-    readable = count >= 0;
-    if (count <= 0) return {};
-    std::vector<TrafficIncidentIn> all(static_cast<std::size_t>(count));
-    traffic_incidents(live.data(), live.size(), all.data(), all.size());
+    const TrafficIncidentIn* all = nullptr;
+    const std::uint32_t* lengths = nullptr;
+    const std::uint8_t* packed = nullptr;
+    std::size_t count = 0, packedBytes = 0, raw = 0;
+    struct Free { void operator()(TrafficIncidents* i) const { traffic_incidents_free(i); } };
+    const std::unique_ptr<TrafficIncidents, Free> read(traffic_incidents(live.data(), live.size(), &all, &count, &lengths, &packed, &packedBytes, &raw));
+    readable = read != nullptr;
+    if (!count) return {};
+    std::string text(raw <= (4u << 20) ? raw : 0, '\0');   // OURS: more than 4 MB can only be a broken tile; the icons show without texts then
+    uLongf unpacked = uLongf(text.size());
+    if (text.empty() || uncompress(reinterpret_cast<Bytef*>(text.data()), &unpacked, packed, uLong(packedBytes)) != Z_OK) unpacked = 0;
+    std::vector<std::size_t> starts(3 * count + 1);
+    for (std::size_t i = 0; i < 3 * count; ++i) starts[i + 1] = starts[i] + lengths[i];
+    const auto words = [&](std::size_t i) {   // without blanks at the ends: Apple sends " " for no street
+        if (starts[i + 1] > unpacked) return std::string();
+        const auto s = text.substr(starts[i], lengths[i]);
+        const auto a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+        return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+    };
     std::map<std::uint32_t, std::array<std::uint8_t, 24>> looks;   // by kind
     std::vector<TrafficIncident> out;
     const double n = std::exp2(key.z);
-    for (const auto& i : all) {
+    for (std::size_t k = 0; k < count; ++k) {
+        const auto& i = all[k];
         const double s = std::sin(std::clamp(i.lat, -85.05, 85.05) * 3.141592653589793 / 180);
         const double x = (i.lon + 180) / 360 * n, y = (0.5 - std::log((1 + s) / (1 - s)) / (4 * 3.141592653589793)) * n;
         if (std::floor(x) != double(key.x) || std::floor(y) != double(key.y)) continue;   // the live tile covers more than this map tile
@@ -103,7 +122,7 @@ std::vector<TrafficIncident> incidents(const std::vector<std::uint8_t>& live, co
             }
         }
         if (std::none_of(look->second.begin(), look->second.end(), [](auto v) { return v != 0; })) continue;
-        out.push_back({i.lat, i.lon, i.kind, float(i.from), i.to == 255 ? 100.f : float(i.to), look->second});
+        out.push_back({i.lat, i.lon, i.kind, float(i.from), i.to == 255 ? 100.f : float(i.to), look->second, words(3 * k), words(3 * k + 1), i.changed});
     }
     return out;
 }

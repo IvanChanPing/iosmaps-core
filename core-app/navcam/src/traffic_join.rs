@@ -7,7 +7,7 @@
 //! traffic counts the road's original points, the drawn line has more).
 //! Not here: the sideways offset between the two directions (only style-66 zoom 14 tiles carry it), incidents.
 //! `look` is the paint: Apple's "Traffic-Off-Route" styles for the light map (stylesheet 58552, properties 90..93 colour, 94 width).
-use crate::traffic::{incidents, Incident, flows, pieces, Flow, Piece};
+use crate::traffic::{incidents, Incident, Texts, flows, pieces, Flow, Piece};
 use std::collections::HashMap;
 
 /// Points `first..first + count` of a list.
@@ -175,15 +175,24 @@ pub struct RoadsIn { xy: *const f32, points: usize, sections: *const Range, sect
 
 unsafe fn list<'a, T>(p: *const T, n: usize) -> &'a [T] { if p.is_null() || n == 0 { &[] } else { std::slice::from_raw_parts(p, n) } }
 
-/// The accidents, roadwork and closures of a live tile: writes up to `room` of them and returns how many there are; -1 = not readable.
+/// The accidents, roadwork and closures of a live tile; null = not readable. Free with traffic_incidents_free.
+/// `lengths`: three per incident, in bytes of the unpacked text (street, details, cross street); `packed` / `packed_bytes`: that text packed with
+/// zlib, `raw` bytes unpacked. The lists live as long as the result.
+pub struct Incidents { list: Vec<Incident>, texts: Texts }
 /// # Safety
-/// `live` covers `bytes`, `out` has room for `room` entries (null when 0).
+/// `live` covers `bytes`; the other pointers point to one value each.
 #[no_mangle]
-pub unsafe extern "C" fn traffic_incidents(live: *const u8, bytes: usize, out: *mut Incident, room: usize) -> isize {
-    let Some(all) = incidents(list(live, bytes)) else { return -1 };
-    for (i, v) in all.iter().take(room).enumerate() { *out.add(i) = *v; }
-    all.len() as isize
+pub unsafe extern "C" fn traffic_incidents(live: *const u8, bytes: usize, out: *mut *const Incident, count: *mut usize, lengths: *mut *const u32, packed: *mut *const u8, packed_bytes: *mut usize, raw: *mut usize) -> *mut Incidents {
+    let Some((l, t)) = incidents(list(live, bytes)) else { return std::ptr::null_mut() };
+    let all = Box::new(Incidents { list: l, texts: t });
+    *out = all.list.as_ptr(); *count = all.list.len(); *lengths = all.texts.lengths.as_ptr();
+    *packed = all.texts.packed.as_ptr(); *packed_bytes = all.texts.packed.len(); *raw = all.texts.raw as usize;
+    Box::into_raw(all)
 }
+/// # Safety
+/// `i` comes from traffic_incidents and is not used again.
+#[no_mangle]
+pub unsafe extern "C" fn traffic_incidents_free(i: *mut Incidents) { if !i.is_null() { drop(Box::from_raw(i)); } }
 /// Joins one tile; null when a traffic tile cannot be read. Free the result with traffic_free.
 /// # Safety
 /// Every pointer covers the count given with it; origin_sections has section_count entries when origins > 0.

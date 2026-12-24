@@ -116,6 +116,8 @@ object NativeCore {
     external fun unproject(x: Float, y: Float): DoubleArray?
     /** "id, lat, lon, name" on lines of UTF-8: the place icon, station dot or name under a tap; null = none. */
     external fun placeAt(x: Float, y: Float): ByteArray?
+    /** "kind, last change in ms, street, details" with tabs, UTF-8: the traffic icon under a tap (kinds: mesh.hpp TrafficIncident); null = none. */
+    external fun incidentAt(x: Float, y: Float): ByteArray?
     /** Map Modes > Transit: the train and bus lines under a tap, nearest first, one per row: "id, colour, badge, name, system" with tabs, UTF-8. */
     external fun transitLinesAt(x: Float, y: Float): ByteArray?
     /** Highlights that line on the map, all others turn grey; 0 = none. False = no tile on screen has it, nothing changed. */

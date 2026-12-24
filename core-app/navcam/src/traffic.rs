@@ -95,36 +95,54 @@ fn live(b: &mut Bits) -> Option<Vec<Flow>> {
 }
 
 /// An accident, roadwork, closure and so on. `kind`: 1 accident, 2 roadwork, 3 road closed, 4 event, 5 hazard, 6 lane closed, 7 ramp closed
-/// (VKTrafficIncidentType, one more than in the tile). Shown from map zoom `from` to `to` (255 = no end). WGS84 degrees.
+/// (VKTrafficIncidentType, one more than in the tile). Shown from map zoom `from` to `to` (255 = no end). WGS84 degrees. `changed`: last
+/// change, ms since 1970, 0 = unknown. Its texts: three per incident in `Texts`, street, details, cross street.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Incident { pub lat: f64, pub lon: f64, pub kind: u32, pub from: u32, pub to: u32 }
+pub struct Incident { pub lat: f64, pub lon: f64, pub kind: u32, pub from: u32, pub to: u32, pub changed: i64 }
 
-/// Texts (street, details, cross street; ids) stand compressed in the tile: skipped.
-fn skip_texts(b: &mut Bits, expected: usize) -> Option<()> {
+/// Texts of the incidents: lengths of the single texts one after another, and all of them together, still packed (zlib, `raw` bytes unpacked).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Texts { pub lengths: Vec<u32>, pub packed: Vec<u8>, pub raw: u32 }
+
+fn texts(b: &mut Bits, expected: usize) -> Option<Texts> {
     let n = b.count()?;
     if n != expected { return None; }
-    for _ in 0..n { b.sized()?; }
-    let (packed, _) = (b.sized()? as usize, b.sized()?);
-    b.at = b.at.next_multiple_of(32) + packed.div_ceil(4) * 32;
-    (b.at <= b.end).then_some(())
+    let lengths = (0..n).map(|_| b.sized()).collect::<Option<Vec<_>>>()?;
+    let (packed, raw) = (b.sized()? as usize, b.sized()?);
+    b.at = b.at.next_multiple_of(32);
+    if packed.div_ceil(4) * 32 > b.end.checked_sub(b.at)? { return None; }
+    let mut out = Vec::with_capacity(packed + 3);
+    while out.len() < packed {   // whole words, last byte first
+        let w = b.at / 8;
+        out.extend((0..4).rev().map(|i| b.data.get(w + i).copied().unwrap_or(0)));
+        b.at += 32;
+    }
+    out.truncate(packed);
+    Some(Texts { lengths, packed: out, raw })
 }
 
 /// The incidents of a live tile; also some outside of it, as Apple sends them. Its second list (type "traffic") is not read: Apple's stylesheet
 /// has no look for it.
-pub fn incidents(tile: &[u8]) -> Option<Vec<Incident>> {
+pub fn incidents(tile: &[u8]) -> Option<(Vec<Incident>, Texts)> {
     let b = &mut Bits::new(tile);
     live(b)?;
     let n = b.count()?;
     let mut counts = [0usize; 7];   // sorted by type; the last two types are counted at the end
     for c in &mut counts[..5] { *c = b.sized()? as usize; }
-    skip_texts(b, 3 * n)?;
+    let words = texts(b, 3 * n)?;
     road_ids(b, n)?;
     b.get(2)?;
-    for _ in 0..3 { if b.bit()? == 1 { let w = b.gamma()? - 1; if w > 64 { return None; } for _ in 0..n { b.rice64(w)?; } } }   // start, end, last change
+    let mut changed = vec![0i64; n];
+    for block in 0..3 {   // start, end, last change
+        if b.bit()? == 0 { continue; }
+        let w = b.gamma()? - 1;
+        if w > 64 { return None; }
+        for c in &mut changed { let v = b.rice64(w)? as i64; if block == 2 { *c = v; } }
+    }
     let w = b.get(6)?;
     b.get64(w + 1)?;
-    let mut out = vec![Incident { to: 255, from: 8, ..Default::default() }; n];
+    let mut out: Vec<Incident> = changed.into_iter().map(|changed| Incident { to: 255, from: 8, changed, ..Default::default() }).collect();
     if n > 0 {
         let (x, y) = (b.width()?, b.width()?);
         let turn = |v: u32| v as f64 * 360.0 / 4294967296.0;
@@ -136,7 +154,7 @@ pub fn incidents(tile: &[u8]) -> Option<Vec<Incident>> {
     }
     if b.bit()? == 1 { for _ in 0..n { if b.bit()? == 1 { b.gamma()?; } } for _ in 0..n { b.get(4)?; } }
     for _ in 0..n { b.bit()?; }
-    if b.bit()? == 1 { skip_texts(b, n)?; }
+    if b.bit()? == 1 { texts(b, n)?; }   // ids
     for c in &mut counts[5..] { *c = b.sized()? as usize; }
     let mut at = 0usize;
     for (kind, c) in counts.into_iter().enumerate() {
@@ -150,7 +168,7 @@ pub fn incidents(tile: &[u8]) -> Option<Vec<Incident>> {
     if b.at < b.end {
         for _ in 0..b.sized()? { let i = b.sized()? as usize; let z = b.get(3)? + 8; out.get_mut(i)?.to = if z > 14 { 255 } else { z }; }
     }
-    Some(out)
+    Some((out, words))
 }
 
 /// A piece of a map tile road that belongs to a road id: road and section number in the map tile, first point (may be between two) and
@@ -259,14 +277,16 @@ mod tests {
         o.1 = { let t = live(); let b = &mut Bits::new(&t); super::live(b).unwrap(); b.at };   // goes on right after the flows
         o.sized(2).sized(1).sized(0).sized(0).sized(0).sized(0);                  // two incidents, one accident
         o.sized(6); for _ in 0..6 { o.sized(1); } o.sized(5).sized(9);            // six texts, 5 bytes packed
-        while o.1 % 32 != 0 { o.bits(0, 1); } o.bits(0, 32).bits(0, 32);
+        while o.1 % 32 != 0 { o.bits(0, 1); } o.0.extend([4, 3, 2, 1, 0, 0, 0, 5]); o.1 += 64;
         o.sized(1).bits(75, 8).bits(96, 8).gamma(9).bits(0, 1).bits(0, 1).bits(7, 8).bits(0, 1).bits(0, 1).bits(8, 8);   // road ids
-        o.bits(0, 2).bits(1, 1).gamma(3).bits(0b010, 3).bits(0b001, 3).bits(0, 2);   // start times only
+        o.bits(0, 2).bits(0, 2).bits(1, 1).gamma(3).bits(0b010, 3).bits(0b001, 3);   // last change only
         o.bits(3, 6).bits(5, 4).gamma(33).gamma(33);                              // both positions as 32 bit numbers
         for (x, y) in [(3412137829u64, 1560026563u64), (100, 0x8000_0000)] { o.bits(0, 1).bits(x, 32).bits(0, 1).bits(y, 32); }
         o.bits(0, 1).bits(0, 2).bits(0, 1).sized(0).sized(1);                     // no lanes, no ids; the other one is a closed ramp
         o.bits(0, 1).bits(1, 1).bits(4, 3).bits(7, 3).sized(1).sized(1).bits(5, 3);
-        let v = incidents(&o.0).unwrap();
+        let (v, t) = incidents(&o.0).unwrap();
+        assert_eq!(t, Texts { lengths: vec![1; 6], packed: vec![1, 2, 3, 4, 5], raw: 9 });
+        assert_eq!((v[0].changed, v[1].changed), (2, 1));
         assert_eq!(v.iter().map(|i| (i.kind, i.from, i.to)).collect::<Vec<_>>(), [(1, 12, 255), (7, 15, 13)]);
         assert!((v[0].lon + 73.997912).abs() < 1e-5 && (v[0].lat - 40.759916).abs() < 1e-5 && (v[1].lat - 90.0).abs() < 1e-6, "{v:?}");
     }

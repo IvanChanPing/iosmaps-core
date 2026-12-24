@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -342,6 +343,7 @@ internal object MapLine {
             if (f.size != 5) null else Line(f[0].toULong().toLong(), f[1].toLong().toInt(), f[2], f[3], f[4])
         }
         if (hit.isEmpty()) { close(); return false }
+        MapIncident.close()
         lines = hit
         pick(hit[0])
         return true
@@ -368,41 +370,110 @@ private fun LineMark(line: MapLine.Line, sizeDp: Float) {
     }
 }
 
-/** mapLineCard — the tapped line at the bottom of the Transit map: badge, name, operator, X; the map above stays free to move. */
+/** mapCard — frame of a small card at the bottom of the map: slides in and out (tween), Back closes it; the map above stays free to move.
+ *  [item] null = closed; the last one is still drawn while the card slides away. */
 @Composable
-internal fun MapLineCard(modifier: Modifier) {
-    val line = MapLine.picked
-    var last by remember { mutableStateOf<MapLine.Line?>(null) }   // still drawn while the card slides away
-    var row by remember { mutableStateOf<List<MapLine.Line>>(emptyList()) }
+private fun <T : Any> MapCard(item: T?, modifier: Modifier, onClose: () -> Unit, content: @Composable ColumnScope.(T) -> Unit) {
+    var last by remember { mutableStateOf<T?>(null) }
     val anim = remember { Animatable(0f) }
-    LaunchedEffect(line) {
-        if (line != null) { last = line; row = MapLine.lines; anim.animateTo(1f, tween(LiveTune.transitSheetOpenMs, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(item) {
+        if (item != null) { last = item; anim.animateTo(1f, tween(LiveTune.transitSheetOpenMs, easing = FastOutSlowInEasing)) }
         else { anim.animateTo(0f, tween(LiveTune.transitSheetCloseMs, easing = FastOutSlowInEasing)); last = null }
     }
     // A place card or directions take the card's room.
-    LaunchedEffect(PlaceSearch.selectedId, Directions.place) { if (PlaceSearch.selectedId != null || Directions.place != null) MapLine.close() }
-    androidx.activity.compose.BackHandler(enabled = line != null) { MapLine.close() }
+    LaunchedEffect(PlaceSearch.selectedId, Directions.place) { if (PlaceSearch.selectedId != null || Directions.place != null) onClose() }
+    androidx.activity.compose.BackHandler(enabled = item != null, onBack = onClose)
     val shown = last ?: return
     Column(modifier.fillMaxWidth().graphicsLayer { translationY = (1f - anim.value) * size.height }
         .clip(RoundedCornerShape(topStart = LiveTune.transitSheetCorner.dp, topEnd = LiveTune.transitSheetCorner.dp))
         .background(TransitSheetFill).clickable(interactionSource = null, indication = null) {}
-        .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            LineMark(shown, 40f)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                val title = shown.name.ifBlank { listOf(shown.badge, shown.system).filter(String::isNotBlank).joinToString(" ") }.ifBlank { "Line" }
-                BasicText(title, style = ts(22f, weight = FontWeight.Bold))
-                if (shown.name.isNotBlank() && shown.system.isNotBlank()) BasicText(shown.system, style = ts(15f, TransitMuted))
-            }
-            CloseX { MapLine.close() }
+        .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 16.dp)) { content(shown) }
+}
+
+/** mapLineCard — the tapped line at the bottom of the Transit map: badge, name, operator, X. */
+@Composable
+internal fun MapLineCard(modifier: Modifier) = MapCard(MapLine.picked?.let { it to MapLine.lines }, modifier, MapLine::close) { (shown, row) ->
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        LineMark(shown, 40f)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            val title = shown.name.ifBlank { listOf(shown.badge, shown.system).filter(String::isNotBlank).joinToString(" ") }.ifBlank { "Line" }
+            BasicText(title, style = ts(22f, weight = FontWeight.Bold))
+            if (shown.name.isNotBlank() && shown.system.isNotBlank()) BasicText(shown.system, style = ts(15f, TransitMuted))
         }
-        // sameTrackLines — the other lines on this track; a tap moves the highlight
-        if (row.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            row.forEach { l ->
-                Box(Modifier.clip(RoundedCornerShape(12.dp)).background(if (l == shown) MapsAppearance.foreground.copy(alpha = 0.09f) else TransitTile)
-                    .clickable { MapLine.pick(l) }.padding(8.dp)) { LineMark(l, 28f) }
-            }
+        CloseX { MapLine.close() }
+    }
+    // sameTrackLines — the other lines on this track; a tap moves the highlight
+    if (row.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        row.forEach { l ->
+            Box(Modifier.clip(RoundedCornerShape(12.dp)).background(if (l == shown) MapsAppearance.foreground.copy(alpha = 0.09f) else TransitTile)
+                .clickable { MapLine.pick(l) }.padding(8.dp)) { LineMark(l, 28f) }
+        }
+    }
+}
+
+/**
+ * MapIncident — the accident, roadwork or closure whose icon was tapped on the map (owner list item 8). Main thread.
+ * What the card says is read from iOS 24B156 (Maps.app configureHeaderView / configureDetailsView:withTrafficIncidentFeature: 0x1004f22e8,
+ * 0x1004f261c): icon, title, street, X; below them Apple's details and "Last updated: .. at ..", only when there are details.
+ * OURS: the titles (iOS takes them from a framework we do not read; the words are those of Maps.app's own report screens where it has them),
+ * the sizes, and details that only repeat the street are not written twice.
+ * Logs: core "map incident tap". Verification: host check of the texts; the look on a phone is UNVERIFIED.
+ */
+internal object MapIncident {
+    data class Incident(val kind: Int, val changedMs: Long, val street: String, val info: String)
+
+    var shown by mutableStateOf<Incident?>(null); private set
+
+    fun tap(x: Float, y: Float): Boolean {
+        val f = com.iosmaps.core.NativeCore.incidentAt(x, y)?.toString(Charsets.UTF_8)?.split('\t')
+        if (f == null || f.size != 4) { close(); return false }
+        MapLine.close()
+        shown = Incident(f[0].toInt(), f[1].toLong(), f[2], f[3])
+        return true
+    }
+
+    fun close() { shown = null }
+
+    fun title(kind: Int) = when (kind) {
+        1 -> "Crash"; 2 -> "Construction"; 3 -> "Road Closure"; 4 -> "Event"; 6 -> "Lane Closure"; 7 -> "Ramp Closure"; else -> "Hazard"
+    }
+}
+
+/** incidentIcon — the icon of the map, from the same picture (assets/traffic-incidents.webp: cells of 114 pixels, the largest icons in the last row). */
+@Composable
+private fun IncidentIcon(kind: Int, sizeDp: Float) {
+    val assets = androidx.compose.ui.platform.LocalContext.current.assets
+    val picture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, kind) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val sheet = assets.open("traffic-incidents.webp").use(android.graphics.BitmapFactory::decodeStream) ?: return@withContext null
+            val column = when (kind) { 1 -> 0; 2 -> 1; 3, 7 -> 3; else -> 2 }
+            android.graphics.Bitmap.createBitmap(sheet, column * 114 + 18, 3 * 114 + 18, 78, 78).asImageBitmap()   // the icon without the room for its shadow
+        }
+    }
+    Box(Modifier.size(sizeDp.dp)) { picture?.let { androidx.compose.foundation.Image(it, MapIncident.title(kind), Modifier.fillMaxSize()) } }
+}
+
+/** mapIncidentCard — the tapped traffic icon at the bottom of the map: icon, what it is, street, X, details, last update. */
+@Composable
+internal fun MapIncidentCard(modifier: Modifier) = MapCard(MapIncident.shown, modifier, MapIncident::close) { i ->
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IncidentIcon(i.kind, 36f)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(MapIncident.title(i.kind), style = ts(22f, weight = FontWeight.Bold))
+            if (i.street.isNotBlank()) BasicText(i.street, style = ts(15f, TransitMuted))
+        }
+        CloseX { MapIncident.close() }
+    }
+    if (i.info.isNotBlank()) Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+        if (i.info != i.street) BasicText(i.info, style = ts(17f))
+        if (i.changedMs > 0) {
+            // As iOS (Maps.app 0x100340780, 0x100340810): short date with "today" and "yesterday" in words, short time
+            val at = java.util.Date(i.changedMs)
+            val date = android.icu.text.DateFormat.getDateInstance(android.icu.text.DateFormat.RELATIVE_SHORT).format(at)
+            val time = android.text.format.DateFormat.getTimeFormat(androidx.compose.ui.platform.LocalContext.current).format(at)
+            BasicText("Last updated: $date at $time", Modifier.padding(top = 2.dp), style = ts(14f, TransitMuted))
         }
     }
 }

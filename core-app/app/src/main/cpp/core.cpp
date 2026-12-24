@@ -236,6 +236,8 @@ std::map<int, MarkImageState> markImages;
 std::vector<int> markImageChanges;   // ids set or released since the renderer took them (released = absent from markImages)
 std::uint64_t markVersion = 0;
 std::vector<LabelTap> labelTaps, dotTaps;   // under mutex: what answers a tap (placeAt); written by the render thread
+struct ShownIncident { TrafficIncident what; float reach; };
+std::vector<ShownIncident> incidentTaps;   // under mutex: the traffic icons on screen (incidentAt)
 void worldFromLatLon(double lat, double lon, double& wx, double& wy);   // defined with project() below
 std::uint64_t markImageLogs = 0;
 // Defined with project() below: one lat/lon -> map-surface pixels for a given camera (NaN when not visible).
@@ -2902,6 +2904,7 @@ void renderLoop() {
             }
             // Accidents, roadwork and closures of the traffic tiles in view, over the transit dots. Render thread only.
             static std::map<std::shared_ptr<const Picture>, int> incidentImages;
+            std::vector<ShownIncident> shownIncidents;
             if (newRenderer) incidentImages.clear();
             if (trafficOn.load() && !satelliteMode) {
                 struct Found { const TrafficIncident* what; double x, y; float reach; std::shared_ptr<const Picture> picture; };
@@ -2936,6 +2939,7 @@ void renderLoop() {
                     if (fresh) renderer->markImage(dotImage++, f.picture->w, f.picture->h, f.picture->rgba);
                     MarkPinState p;
                     p.image = at->second; p.lat = f.what->lat; p.lon = f.what->lon; p.u = p.v = .5f;
+                    shownIncidents.push_back({*f.what, f.reach});
                     mapPins.push_back(p);
                 }
                 static std::array<std::size_t, 2> logged{};
@@ -2945,7 +2949,7 @@ void renderLoop() {
                     diag::log("traffic incidents in range=%zu shown=%zu tiles=%zu zoom=%.2f", now[0], now[1], owners.size(), zoom);
                 }
             }
-            { std::lock_guard<std::mutex> l(mutex); dotTaps = std::move(shownDots); transitShown.swap(shownLines); transitShownZoom = targetZoom; }
+            { std::lock_guard<std::mutex> l(mutex); dotTaps = std::move(shownDots); incidentTaps.swap(shownIncidents); transitShown.swap(shownLines); transitShownZoom = targetZoom; }
             mapPins.insert(mapPins.end(), pinSnap.begin(), pinSnap.end());
             mf.pins.reserve(mapPins.size());
             for (const auto& p : mapPins) {
@@ -3446,6 +3450,29 @@ std::vector<float> projectLine(const double* ll, std::size_t count, float margin
     globe::View view;
     if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
     return projectLineWith(c, v.globe, view, ll, count, margin);
+}
+
+bool incidentAt(float x, float y, TrafficIncident& out) {
+    const PresentedView v = presentedCopy();
+    const CameraState& c = v.cam;
+    if (!v.id || !(c.widthPx > 0)) return false;
+    globe::View view;
+    if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
+    float best = INFINITY;
+    std::size_t icons = 0;
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        icons = incidentTaps.size();
+        for (const auto& t : incidentTaps) {
+            float px = NAN, py = NAN;
+            projectWith(c, v.globe, view, t.what.lat, t.what.lon, px, py);
+            const float away = std::hypot(px - x, py - y);
+            if (away < t.reach + 4 * float(c.density) && away < best) { best = away; out = t.what; }   // a finger may miss by 4 points (OURS)
+        }
+    }
+    const bool hit = std::isfinite(best);
+    if (icons) diag::log("map incident tap hit=%d kind=%u icons=%zu", hit ? 1 : 0, hit ? out.kind : 0, icons);
+    return hit;
 }
 
 bool placeAt(float x, float y, TappedPlace& out) {

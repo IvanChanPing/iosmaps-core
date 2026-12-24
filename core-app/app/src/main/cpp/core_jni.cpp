@@ -257,6 +257,16 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_transit
 extern "C" JNIEXPORT jboolean JNICALL Java_com_iosmaps_core_NativeCore_selectTransitLine(JNIEnv*, jobject, jlong muid) {
     return iosmaps::core::selectTransitLine(static_cast<std::uint64_t>(muid)) ? JNI_TRUE : JNI_FALSE;
 }
+// incidentAt(x, y): "kind\tlast change, ms\tstreet\tdetails" in UTF-8 for the traffic icon under a tap, or null.
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_incidentAt(JNIEnv* env, jobject, jfloat x, jfloat y) {
+    iosmaps::core::TrafficIncident i;
+    if (!iosmaps::core::incidentAt(x, y, i)) return nullptr;
+    std::string s = std::to_string(i.kind) + '\t' + std::to_string(i.changed);
+    for (const auto* t : {&i.street, &i.info}) { s += '\t'; for (const char c : *t) s += c == '\t' ? ' ' : c; }
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(s.size()));
+    if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(s.size()), reinterpret_cast<const jbyte*>(s.data()));
+    return out;
+}
 // unproject(x, y): {lat, lon}, or null when the point is not on the ground.
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_unproject(JNIEnv* env, jobject, jfloat x, jfloat y) {
     double ll[2];

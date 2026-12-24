@@ -14,7 +14,7 @@
 
 namespace iosmaps::core {
 namespace flyover { struct Tile; }
-struct TransitLineInfo;   // mesh.hpp
+struct TransitLineInfo; struct TrafficIncident;   // mesh.hpp
 // tileCacheDir: folder for built tiles (2026-12-10 build-once disk cache, created if missing); empty = no disk cache.
 void start(AAssetManager* assets, const std::string& device, const std::string& diagUrl, const std::string& buildId,
            const std::string& tileCacheDir,const std::function<void()>& initializeText);
@@ -79,6 +79,8 @@ bool unproject(float x, float y, double& lat, double& lon);
 // What a tap at x, y hits: a place icon or its name, a station dot or its name. id 0 = known by name only.
 struct TappedPlace { std::uint64_t id = 0; std::string name; double lat = 0, lon = 0; };
 bool placeAt(float x, float y, TappedPlace& out);
+// The accident, roadwork or closure whose icon is under a tap.
+bool incidentAt(float x, float y, TrafficIncident& out);
 // Map Modes > Transit. The train and bus lines a tap at x, y hits, nearest first (transit.hpp linesAt).
 std::vector<TransitLineInfo> transitLinesAt(float x, float y);
 // Highlight one of them by its id, all others turn grey; 0 = none. False = no tile on screen has this line, nothing changed.

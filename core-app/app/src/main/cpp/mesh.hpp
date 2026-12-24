@@ -105,6 +105,8 @@ struct TrafficIncident {
     std::uint32_t kind = 0;                   // 1 accident, 2 roadwork, 3 road closed, 4 event, 5 hazard, 6 lane closed, 7 ramp closed
     float from = 0, to = 100;                 // map zooms it is shown at
     std::array<std::uint8_t, 24> size{};      // icon size by label zoom, 0 = not shown
+    std::string street, info;                 // where, and what more Apple says; often the same or empty
+    std::int64_t changed = 0;                 // last change, ms since 1970, 0 = unknown
 };
 // What a tap on a train or bus line needs (kind 8 only, transit.hpp).
 struct TransitLineInfo { std::uint64_t muid = 0; std::string name, system, badge; std::uint32_t argb = 0; };
