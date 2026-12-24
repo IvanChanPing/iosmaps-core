@@ -104,7 +104,7 @@ void markImageRelease(int id);
 // markPin: image `image` with its (anchorU, anchorV) point on lat/lon, alpha 0..1, rotated clockwise; higher z on top.
 void markDepth(float minZoom, float liftPx);
 void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, float anchorV, float alpha, float rotationDeg, float z,
-             bool ground, int hiddenImage, float hiddenAlpha);
+             bool ground, int hiddenImage, float hiddenAlpha, float scale, float shiftY);   // scale: size around the anchor; shiftY: pixels down
 // markLine: lat/lon pairs, stroke width in pixels, colour ARGB, round caps/joins; higher z on top (pins above all lines).
 void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z, std::uint32_t hidden);
 // routeHeights: one Apple route polyline (lat/lon pairs, the exact doubles of the directions JSON) and each point's height in

@@ -219,6 +219,7 @@ struct MarkPinState {
     bool ground = false;
     int hiddenImage = 0;
     float hiddenAlpha = 1;
+    float scale = 1, shiftY = 0;   // size around the anchor; the anchor moved down the screen, pixels (the selected pin's animation)
 };
 // heights: metres per point from routeHeights (item 22, empty = flat line); heightsLogged = last logged match state.
 struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; std::uint32_t hidden = 0;
@@ -3185,7 +3186,7 @@ void renderLoop() {
             mapPins.insert(mapPins.end(), pinSnap.begin(), pinSnap.end());
             mf.pins.reserve(mapPins.size());
             for (const auto& p : mapPins) {
-                MarkFrame::Pin o; o.image = p.image; o.anchorU = p.u; o.anchorV = p.v; o.alpha = p.alpha; o.rotationDeg = p.rot;
+                MarkFrame::Pin o; o.scale = p.scale; o.image = p.image; o.anchorU = p.u; o.anchorV = p.v; o.alpha = p.alpha; o.rotationDeg = p.rot;
                 if (p.hiddenImage) {
                     o.hiddenImage = p.hiddenImage;
                     o.hiddenAlpha = p.hiddenAlpha;
@@ -3213,6 +3214,7 @@ void renderLoop() {
                     if (pinH != 0 && cam.oblique && !std::isnan(o.y))
                         o.y -= float(pinH * cam.pixelsPerWorld() / (40075016.686 * std::cos(p.lat * 3.141592653589793 / 180)) * 0.7071067811865475);
                 }
+                o.y += p.shiftY;
                 if (!std::isnan(o.x) && !std::isnan(o.y)) mf.pins.push_back(o);
             }
             renderer->setMarks(std::move(mf));
@@ -3865,8 +3867,8 @@ void markDepth(float minZoom, float liftPx) {
     changed.notify_all();
 }
 void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, float anchorV, float alpha, float rotationDeg, float z,
-             bool ground, int hiddenImage, float hiddenAlpha) {
-    { std::lock_guard<std::mutex> l(mutex); markLines.erase(id); markPins[id] = MarkPinState{image, lat, lon, anchorU, anchorV, alpha, rotationDeg, z, ground, hiddenImage, hiddenAlpha}; marksChangedLocked(); }
+             bool ground, int hiddenImage, float hiddenAlpha, float scale, float shiftY) {
+    { std::lock_guard<std::mutex> l(mutex); markLines.erase(id); markPins[id] = MarkPinState{image, lat, lon, anchorU, anchorV, alpha, rotationDeg, z, ground, hiddenImage, hiddenAlpha, scale, shiftY}; marksChangedLocked(); }
     changed.notify_all();
 }
 void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z, std::uint32_t hidden) {

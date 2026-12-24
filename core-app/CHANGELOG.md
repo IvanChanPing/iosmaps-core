@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 23:27 — Tapping a place or dropping a pin now plays the iPhone's own animation: the pin grows out of the icon, goes a little too far and back, swings twice from side to side, and its dot pops up under it. Closing the place shrinks it back into the small icon.
+- 2026-12-24 23:27 — Place cards show Apple's photos, and Call, Website and Hours at the top are filled in. Places without photos at Apple still say so.
 - 2026-12-24 23:09 — Zooming: street names no longer slide back and forth along their street. A name stays on its own spot; if something else needs that spot, it fades out and comes back when you stop zooming.
 - 2026-12-24 23:09 — Zooming in or out no longer makes all names fade out and in at once at certain zoom steps.
 - 2026-12-24 23:09 — On phones with a faster screen the map now asks for 90 pictures a second at most, which saves battery. Phones that run at 60 stay at 60.

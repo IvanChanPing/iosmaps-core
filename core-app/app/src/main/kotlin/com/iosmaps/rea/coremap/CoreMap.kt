@@ -119,6 +119,14 @@ class Marker internal constructor(private val map: CoreMap, o: MarkerOptions) {
     var tag: Any? = null
     internal var icon: BitmapDescriptor? = o.icon
     internal var u = o.u; internal var v = o.v
+    internal var scale = 1f; internal var shiftY = 0f
+    /** One animation step in one call: size around the anchor, anchor moved down by [shiftY] pixels, turn and see-through. */
+    fun pose(scale: Float, shiftY: Float, rotation: Float, alpha: Float) {
+        this.scale = scale; this.shiftY = shiftY
+        muted = true; this.rotation = rotation; this.alpha = alpha; muted = false
+        map.markerChanged(this)
+    }
+    internal var muted = false
     internal val flat = o.flat
     internal var removed = false
     fun setIcon(i: BitmapDescriptor?) { icon = i; map.markerChanged(this) }
@@ -292,14 +300,15 @@ class CoreMap internal constructor(private val context: Context) {
 
     // Native marks: one call per change (add / move / restyle / hide), never per frame.
     internal fun markerChanged(m: Marker) {
-        if (m.removed) return
+        if (m.removed || m.muted) return
         val icon = m.icon
         if (icon !== m.heldIcon) { acquire(icon); release(m.heldIcon); m.heldIcon = icon }
         if (!m.isVisible || m.alpha <= 0f || icon == null || icon.nativeId == 0) NativeCore.markRemove(m.nativeId)
         else NativeCore.markPin(m.nativeId, icon.nativeId, m.position.latitude, m.position.longitude, m.u, m.v, m.alpha.coerceIn(0f, 1f),
                                 m.rotation, m.zIndex, ground = m.flat,
                                 // the core applies map turn/tilt only to pins with a covered-by-buildings image: same image, same alpha
-                                hiddenImage = if (m.flat) icon.nativeId else 0, hiddenAlpha = m.alpha.coerceIn(0f, 1f))
+                                hiddenImage = if (m.flat) icon.nativeId else 0, hiddenAlpha = m.alpha.coerceIn(0f, 1f),
+                                scale = m.scale, shiftY = m.shiftY)
     }
     internal fun polylineChanged(p: Polyline) {
         if (p.removed) return

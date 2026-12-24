@@ -313,8 +313,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markDepth(JNI
     iosmaps::core::markDepth(minZoom, liftPx);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_nativeMarkPin(JNIEnv*, jobject, jlong id, jint image, jdouble lat, jdouble lon,
-        jfloat u, jfloat v, jfloat alpha, jfloat rotation, jfloat z, jboolean ground, jint hiddenImage, jfloat hiddenAlpha) {
-    iosmaps::core::markPin(id, image, lat, lon, u, v, alpha, rotation, z, ground, hiddenImage, hiddenAlpha);
+        jfloat u, jfloat v, jfloat alpha, jfloat rotation, jfloat z, jboolean ground, jint hiddenImage, jfloat hiddenAlpha,
+        jfloat scale, jfloat shiftY) {
+    iosmaps::core::markPin(id, image, lat, lon, u, v, alpha, rotation, z, ground, hiddenImage, hiddenAlpha, scale, shiftY);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_nativeMarkLine(JNIEnv* env, jobject, jlong id, jdoubleArray latLon, jfloat width,
         jint argb, jfloat z, jint hidden) {

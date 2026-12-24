@@ -323,6 +323,7 @@ object PlaceSearch {
 
     /** Blocking (worker thread): one photo as JPEG bytes (media endpoint redirects once to the image). */
     fun photoBytes(name: String): ByteArray? {
+        if (name.startsWith("https://")) return applePhoto(name)
         if (apiKey.isEmpty()) return null
         return try {
             val c = URL("$BASE/$name/media?maxHeightPx=400&key=$apiKey").openConnection() as HttpURLConnection
@@ -332,6 +333,18 @@ object PlaceSearch {
             } finally { c.disconnect() }
         } catch (e: Exception) { DiagLog.post("place photo failed: ${e.javaClass.simpleName} ${e.message}"); null }
     }
+
+    /** Blocking: one photo of Apple's answer. Apple's image host serves any size asked for in the name; 800 px also does for the viewer. */
+    private fun applePhoto(url: String): ByteArray? = try {
+        val c = URL(url.replace("/1200x1200bb", "/800x800bb")).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 15_000
+        try {
+            if (c.responseCode != 200) { DiagLog.post("place photo http ${c.responseCode} ${c.url.host}"); null } else c.inputStream.use { it.readBytes() }
+        } finally { c.disconnect() }
+    } catch (e: Exception) { DiagLog.post("place photo failed: ${e.javaClass.simpleName} ${e.message}"); null }
+
+    /** false in this app: it ships without a Google key, everything comes from Apple. */
+    val hasGoogleKey: Boolean get() = apiKey.isNotEmpty()
 
     private var appCtx: Context? = null // for RecentSearches (remember latest search, user 2026-11-29)
 

@@ -525,7 +525,7 @@ private fun IosSwitch(on: Boolean) {
 
 data class PlaceDetails(
     val phone: String?, val website: String?, val openNow: Boolean?,
-    val rating: Double?, val ratingCount: Int?, val photoNames: List<String>,
+    val rating: Double?, val ratingCount: Int?, val photoNames: List<String>, val ratingSource: String = "Google",
 )
 
 enum class PlaceLoadState { Loading, Ready, Failed }
@@ -585,6 +585,8 @@ object PlaceDetailsStore {
             ios = null
             if (place != null) loadIos(place) else iosState = PlaceLoadState.Failed
         }
+        // An app without a Google key (this one) fills the top of the card from Apple's answer too (owner 2026-12-24 "No phot").
+        if (!PlaceSearch.hasGoogleKey) { if (iosState != PlaceLoadState.Loading) showApple(id); return }
         worker.execute {
             if (g != gen) return@execute
             // airport-list places carry an Apple id: find the matching Google place first; no match = no Google details (not an error)
@@ -629,8 +631,24 @@ object PlaceDetailsStore {
                 if (request != iosGeneration || forId != place.id) return@post
                 ios = result
                 iosState = if (result != null) PlaceLoadState.Ready else PlaceLoadState.Failed
+                if (!PlaceSearch.hasGoogleKey) showApple(place.id)
             }
         }.start()
+    }
+
+    /** Main thread: Call, Website, Hours, rating and photos of [id] from Apple's answer ([ios]), for an app without a Google key.
+     * No answer: the row under the photos offers Retry (PlaceIosStatus), so the top shows no second one. */
+    private fun showApple(id: String) {
+        val a = ios
+        details = a?.let { PlaceDetails(it.phone, it.website, it.open, it.rating, it.ratingCount, it.photoUrls, it.ratingSource ?: "Ratings") }
+        state = PlaceLoadState.Ready
+        DiagLog.post("place details apple ok=${a != null} phone=${a?.phone != null} web=${a?.website != null} open=${a?.open} photos=${a?.photoUrls?.size}")
+        photoNames = a?.photoUrls.orEmpty()
+        photos.clear()
+        val names = photoNames.take(ChromeGlass.photoCount)
+        photos.addAll(names.map { PlacePhotoSlot(it) })
+        val g = gen
+        worker.execute { names.forEachIndexed { index, name -> if (g != gen || id != forId) return@execute; loadPhoto(g, index, name, 0) } }
     }
 
     /** loadAllPhotos — "More" tile (user 2026-12-05 "clicking more opens a grid"): append slots for the photo names
@@ -1060,7 +1078,7 @@ private fun PlaceBodyTop(place: PlaceResult, userLocation: Pair<Double, Double>?
                     MapsAppearance.foreground, Modifier.weight(1f),
                     leading = { Image(painterResource(R.drawable.ic_hand_thumbsup_fill), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(MapsAppearance.foreground)) })
             } else {
-                val ratingLabel = "Google" + (d?.ratingCount?.let { " (${compactCount(it)})" } ?: "")
+                val ratingLabel = (d?.ratingSource ?: if (PlaceSearch.hasGoogleKey) "Google" else "Ratings") + (d?.ratingCount?.let { " (${compactCount(it)})" } ?: "")
                 InfoCell(ratingLabel, d?.rating?.let { "★ " + String.format(Locale.US, "%.1f", it) } ?: "–", MapsAppearance.foreground, Modifier.weight(1f))
             }
             // iOS ribbon "Accepts" cell (sim 09_place_tartine_expanded tree: RibbonItemTypeAcceptsPayments, title "Accepts",

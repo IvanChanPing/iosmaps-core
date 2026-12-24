@@ -34,6 +34,7 @@ struct MarkFrame {
         float anchorU = 0.5f, anchorV = 1.f, alpha = 1.f, rotationDeg = 0;
         int hiddenImage = 0;
         float hiddenAlpha = 1, squash = 1;
+        float scale = 1;    // size around the anchor
         float depth = -1;   // Vulkan depth of an anchor raised onto the raised ground; < 0 = ground-ray depth
         float depthSlope = 0;   // image lying on the ground: depth change per pixel down the screen; 0 = upright
     };

@@ -145,10 +145,11 @@ object NativeCore {
     // Nav-only depth styles. Ordinary browse marks keep their billboard and overlay defaults.
     external fun markDepth(minZoom: Float, liftPx: Float)
     fun markPin(id: Long, image: Int, lat: Double, lon: Double, u: Float, v: Float, alpha: Float, rotation: Float, z: Float,
-                         ground: Boolean = false, hiddenImage: Int = 0, hiddenAlpha: Float = 1f) =
-        nativeMarkPin(id, image, lat, lon, u, v, alpha, rotation, z, ground, hiddenImage, hiddenAlpha)
+                         ground: Boolean = false, hiddenImage: Int = 0, hiddenAlpha: Float = 1f, scale: Float = 1f, shiftY: Float = 0f) =
+        nativeMarkPin(id, image, lat, lon, u, v, alpha, rotation, z, ground, hiddenImage, hiddenAlpha, scale, shiftY)
     private external fun nativeMarkPin(id: Long, image: Int, lat: Double, lon: Double, u: Float, v: Float, alpha: Float,
-                                       rotation: Float, z: Float, ground: Boolean, hiddenImage: Int, hiddenAlpha: Float)
+                                       rotation: Float, z: Float, ground: Boolean, hiddenImage: Int, hiddenAlpha: Float,
+                                       scale: Float, shiftY: Float)
     fun markLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int = 0) =
         nativeMarkLine(id, latLon, width, argb, z, hidden)
     private external fun nativeMarkLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int)

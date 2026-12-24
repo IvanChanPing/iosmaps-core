@@ -25,35 +25,37 @@ import kotlin.math.roundToInt
 /**
  * Purpose: stop app-owned result pins appearing/disappearing abruptly. Built-in Google POIs are untouched.
  * Invocation: MainActivity.wirePlaceSearch results/clear; close before MapView destruction.
- * Visual: selected place = "iOS category balloon" (selectedArt, 2026-12-08): the place's own badge (train/food/...)
- * enlarged with a white rim + short tail, a coloured dot on the place and the name under it; grow at the tip, sway,
- * then settle. Fallback with no PlaceResult tag: white-ringed red circle with white pushpin.
- * Contract: SDK state is main-thread only; one worker prepares bitmap pixels. Identity retains unchanged pins.
+ * Visual: selected place = "iOS category balloon" (selectedArt): the place's own badge (train/food/...) enlarged with a white
+ * rim and short tail, a coloured dot on the place and the name under it. Unselected result = its small badge.
+ * Motion = iOS 26 (24B156) itself, read in VectorKit 2026-12-24: md::LabelAnimator::setupBalloonAnimation 0x1b6ec90fc with the
+ * table animationParams 0x1b772e938 (types 10-14), createMorphAnimation 0x1b74b7c9c, addRotateAnimation 0x1b74b81f8 and
+ * md::IconLabelPart::layoutForDisplay 0x1b67ee67c. See poseIn / poseOut. It replaces a trace of Apple's website.
+ * Contract: map calls are main-thread only; one worker prepares bitmap pixels. Identity retains unchanged pins.
  * Generations guard animations/publication; close removes the pending frame callback and stops the pixel worker.
  * Removed pins lose their tag/title immediately, fade for 200 ms, then remove only if still unwanted.
- * Timed linear interpolation replays captured samples, never a physics animation. Artwork adapts the existing
- * applemaps-ui-extract MapSurface.PinBalloon; motion uses the FIRST trace in spec/pin_animation_captured.json
- * (mkjs 6.0.116, 2026-07-14). Interleaved second-marker samples are excluded. This is a web reference,
- * not proof of native iOS 26 motion. Shared quantized bitmap frames avoid per-pin/per-frame raster allocation.
- * Verification: source review and syntax checks; Android build, performance and real UI acceptance pending.
+ * Fixed-time curves, never a physics animation. Verification: compiled in CI; not seen on a phone.
  */
 internal class ResultPinMotion(private val map: GoogleMap, private val density: Float, private val res: android.content.res.Resources) {
-    private class Entry(val marker: Marker) {
+    private class Entry(val marker: Marker) {   // marker: the small badge, or the balloon's head while selected
         var small = false // true = unselected small category marker, false = selected balloon
         var animation: ValueAnimator? = null
         var generation = 0
         var retiring = false
-        var frame = -1
-        var art: Art? = null // selected-place balloon frames (iOS category balloon); null = shared red frames
+        var art: Art? = null
+        var parts: Parts? = null
+        var time = 0f   // seconds into the balloon's entrance
+        var from = 0f   // size of the icon it grows out of, relative to the balloon; 0 = no icon there (dropped pin)
+        var tilt = 0f   // degrees
     }
-    /** Per-place selected balloon: worker-drawn frame pixels, main-only descriptors, anchor at the tip dot. */
-    private class Art(val key: String, val frames: Map<Int, Bitmap>, val anchorY: Float) {
-        val icons = HashMap<Int, BitmapDescriptor>()
+    /** The other pieces of a selected balloon: tail + picture, dot on the place, name, and the small badge it grew out of. */
+    private class Parts(val front: Marker, val dot: Marker, val label: Marker?, var old: Marker?) {
+        val all get() = listOfNotNull(front, dot, label, old)
     }
+    /** Per-place selected balloon, drawn on the worker. centre = middle of the head above the place, ring = its width, dp. */
+    private class Art(val key: String, val head: Bitmap, val front: Bitmap, val dot: Bitmap, val label: Bitmap?, val labelV: Float,
+                      val centre: Float, val ring: Float)
     private var lastArt: Art? = null // worker-only: reuse when the same place is reselected
     private val entries = linkedMapOf<String, Entry>()
-    private val icons = mutableMapOf<Int, BitmapDescriptor>()
-    private val markedIcons = mutableMapOf<Int, BitmapDescriptor>()
     private val smallIcons = mutableMapOf<BadgeKey, BitmapDescriptor>()
     @Volatile private var closed = false
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -62,22 +64,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
     private val pixelsWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
     private data class BadgeKey(val badge: Int, val dp: Float)
     private val badgePixels = java.util.concurrent.ConcurrentHashMap<BadgeKey, Bitmap>()
-    private val pinPixels = java.util.concurrent.ConcurrentHashMap<Int, Bitmap>()
-    private val markPixels = java.util.concurrent.ConcurrentHashMap<Int, Bitmap>()
-    @Volatile private var framesReady = false
     private var publication = 0
     private var wantedIds = emptySet<String>()
-    init {
-        // Purpose/Invocation: prepare the same 25 shared animation frames on the existing pixel worker at startup.
-        // Contract: show queues behind this preparation; only main creates SDK descriptors. Close invalidates replies.
-        // Visual: identical captured frame pixels and durations. Verification: PSI/source; perf: worker span on phone.
-        pixelsWorker.execute {
-            val started = System.nanoTime()
-            (0..MAX_FRAME).forEach { f -> if (!closed) pinPixels[f] = drawPin(f, false) }
-            if (!closed) { markPixels[SETTLED_FRAME] = drawPin(SETTLED_FRAME, true); framesReady = true }
-            DiagLog.post("perf: pin startup pixels frames=${pinPixels.size} worker=${(System.nanoTime() - started) / 1e6}ms")
-        }
-    }
     val markers: List<Marker> get() = entries.values.filterNot { it.retiring }.map { it.marker }
 
     /** Purpose/Contract: reconcile actual result IDs; a returning ID restores alpha, size and sway from
@@ -97,7 +85,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         // Contract: only this worker decodes; descriptors/markers/animations stay main. A newer show/close invalidates all
         // queued publication and completion callbacks. Visual: existing pin artwork/animation duration is unchanged.
         // Verification: PSI/source and perf: preparation/batch spans; real phone frame impact remains unmeasured.
-        if (missing.isEmpty() && framesReady) publish(snapshot, dp, request, onPublished)
+        if (missing.isEmpty()) publish(snapshot, dp, request, onPublished)
         else pixelsWorker.execute {
             val started = System.nanoTime()
             missing.forEach { key -> if (!closed) badgePixels.getOrPut(key) { prepareBadge(key) } }
@@ -121,13 +109,15 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             if (id !in wanted && !entry.retiring) {
                 // Purpose/Contract: replacement/removal is immediate for a mark, so two marked pins never coexist.
                 // Invocation: same reconciliation as results; Visual: one red mark. Verification: source/PSI.
-                if (isMarkedId(id)) { stop(entry); entries.remove(id); entry.marker.remove(); continue }
+                if (isMarkedId(id)) { stop(entry); entries.remove(id); drop(entry); entry.marker.remove(); continue }
                 entry.retiring = true
                 entry.marker.hideInfoWindow(); entry.marker.tag = null; entry.marker.title = null
+                entry.parts?.all?.forEach { it.tag = null }
+                if (entry.small) entry.parts?.old?.icon?.let { settleSmall(entry, it) }
                 val alpha = entry.marker.alpha
-                animate(entry, FADE_MS, { p -> entry.marker.alpha = alpha * (1f - p) }) {
+                animate(entry, FADE_MS, { p -> if (entry.small) entry.marker.alpha = alpha * (1f - p) else poseIn(entry, entry.time, 1f - p) }) {
                     if (entry.retiring && entries[id] === entry && id !in wantedIds) {
-                        entries.remove(id); entry.marker.remove()
+                        entries.remove(id); drop(entry); entry.marker.remove()
                     }
                 }
             }
@@ -139,6 +129,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             if (old != null) {
                 old.marker.position = LatLng(place.lat, place.lon)
                 old.marker.title = place.name; old.marker.tag = place
+                old.parts?.all?.forEach { it.position = old.marker.position; it.tag = place }
                 val wantSmall = id != PlaceSearch.selectedId && !isMarkedId(id)
                 if (!old.retiring && old.small != wantSmall) { if (wantSmall) toSmall(old, place, badgeDp) else grow(old) }
                 if (old.retiring && old.small) {
@@ -147,21 +138,13 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                     animate(old, FADE_MS, { p -> old.marker.alpha = alpha + (1f - alpha) * p })
                 } else if (old.retiring) {
                     old.retiring = false
-                    val alpha = old.marker.alpha
-                    val scale = old.frame.coerceAtLeast(0) * SCALE_STEP
-                    val rotation = ((old.marker.rotation + 540f) % 360f) - 180f // shortest return to upright
-                    animate(old, FADE_MS, { p ->
-                        old.marker.alpha = alpha + (1f - alpha) * p
-                        old.marker.rotation = rotation * (1f - p)
-                        val frame = ((scale + (1f - scale) * p) / SCALE_STEP).roundToInt().coerceIn(0, MAX_FRAME)
-                        if (old.frame != frame) { old.marker.setIcon(frameIcon(old, frame)); old.frame = frame }
-                    })
+                    if (old.parts == null) grow(old) else play(old, old.time, 0f)   // null: it left before its pictures were drawn
                 }
             } else {
                 val small = id != PlaceSearch.selectedId && !isMarkedId(id)
                 val marker = map.addMarker(MarkerOptions().position(LatLng(place.lat, place.lon)).title(place.name)
-                    .icon(if (small) smallIcon(placeGlyph(place.type, place.poiType), badgeDp) else icon(0))
-                    .anchor(0.5f, if (small) 0.5f else TIP / SIZE).alpha(0f)) ?: continue
+                    .icon(if (small) smallIcon(placeGlyph(place.type, place.poiType), badgeDp) else null)
+                    .anchor(0.5f, 0.5f).alpha(0f))
                 marker.tag = place
                 val entry = Entry(marker).also { entries[id] = it; it.small = small }
                 if (small) { animate(entry, FADE_MS, { p -> marker.alpha = p }); continue }
@@ -182,23 +165,15 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             .also { frames.postFrameCallback(it) }
     }
 
-    /** Selected result: the existing balloon entrance (grow at the tip + sway), from the small marker or from nothing. */
+    /** Selected place: the balloon grows out of its small badge, out of the map's own icon, or (dropped pin) out of the ground.
+     * Every tap path (map icon, result marker, result row, favourite/home/work) ends in PlaceSearch.select -> showPins -> here.
+     * Pixels are drawn on the worker, map calls stay on main; a newer stop/toSmall/retire makes the reply void. */
     private fun grow(entry: Entry) {
         val marker = entry.marker
         entry.small = false
-        marker.setAnchor(0.5f, TIP / SIZE)
-        // Dropped pin (marked location, user 2026-12-08 "And dropping a pin?"): no longer the small static red balloon;
-        // it takes the same balloon path below with a red pushpin badge (selectedArt), so it grows + sways like iOS.
-        // Purpose (user 2026-12-08 "the icon when u tap it so it don't look like" the red Google pin): every tap path
-        // (map POI tap, result marker, result row, favourite/home/work marker) ends in PlaceSearch.select -> showPins ->
-        // here, so the selected pin becomes the iOS balloon of the place's own category badge (train, food, ...), with a
-        // tip dot and the name under it, instead of the red pushpin + info-window callout.
-        // Contract: art pixels are drawn on the pixel worker; descriptors/marker calls stay on main; a newer stop/toSmall/
-        // retire invalidates the reply via the entry generation. Same captured grow+sway timing as before.
-        val place = marker.tag as? PlaceResult
+        val place = marker.tag as? PlaceResult ?: return
         stop(entry)
         val generation = entry.generation
-        if (place == null) { startGrow(entry); return }
         pixelsWorker.execute {
             if (closed) return@execute
             val started = System.nanoTime()
@@ -206,37 +181,84 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             DiagLog.post("selected pin art type=${place.type} glyph=${placeGlyph(place.type, place.poiType)} worker=${(System.nanoTime() - started) / 1e6}ms")
             main.post {
                 if (closed || entry.generation != generation || entry.small || entry.retiring) return@post
-                entry.art = art; entry.frame = -1
-                marker.setAnchor(0.5f, art.anchorY)
-                startGrow(entry)
+                val badge = entry.parts?.old?.icon ?: marker.icon.takeIf { entry.parts == null }   // the small badge on screen now
+                drop(entry)
+                entry.art = art
+                entry.from = if (isMarkedId(place.id)) 0f else (if (badge != null) LiveTune.resultMarkerDp else IOS_POI_CIRCLE_PT) / art.ring
+                entry.tilt = (Math.random().toFloat() * 9f + 9f) * if (Math.random() < 0.5) -1f else 1f
+                marker.setAnchor(0.5f, 1f); marker.zIndex = 1f; marker.setIcon(BitmapDescriptorFactory.fromBitmap(art.head))
+                entry.parts = Parts(part(entry, BitmapDescriptorFactory.fromBitmap(art.front), 1f, 1.1f),
+                    part(entry, BitmapDescriptorFactory.fromBitmap(art.dot), 0.5f, 0.9f),
+                    art.label?.let { part(entry, BitmapDescriptorFactory.fromBitmap(it), art.labelV, 0.8f) },
+                    badge?.let { part(entry, it, 0.5f, 1.2f) })
+                play(entry, 0f, 1f)
             }
         }
     }
 
-    private fun startGrow(entry: Entry) {
-        val marker = entry.marker
-        animate(entry, ENTER_MS, { p ->
-            val ms = p * ENTER_MS
-            val frame = (sample(ms, SCALE) / SCALE_STEP).roundToInt().coerceIn(0, MAX_FRAME)
-            if (entry.frame != frame) { marker.setIcon(frameIcon(entry, frame)); entry.frame = frame }
-            marker.rotation = sample(ms, SWAY)
-            marker.alpha = (ms / FADE_MS).coerceIn(0f, 1f)
-        }) {
-            marker.setIcon(frameIcon(entry, SETTLED_FRAME)); entry.frame = SETTLED_FRAME
-            marker.rotation = 0f; marker.alpha = 1f
+    private fun part(entry: Entry, icon: BitmapDescriptor, v: Float, z: Float): Marker =
+        map.addMarker(MarkerOptions().position(entry.marker.position).icon(icon).anchor(0.5f, v).zIndex(z).alpha(0f)).also { it.tag = entry.marker.tag }
+
+    private fun drop(entry: Entry) { entry.parts?.all?.forEach { it.tag = null; it.remove() }; entry.parts = null }
+
+    /** The entrance from second [start] on; [fade] < 1: a pin that was fading away comes back within 200 ms. */
+    private fun play(entry: Entry, start: Float, fade: Float) {
+        val seconds = maxOf(IN_SECONDS - start, FADE_MS / 1000f)
+        animate(entry, (seconds * 1000).toLong(), { p ->
+            val gone = seconds * p
+            poseIn(entry, start + gone, fade + (1f - fade) * (gone * 1000f / FADE_MS).coerceAtMost(1f))
+        }) { poseIn(entry, IN_SECONDS, 1f) }
+    }
+
+    /** The balloon [t] seconds after the tap, as iOS plays it (animationParams, "in" of types 11-14 and "out" of type 10):
+     * head: seen within 0.1 s, grows from the old icon's size in 0.5 s and rises from the place to its own height in 0.4 s,
+     * both a little too far and back; tail and picture fade in from 0.2 to 0.3 s; from 0.2 s on it swings twice around the
+     * place, dying out over 1.5 s, by a random 9 to 18 degrees to a random side; the dot pops up from 0.3 to 0.5 s; the old
+     * icon grows along and is gone after 0.1 s; the name fades in over 0.5 s. */
+    private fun poseIn(entry: Entry, t: Float, fade: Float) {
+        val art = entry.art ?: return; val parts = entry.parts ?: return
+        entry.time = t
+        val scale = entry.from + (1f - entry.from) * over(t / 0.5f)
+        val rise = over(t / 0.4f)
+        val shift = -(rise - scale) * art.centre * density
+        val swing = (t - 0.2f) / 1.5f
+        val turn = if (swing <= 0f || swing >= 1f) 0f
+            else entry.tilt * Math.pow(2.0, -6.0 * swing).toFloat() * kotlin.math.sin(4.0 * Math.PI * swing).toFloat()
+        entry.marker.pose(scale, shift, turn, quadOut(t / 0.1f) * fade)
+        parts.front.pose(scale, shift, turn, quadOut((t - 0.2f) / 0.1f) * fade)
+        parts.dot.pose(over((t - 0.3f) / 0.2f), 0f, 0f, if (t > 0.3f) fade else 0f)
+        parts.label?.pose(1f, 0f, 0f, (t / 0.5f).coerceIn(0f, 1f).let { it * it } * fade)
+        parts.old?.let { old ->
+            if (entry.from > 0f) old.pose(1f + (1f / entry.from - 1f) * over(t / 0.4f), -rise * art.centre * density, 0f, (1f - quadOut(t / 0.1f)) * fade)
         }
     }
 
-    /** Main-only: the entry's own balloon frame when it has art, else the shared red frame. */
-    private fun frameIcon(entry: Entry, frame: Int): BitmapDescriptor = entry.art?.let { a ->
-        a.icons.getOrPut(frame) { BitmapDescriptorFactory.fromBitmap(checkNotNull(a.frames[frame])) }
-    } ?: icon(frame)
+    /** Back to the small badge, [t] = 0..0.4 s (animationParams, "out" of types 11-14 and "in" of type 10): the balloon shrinks
+     * onto the place; tail and picture go within 0.1 s, the dot at once, the head from 0.2 to 0.3 s while the badge comes back. */
+    private fun poseOut(entry: Entry, t: Float) {
+        val art = entry.art ?: return; val parts = entry.parts ?: return
+        val size = over(t / 0.4f); val height = 1f - quadOut(t / 0.3f)
+        val scale = 1f + (entry.from - 1f) * size
+        val shift = -(height - scale) * art.centre * density
+        val swap = quadOut((t - 0.2f) / 0.1f)
+        entry.marker.pose(scale, shift, 0f, 1f - swap)
+        parts.front.pose(scale, shift, 0f, 1f - quadOut(t / 0.1f))
+        parts.dot.pose(1f, 0f, 0f, 0f)
+        parts.label?.pose(1f, 0f, 0f, 1f - quadOut(t / 0.3f))
+        parts.old?.pose(1f / entry.from + (1f - 1f / entry.from) * size, -height * art.centre * density, 0f, swap)
+    }
+
+    /** iOS EaseOvershootOut 0x1b71bfa78: bezier (0.47, 0.86, 0.39, 1.28). */
+    private val overshoot = android.view.animation.PathInterpolator(0.47f, 0.86f, 0.39f, 1.28f)
+    private fun over(x: Float) = if (x <= 0f) 0f else if (x >= 1f) 1f else overshoot.getInterpolation(x)
+    private fun quadOut(x: Float) = x.coerceIn(0f, 1f).let { (2f - it) * it }
 
     /** Worker-only. iOS selected balloon (maps.apple.com/iOS screenshots 2026-12-08: Penn Station train, LaGuardia plane,
      * McCarren tree, Refuge disco, Ichiran ramen): the place's category badge enlarged, a white rim following the badge's
      * own shape (round, or rounded square for transit), a short white tail, a category-coloured dot with white ring on the
      * place, and the name centred under it (max 2 lines, dark text on a white halo). Badge = placeGlyph (VectorKit
-     * style-11 artwork); its fill colour is sampled above the glyph for the dot. The label is not scaled by the grow. */
+     * style-11 artwork); its fill colour is sampled above the glyph for the dot. Head, front (tail + picture), dot
+     * and name are separate pictures, because iOS moves them separately. */
     private fun selectedArt(place: PlaceResult): Art {
         val key = "${place.id}|${place.name}|${place.type}|${LiveTune.selectedPinLabelSp}|${LiveTune.selectedPinRingRatio}|${LiveTune.selectedPinLabelMaxDp}"
         lastArt?.takeIf { it.key == key }?.let { return it }
@@ -254,10 +276,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val halo = Paint(text).apply { style = Paint.Style.STROKE; strokeWidth = 3f; strokeJoin = Paint.Join.ROUND; color = Color.WHITE }
         // Dropped pin: no name under it (the traced iOS dropped pin shows only balloon + ground dot).
         val lines = if (marked) emptyList() else wrapLabel(place.name, text, LiveTune.selectedPinLabelMaxDp)
-        val w = maxOf(SIZE, (lines.maxOfOrNull { text.measureText(it) } ?: 0f) + 8f)
-        val h = TIP + DOT_R + 4f + text.fontSpacing * lines.size + 4f
-        val pxW = (w * density).roundToInt().coerceAtLeast(1); val pxH = (h * density).roundToInt().coerceAtLeast(1)
-        val cx = w / 2f
+        val cx = SIZE / 2f
         val ringW = bw * LiveTune.selectedPinRingRatio; val ringH = bh * LiveTune.selectedPinRingRatio
         // Place by the CIRCLE, not the PNG box: the 114 px box is mostly transparent padding (circle = 19 pt = 38 px,
         // centred). Sizing from the box put the balloon ~70 dp too high and clipped its top (user phone shots 2026-12-08).
@@ -272,23 +291,21 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val tail = Path().apply {
             moveTo(cx - 7f, cy + ringR - 4f); lineTo(cx, TIP - DOT_R - 3f); lineTo(cx + 7f, cy + ringR - 4f); close()
         }
-        val frames = HashMap<Int, Bitmap>()
-        for (f in 0..MAX_FRAME) {
-            val bmp = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
-            val c = Canvas(bmp)
-            c.scale(density, density)
-            var y = TIP + DOT_R + 4f - text.ascent()
-            lines.forEach { c.drawText(it, cx, y, halo); c.drawText(it, cx, y, text); y += text.fontSpacing }
-            c.save()
-            c.scale(f * SCALE_STEP, f * SCALE_STEP, cx, TIP)
-            c.drawCircle(cx, TIP, DOT_R + 1.3f, white); c.drawCircle(cx, TIP, DOT_R, dot)
-            c.drawPath(tail, white)
-            c.drawBitmap(badge, null, RectF(cx - ringW / 2f, cy - ringH / 2f, cx + ringW / 2f, cy + ringH / 2f), silhouette)
-            c.drawBitmap(badge, null, RectF(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f), bitmapPaint)
-            c.restore()
-            frames[f] = bmp
+        fun picture(w: Float, h: Float, draw: Canvas.() -> Unit): Bitmap =
+            Bitmap.createBitmap((w * density).roundToInt().coerceAtLeast(1), (h * density).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                .also { val c = Canvas(it); c.scale(density, density); c.draw() }   // Canvas has a density of its own
+        fun Canvas.badge(w: Float, h: Float, paint: Paint) = drawBitmap(badge, null, RectF(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f), paint)
+        val disc = Paint(silhouette).apply { colorFilter = PorterDuffColorFilter(fill, PorterDuff.Mode.SRC_IN) }
+        val head = picture(SIZE, TIP) { badge(ringW, ringH, silhouette); badge(bw * 0.94f, bh * 0.94f, disc) }   // no picture in it yet
+        val front = picture(SIZE, TIP) { drawPath(tail, white); badge(bw, bh, bitmapPaint) }
+        val dotR = DOT_R + 1.3f
+        val dotArt = picture(2f * dotR + 2f, 2f * dotR + 2f) { drawCircle(dotR + 1f, dotR + 1f, dotR, white); drawCircle(dotR + 1f, dotR + 1f, DOT_R, dot) }
+        val nameH = text.fontSpacing * lines.size + 4f
+        val name = if (lines.isEmpty()) null else picture(lines.maxOf { text.measureText(it) } + 8f, nameH) {
+            var y = 2f - text.ascent(); val middle = (lines.maxOf { text.measureText(it) } + 8f) / 2f
+            lines.forEach { drawText(it, middle, y, halo); drawText(it, middle, y, text); y += text.fontSpacing }
         }
-        return Art(key, frames, TIP / h).also { lastArt = it }
+        return Art(key, head, front, dotArt, name, -(DOT_R + 2f) / nameH, TIP - cy, 2f * ringR).also { lastArt = it }
     }
 
     /** Worker-only. "Dropped pin badge": red disc (LiveTune.markedPinColor) with a thin white edge and a white pushpin
@@ -331,10 +348,19 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
      * markers and only the selected place as the 59-unit balloon (applemaps-ui-extract PinBalloon collapsedFrac 23/59). */
     private fun toSmall(entry: Entry, place: PlaceResult, badgeDp: Float) {
         stop(entry)
-        entry.small = true; entry.frame = -1; entry.art = null
-        entry.marker.rotation = 0f; entry.marker.alpha = 1f
-        entry.marker.setAnchor(0.5f, 0.5f)
-        entry.marker.setIcon(smallIcon(placeGlyph(place.type, place.poiType), badgeDp))
+        entry.small = true
+        val icon = smallIcon(placeGlyph(place.type, place.poiType), badgeDp)
+        val parts = entry.parts; val art = entry.art
+        if (parts == null || art == null) { settleSmall(entry, icon); return }
+        entry.from = badgeDp / art.ring
+        parts.old?.setIcon(icon) ?: run { parts.old = part(entry, icon, 0.5f, 1.2f) }
+        animate(entry, 400L, { p -> poseOut(entry, p * 0.4f) }) { settleSmall(entry, icon) }
+    }
+
+    private fun settleSmall(entry: Entry, icon: BitmapDescriptor) {
+        entry.marker.setAnchor(0.5f, 0.5f); entry.marker.zIndex = 0f; entry.marker.setIcon(icon)
+        entry.marker.pose(1f, 0f, 0f, 1f)
+        drop(entry); entry.art = null
     }
 
     /** Small marker = the iOS POI badge from placeGlyph (VectorKit style-11 artwork, 2 px per iOS point), scaled so a
@@ -384,74 +410,15 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         pendingFrame?.let { frames.removeFrameCallback(it) }; pendingFrame = null
         wantedIds = emptySet()
         pixelsWorker.shutdownNow()
-        entries.values.forEach { stop(it); it.marker.tag = null; it.marker.remove() }
-        entries.clear(); icons.clear(); markedIcons.clear(); smallIcons.clear(); badgePixels.clear(); pinPixels.clear(); markPixels.clear()
-    }
-
-    /** Purpose/Visual: adapt the existing Apple-reference circle/ring/tip/pushpin to Google's bitmap API.
-     * Invocation: entrance frames and marked grow's settled frame; marked style uses the same canvas and anchor.
-     * Contract: 0.05 scale steps, maximum 25 cached frames per style; marked size/colors/dot use LiveTune.
-     * Verification: original drawing geometry read; pixel fidelity and bitmap upload cost pending device test. */
-    private fun icon(frame: Int, marked: Boolean = false): BitmapDescriptor = (if (marked) markedIcons else icons).getOrPut(frame) {
-        BitmapDescriptorFactory.fromBitmap(checkNotNull((if (marked) markPixels else pinPixels)[frame]))
-    }
-
-    /** Worker-only pixel counterpart of icon; all Canvas/Path/Paint allocation stays off main. */
-    private fun drawPin(frame: Int, marked: Boolean): Bitmap {
-        val pixels = (SIZE * density).roundToInt().coerceAtLeast(1)
-        val bitmap = Bitmap.createBitmap(pixels, pixels, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.scale(pixels / SIZE, pixels / SIZE)
-        canvas.scale(frame * SCALE_STEP, frame * SCALE_STEP, SIZE / 2f, TIP)
-        val r = (if (marked) LiveTune.markedPinDiameterDp else 59f) / 2f
-        val cx = SIZE / 2f
-        val cy = TIP - (if (marked) LiveTune.markedPinStemDp else 11f) - r
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (marked) LiveTune.markedPinForeground else Color.WHITE }
-        canvas.drawCircle(cx, cy, r, paint)
-        canvas.drawPath(Path().apply {
-            moveTo(cx - r * 0.32f, cy + r - 2f); lineTo(cx, TIP)
-            lineTo(cx + r * 0.32f, cy + r - 2f); close()
-        }, paint)
-        paint.color = if (marked) LiveTune.markedPinColor else Color.rgb(255, 59, 48)
-        canvas.drawCircle(cx, cy, r * 0.87f, paint)
-        paint.color = if (marked) LiveTune.markedPinForeground else Color.WHITE
-        if (marked) {
-            canvas.drawCircle(cx, cy, r * LiveTune.markedPinDotRatio, paint)
-            return bitmap
-        }
-        canvas.drawCircle(cx, cy - r * 0.20f, r * 0.27f, paint)
-        canvas.drawPath(Path().apply {
-            moveTo(cx - r * 0.13f, cy + r * 0.02f); lineTo(cx + r * 0.13f, cy + r * 0.02f)
-            lineTo(cx, cy + r * 0.50f); close()
-        }, paint)
-        return bitmap
-    }
-
-    private fun sample(ms: Float, points: Array<FloatArray>): Float {
-        for (i in 1 until points.size) {
-            val a = points[i - 1]; val b = points[i]
-            if (ms <= b[0]) return a[1] + (b[1] - a[1]) * ((ms - a[0]) / (b[0] - a[0])).coerceIn(0f, 1f)
-        }
-        return points.last()[1]
+        entries.values.forEach { stop(it); drop(it); it.marker.tag = null; it.marker.remove() }
+        entries.clear(); smallIcons.clear(); badgePixels.clear()
     }
 
     private companion object {
-        // Original first trace ends at 91717 - 90606 ms. Exit fade reuses MapKit's 200 ms transition.
-        const val ENTER_MS = 1111L
+        const val IN_SECONDS = 1.7f   // the swing ends last: 0.2 + 1.5 s
         const val FADE_MS = 200L
         const val SIZE = 96f
         const val TIP = 88f
-        const val SCALE_STEP = 0.05f
-        const val MAX_FRAME = 24
-        const val SETTLED_FRAME = 20
         const val DOT_R = 3.5f // selected balloon's category dot on the place (dp); the marker anchor is its centre
-        val SCALE = arrayOf(floatArrayOf(0f, 0f), floatArrayOf(88.4f, 1.1532571f),
-            floatArrayOf(117.7f, 1.046758f), floatArrayOf(170.4f, 0.979018f), floatArrayOf(324.2f, 1f))
-        val SWAY = arrayOf(floatArrayOf(0f, -4.5743f), floatArrayOf(88.4f, -2.5148f),
-            floatArrayOf(117.7f, -1.3276f), floatArrayOf(170.4f, -0.1591f), floatArrayOf(324.2f, 2.1054f),
-            floatArrayOf(385.4f, 1.2311f), floatArrayOf(433.6f, 0.3574f), floatArrayOf(482.4f, -0.4194f),
-            floatArrayOf(519.3f, -0.7955f), floatArrayOf(593.5f, -1.0223f), floatArrayOf(654.7f, -1.0307f),
-            floatArrayOf(694.5f, -0.8541f), floatArrayOf(767.2f, -0.1750f), floatArrayOf(813.5f, 0.3059f),
-            floatArrayOf(1023.1f, 0.1557f), floatArrayOf(1111f, 0f))
     }
 }

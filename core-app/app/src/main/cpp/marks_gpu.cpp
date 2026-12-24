@@ -254,7 +254,7 @@ void VkMarks::addPin(std::vector<Vertex>& out, const MarkFrame::Pin& pin) const 
     if (a <= 0.f) return;
     const std::uint32_t ab = std::uint32_t(std::lround(a * 255));
     const std::uint32_t tint = ab | (ab << 8) | (ab << 16) | (ab << 24);   // premultiplied white * alpha
-    const float x0 = -pin.anchorU * img.w, y0 = -pin.anchorV * img.h, x1 = x0 + img.w, y1 = y0 + img.h;
+    const float pw = img.w * pin.scale, ph = img.h * pin.scale, x0 = -pin.anchorU * pw, y0 = -pin.anchorV * ph, x1 = x0 + pw, y1 = y0 + ph;
     const float rad = pin.rotationDeg * 0.017453293f, cs = std::cos(rad), sn = std::sin(rad);   // clockwise on screen (y down)
     const float u0 = float(img.x) / kSheet, v0 = float(img.y) / kSheet, u1 = float(img.x + img.w) / kSheet, v1 = float(img.y + img.h) / kSheet;
     const auto vert = [&](float lx, float ly, float u, float v) {
