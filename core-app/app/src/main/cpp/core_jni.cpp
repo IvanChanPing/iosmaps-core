@@ -193,14 +193,14 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_flyTo(JNIEnv*
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_followTo(JNIEnv*, jobject, jdouble lat, jdouble lon, jdouble zoom,
         jdouble bearing, jdouble tilt, jdouble row, jdouble seconds) { iosmaps::core::followTo(lat, lon, zoom, bearing, tilt, row, seconds); }
 // Nav follow camera (nav_camera.hpp): route once, then one update per position. Main thread.
-extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navCameraRoute(JNIEnv* env, jobject, jdoubleArray line, jdoubleArray steps, jdoubleArray flat) {
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navCameraRoute(JNIEnv* env, jobject, jdoubleArray line, jdoubleArray steps, jdoubleArray marks) {
     const auto read = [env](jdoubleArray a) {
         std::vector<jdouble> v(static_cast<std::size_t>(env->GetArrayLength(a)));
         env->GetDoubleArrayRegion(a, 0, static_cast<jsize>(v.size()), v.data());
         return v;
     };
-    const auto l = read(line), s = read(steps), f = read(flat);
-    iosmaps::core::nav::cameraRoute(l.data(), l.size() / 2, s.data(), s.size() / 5, f.data(), f.size() / 2);
+    const auto l = read(line), s = read(steps), m = read(marks);
+    iosmaps::core::nav::cameraRoute(l.data(), l.size() / 2, s.data(), s.size() / 5, m.data(), m.size() / 4);
 }
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_navCameraUpdate(JNIEnv* env, jobject, jdoubleArray in) {
     std::vector<jdouble> v(static_cast<std::size_t>(env->GetArrayLength(in)));

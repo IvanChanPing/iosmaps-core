@@ -49,7 +49,7 @@ fn show(i: &Input, o: &Output, p: (f64, f64)) -> (f64, f64) {
 #[test] fn flat_mode_and_flat_stretch_never_tilt() {
     let mut c = town(false); let mut i = input(&c, 500.0, 1); i.flat = 1;
     assert!(RULES[settle(&mut c, i).rule as usize].name.ends_with("-Flat"));
-    let mut c = NavCam { flat_from_to: vec![[400.0, 600.0]], ..town(false) }; let i = input(&c, 500.0, 1);
+    let mut c = NavCam { marks: vec![Mark { from: 400.0, to: 600.0, key: FLAT, lanes: 0 }], ..town(false) }; let i = input(&c, 500.0, 1);
     assert_eq!(settle(&mut c, i).pitch, 0.0);
     let i = input(&c, 700.0, 1); assert_eq!(settle(&mut c, i).pitch, 58.0);
 }
@@ -84,6 +84,48 @@ fn show(i: &Input, o: &Output, p: (f64, f64)) -> (f64, f64) {
 #[test] fn buckets_follow_apples_limits() {
     assert_eq!([20.0, 20.1, 100.0, 180.0, 310.0, 500.0, 1300.0, 2400.0, 2401.0].map(plain_bucket), [1, 2, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!((sticky_bucket(190.0, 3), sticky_bucket(201.0, 3), sticky_bucket(201.0, 2)), (4, 3, 4));
+}
+fn marked(freeway: bool, from: f64, to: f64, key: u32, lanes: u32) -> NavCam { NavCam { marks: vec![Mark { from, to, key, lanes }], ..town(freeway) } }
+#[test] fn lane_change_looks_flat_over_the_road() {
+    for (lanes, pitch, height, name) in [(1, 84.0, 40.0, "High"), (2, 84.0, 40.0, "VeryNear"), (3, 85.0, 60.0, "Near"), (4, 83.0, 80.0, "Medium")] {
+        let mut c = marked(true, 1000.0, 1600.0, LANE_CHANGE, lanes); let i = input(&c, 1200.0, 1); let o = settle(&mut c, i);
+        assert_eq!((o.pitch, RULES[o.rule as usize].name), (pitch, format!("Bifurcation.Windshield-{name}").as_str()), "{lanes} lanes");
+        assert!((o.distance * o.pitch.to_radians().cos() - height).abs() < 0.5, "{o:?}");
+        let (x, y) = show(&i, &o, (i.lat, i.lng));
+        assert!((x - o.puck_x).abs() < 0.6 && (y - o.puck_y).abs() < 0.6 && y < i.height - i.bottom, "car at {x},{y}");
+        let after = input(&c, 1700.0, 1); assert_eq!(RULES[settle(&mut c, after).rule as usize].name, "HighSpeed.CurrentFar-Straight-Elevated");
+    }
+    let mut c = marked(true, 1000.0, 1600.0, LANE_CHANGE, 2); let mut i = input(&c, 1200.0, 1); i.flat = 1;
+    assert!(RULES[settle(&mut c, i).rule as usize].name.ends_with("-Flat"));   // not in 2D
+}
+#[test] fn slow_traffic_shows_where_it_ends() {
+    let mut c = marked(true, 200.0, 1500.0, TRAFFIC, 0); let mut i = input(&c, 300.0, 1); let o = settle(&mut c, i);
+    assert_eq!((o.pitch, RULES[o.rule as usize].name), (50.0, "Traffic.Traffic"));
+    let end = c.at(1500.0); let (x, y) = show(&i, &o, end);
+    assert!(x > 0.0 && x < i.width && y > i.top - 2.0 && y < i.height - i.bottom, "end of the jam at {x},{y}");
+    i.zoom_ios = 14.5; assert_eq!(settle(&mut c, i).pitch, 0.0);          // seen from far up: no tilt
+    let mut c = marked(false, 200.0, 1500.0, TRAFFIC, 0); let i = input(&c, 300.0, 1);
+    assert_ne!(RULES[settle(&mut c, i).rule as usize].name, "Traffic.Traffic");   // highways only
+}
+#[test] fn turns_close_together_are_one_group() {
+    let s = |m: f64, t: i32| Step { meters: m, maneuver: t, ..Default::default() };
+    assert_eq!(groups(&[s(0.0, 17), s(900.0, 1), s(80.0, 2), s(100.0, 1), s(101.0, 2), s(140.0, 6), s(700.0, 1)]), [0, 3, 2, 1, 2, 1, 0]);
+    assert_eq!(groups(&[s(900.0, 1), Step { to_freeway: 1, ..s(800.0, 2) }, s(900.0, 1)]), [2, 1, 0]);
+    let l = line(&[(0.0, 0.0), (0.0, 1000.0), (80.0, 1000.0), (80.0, 2000.0)]);
+    let mut c = NavCam::new(&l, &[Step::default(), Step { end_index: 100, maneuver: 2, meters: 1000.0, ..Default::default() },
+        Step { end_index: 108, maneuver: 1, meters: 80.0, ..Default::default() }, Step { end_index: 208, maneuver: 18, meters: 1000.0, ..Default::default() }], &[]);
+    let i = input(&c, 850.0, 1); let o = settle(&mut c, i);
+    assert!(RULES[o.rule as usize].name.starts_with("Simple.Grouped-CurrentNear"), "{}", RULES[o.rule as usize].name);
+    let (x, y) = show(&i, &o, c.at(1080.0)); assert!(x > 0.0 && x < i.width && y > i.top - 2.0 && y < i.height - i.bottom, "second turn at {x},{y}");
+}
+#[test] fn on_foot_and_by_bike() {
+    for (transport, spot, name) in [(1, 0.3, "Camera-Walking-Default"), (2, 0.15, "Camera-Cycling-Default")] {
+        let mut c = town(false); let mut i = input(&c, 500.0, 1); i.transport = transport; i.course = 40.0; let o = settle(&mut c, i);
+        assert_eq!((o.pitch, o.distance, o.heading, RULES[o.rule as usize].name), (0.0, 650.0, 40.0, name));
+        let free = free_area(&STYLES[RULES[o.rule as usize].style[0] as usize], &i);
+        assert!((o.puck_y - (free[3] - spot * (free[3] - free[1])).min(free[3] - i.half_puck)).abs() < 0.01, "{o:?}");
+        i.arrived = 1; let o = settle(&mut c, i); assert_eq!((o.heading, o.distance), (0.0, 650.0));
+    }
 }
 #[test] fn bad_input_gives_no_camera() {
     let mut c = town(false); let mut i = input(&c, 500.0, 1); i.lat = f64::NAN; assert!(c.update(&i).is_none());

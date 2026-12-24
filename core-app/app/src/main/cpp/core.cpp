@@ -3409,7 +3409,7 @@ void followTo(double lat, double lon, double zoom, double bearingDeg, double pit
         cx = wx + (lo + hi) / 2 * fx; cy = wy + (lo + hi) / 2 * fy;
     }
     const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    camera.animateTo(cx, cy, zoom, bearingDeg * kMapPi / 180, pitchDeg * kMapPi / 180, durationS, nowS);
+    camera.animateTo(cx, cy, zoom, bearingDeg * kMapPi / 180, pitchDeg * kMapPi / 180, durationS, nowS, true);
     { std::lock_guard<std::mutex> l(mutex); dirty = true; }
     changed.notify_all();
 }

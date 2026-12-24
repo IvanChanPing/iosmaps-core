@@ -77,9 +77,11 @@ public:
     // Purpose: move the map to a place for the app UI (REA screens port, owner 2026-12-18: search result, place card,
     // route overview). Invocation: core::flyTo from the UI thread; step() advances it on the render thread.
     // Contract: centre in world units (x wraps the short way), zoom < 0 keeps the current zoom, bearing/pitch radians (NaN
-    // keeps; the zoom's pitch limit still applies); durationS <= 0 jumps.
+    // keeps; the zoom's pitch limit still applies unless lowView); durationS <= 0 jumps.
+    // lowView: the nav camera may look flatter than a finger can tilt the map (Apple's lane-change camera: 85 deg); stays until a two-finger
+    // gesture or the next move without it.
     // iOS EaseInEaseOut curve, eye height linear (camera.cpp step). A touch-down stops it.
-    void animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS);
+    void animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS, bool lowView = false);
 
 private:
     struct Pointer { int id; float x, y; };
@@ -87,6 +89,7 @@ private:
     CameraState state_;
     std::vector<Pointer> previous_;
     double minZoom_ = 3.0;
+    double lowPitch_ = 0;   // pitch limit of a lowView move, 0 = the zoom's
     double flingVx_ = 0, flingVy_ = 0, flingLast_ = 0;   // points per ms, seconds
     bool flingActive_ = false;
     double globeMaxZoom_ = 0;

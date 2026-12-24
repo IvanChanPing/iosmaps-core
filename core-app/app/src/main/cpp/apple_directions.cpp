@@ -784,11 +784,18 @@ Json compact(const Json& j, const std::map<const Json*, EventLines>& ph) {
             arrival = {{"endOfRouteDistance", opt(*ap, "endOfRouteDistanceThreshold")}, {"gateDistance", opt(*ap, "arrivalParametersEndOfRouteDistanceThreshold")},
                        {"points", points}, {"regions", regions}};
         }
-        // Stretches where Apple asks for an untilted nav camera: style attribute 0x10067 of the route's camera inputs, {from, to} metres.
-        Json cameraFlat = Json::array();
-        for (const Json* c : objects(leg, "routeCameraInputInfos")) for (const Json* a : objects(object(*c, "styleAttributes"), "attributes"))
-            if (numberL(*a, "key", 0) == 0x10067 && numberL(*a, "value", 0) == 1)
-                cameraFlat.push_back(Json::array({numberD(*c, "startOffsetCm", 0) / 100, numberD(*c, "endOffsetCm", 0) / 100}));
+        // Marks for the nav camera (navcam lib.rs Mark), {from, to metres, style attribute, lanes}: 0x10067 untilted stretch, 0x10064 lane change
+        // with the number of lanes that lead on, 0x1006c slow traffic.
+        Json cameraMarks = Json::array();
+        for (const Json* c : objects(leg, "routeCameraInputInfos")) for (const Json* a : objects(object(*c, "styleAttributes"), "attributes")) {
+            const auto key = numberL(*a, "key", 0);
+            if ((key != 0x10067 && key != 0x10064 && key != 0x1006c) || numberL(*a, "value", 0) != 1) continue;
+            const auto add = [&](const Json& range, std::int64_t lanes) {
+                cameraMarks.push_back(Json::array({numberD(range, "startOffsetCm", 0) / 100, numberD(range, "endOffsetCm", 0) / 100, key, lanes}));
+            };
+            if (key != 0x10064) add(*c, 0);
+            else for (const Json* l : objects(*c, "laneChangeInfos")) add(*l, numberL(*l, "numValidLanes", 0));
+        }
         Json signals = Json::array();
         for (const Json* s : objects(w, "trafficSignals")) {
             const Json& pos = object(*s, "position");
@@ -801,7 +808,7 @@ Json compact(const Json& j, const std::map<const Json*, EventLines>& ph) {
                           {"staticTravelTime", opt(leg, "staticTravelTime")}, {"historicTravelTime", opt(leg, "historicTravelTime")},
                           {"trafficColors", opt(leg, "trafficColors")}, {"trafficColorOffsets", opt(leg, "trafficColorOffsets")},
                           {"polyline", value(leg, "polyline", Json::array())}, {"elevationCm", opt(leg, "elevationCm")},
-                          {"spoken", value(leg, "spokenText", Json::array())}, {"steps", steps}, {"arrival", arrival}, {"signals", signals}, {"cameraFlat", cameraFlat}});
+                          {"spoken", value(leg, "spokenText", Json::array())}, {"steps", steps}, {"arrival", arrival}, {"signals", signals}, {"cameraMarks", cameraMarks}});
     }
     return {{"status", opt(j, "status")}, {"routes", routes}};
 }

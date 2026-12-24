@@ -130,11 +130,12 @@ object NavMapLayer {
             cameraRoute = rt
             NativeCore.navCameraRoute(DoubleArray(2 * rt.size) { if (it % 2 == 0) rt.lat[it / 2] else rt.lng[it / 2] },
                 rt.steps.flatMap { listOf(it.endIndex.toDouble(), it.maneuverNumber.toDouble(), it.distanceMeters, if (it.endsOnFreeway) 1.0 else 0.0, if (it.toFreeway) 1.0 else 0.0) }.toDoubleArray(),
-                rt.cameraFlat.filter { it.size == 2 }.flatMap { it.toList() }.toDoubleArray())
+                rt.cameraMarks.filter { it.size == 4 }.flatMap { it.toList() }.toDoubleArray())
         }
         val c = NativeCore.navCameraUpdate(doubleArrayOf(st.optDouble("lat"), st.optDouble("lng"), st.optDouble("course"), st.optDouble("along"),
             st.optDouble("toManeuver"), st.optInt("step").toDouble(), if (s.phase == "ARRIVED") 1.0 else 0.0, if (flat) 1.0 else 0.0, cam[6], cam[7], cam[8],
-            chromeTop.toDouble().coerceAtLeast(0.0), if (chromeBottom > chromeTop) (cam[7] - chromeBottom).coerceAtLeast(0.0) else 0.0, puckBox() / 2.0, cam[3]))
+            chromeTop.toDouble().coerceAtLeast(0.0), if (chromeBottom > chromeTop) (cam[7] - chromeBottom).coerceAtLeast(0.0) else 0.0, puckBox() / 2.0, cam[3],
+            0.0))   // by car: the only trips there are (nav_session asks for driving routes); the camera also knows 1 = on foot, 2 = bike
         if (c.size < 5) return
         val ms = if (!entered) r.dbl("NAV_ENTER_CAMERA_MS", 1000.0) else r.dbl("NAV_FOLLOW_GLIDE_MS", 1000.0)
         entered = true

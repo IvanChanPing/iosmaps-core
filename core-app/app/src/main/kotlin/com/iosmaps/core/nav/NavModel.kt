@@ -13,7 +13,7 @@ class NavModel(val version: Int, val routes: List<Route>) {
     val alternates: List<Route> get() = routes.drop(1)
 
     class Route(val name: String, val distanceMeters: Double, val expectedTimeSec: Int, val lat: DoubleArray, val lng: DoubleArray,
-                val steps: List<Step>, val signals: List<DoubleArray>, val cameraFlat: List<DoubleArray>) {
+                val steps: List<Step>, val signals: List<DoubleArray>, val cameraMarks: List<DoubleArray>) {   // cameraMarks: apple_directions.cpp, 4 numbers each
         val size get() = lat.size
     }
     class Step(val maneuver: String, val names: List<String>, val sign: String, val list: String, val exit: String,
@@ -39,7 +39,7 @@ class NavModel(val version: Int, val routes: List<Route>) {
             val lng = DoubleArray(pl.length()) { pl.getJSONArray(it).getDouble(1) }
             val st = r.optJSONArray("steps") ?: JSONArray()
             val sg = r.optJSONArray("signals") ?: JSONArray()
-            val cf = r.optJSONArray("cameraFlat") ?: JSONArray()
+            val cf = r.optJSONArray("cameraMarks") ?: JSONArray()
             return Route(r.str("name"), r.optDouble("distanceMeters", 0.0), r.optInt("expectedTime"), lat, lng,
                 List(st.length()) { step(st.getJSONObject(it)) },
                 List(sg.length()) { i -> sg.getJSONArray(i).let { a -> DoubleArray(a.length()) { a.optDouble(it) } } },

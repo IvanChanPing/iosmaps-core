@@ -10,7 +10,11 @@
 //!    iOS repeats step 3 every frame against its moving camera; here it is repeated until it settles and the app glides there.
 //!
 //! Differences from iOS, on purpose: freeway / ramp come from Apple's route steps (endsOnFwy / toFreeway), not from the matched map road;
-//! road speed, grouped maneuvers, incidents, traffic and the lane-change close-up (Bifurcation.Windshield) are not fed; ground is flat here.
+//! the road's speed limit is not known (Apple's cameras for "unknown" are used); no incident alerts exist in the app, so their camera is left
+//! out; ground is flat here.
+//!
+//! Who picks what (Maps.app 24B156, 0x100075c94, 0x100077784, 0x1005b8ec4): lane change, slow traffic and untilted stretches are marks in
+//! Apple's route reply, valid while the car is inside them; turns close to each other count as one group (0x1005b7180, 0x1005b6d08).
 #![allow(clippy::too_many_arguments)]
 mod drape;
 mod table;
@@ -19,18 +23,29 @@ pub mod traffic;
 pub mod traffic_join;
 pub mod transit;
 pub mod transit_layout;
-use table::{RULES, STYLES};
+use table::{FIRST_LANE, RULES, STYLES};
 
 pub struct Style {
-    pub pitch: f64, pub min_pitch: f64, pub heading: u8, pub heading_delta: f64, pub heading_min: f64, pub max_height: f64, pub min_height: f64,
-    pub maneuvers: u8, pub max_distance: f64, pub after: f64, pub ignore_behind: bool,
+    pub pitch: f64, pub pitch_far: f64, pub max_pitch: f64,   // tilt; below iOS zoom 15; most from zoom 16 on
+    pub tracking: f64,                                         // > 0: always this many metres away, nothing is framed
+    pub min_pitch: f64, pub heading: u8, pub heading_delta: f64, pub heading_min: f64, pub max_height: f64, pub min_height: f64,
+    pub maneuvers: u8, pub max_maneuvers: u8, pub all_grouped: bool, pub max_distance: f64, pub after: f64, pub ignore_behind: bool,
     pub puck: [f64; 2], pub puck_min: [f64; 2], pub puck_max: [f64; 2],
     pub inset: [f64; 4], pub inset_prop: [f64; 4],   // top, left, bottom, right
     pub dead_h: [f64; 2], pub dead_v: [f64; 2],
 }
 pub struct Rule { pub name: &'static str, pub allow: [u32; ATTRS], pub style: [u16; 10] }
-/// ATTR order of Rule::allow: elevated, nav state, distance bucket, next step bucket, maneuver class, road class, ramp, next ramp, sinuosity.
-const ATTRS: usize = 9;
+/// ATTR order of Rule::allow: elevated, nav state, distance bucket, next step bucket, maneuver class, road class, ramp, next ramp, sinuosity,
+/// grouped turns, slow traffic.
+const ATTRS: usize = 11;
+/// Marks of the route reply (style attributes): untilted stretch, lane change, slow traffic.
+const FLAT: u32 = 0x10067;
+const LANE_CHANGE: u32 = 0x10064;
+const TRAFFIC: u32 = 0x1006c;
+/// Steps up to this long belong to a group: any turn, a roundabout, a step that ends in a ramp.
+const GROUP_M: f64 = 100.0;
+const GROUP_ROUNDABOUT_M: f64 = 150.0;
+const GROUP_RAMP_M: f64 = 1000.0;
 const LIMITS: [f64; 7] = [20.0, 100.0, 180.0, 310.0, 500.0, 1300.0, 2400.0];
 const CLASS: [u8; 88] = [1, 1, 0, 5, 0, 6, 6, 0, 0, 0, 7, 8, 0, 0, 0, 13, 10, 12, 0, 4, 4, 14, 0, 15, 11, 5, 1, 1, 7, 7, 0, 0, 12, 12, 5, 0, 0, 0, 13, 0,
     6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 2, 2, 3, 3, 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 12, 12, 10, 11, 0, 5];
@@ -47,6 +62,7 @@ pub struct Input {
     pub along: f64, pub to_maneuver: f64,                  // metres along the route / to the next maneuver
     pub step: i32,                                         // maneuver being approached
     pub arrived: u8, pub flat: u8,                         // flat = the user chose 2D
+    pub transport: u8,                                     // 0 car, 1 on foot, 2 bike
     pub width: f64, pub height: f64,                       // screen, points
     pub top: f64, pub bottom: f64,                         // points covered by the sign / the road pill and tray
     pub half_puck: f64,                                    // points
@@ -61,7 +77,12 @@ pub struct Output {
     pub rule: i32, pub sinuosity: f64,
 }
 
-pub struct NavCam { lat: Vec<f64>, lng: Vec<f64>, cum: Vec<f64>, steps: Vec<Step>, flat_from_to: Vec<[f64; 2]>, bucket: u8, height: f64, focus: Option<(f64, f64, f64)> }
+/// A stretch of the route Apple marked, metres from its start. lanes: lanes that lead on (lane change only, 0 = not said).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Mark { pub from: f64, pub to: f64, pub key: u32, pub lanes: u32 }
+
+pub struct NavCam { lat: Vec<f64>, lng: Vec<f64>, cum: Vec<f64>, steps: Vec<Step>, grouped: Vec<u8>, marks: Vec<Mark>, bucket: u8, height: f64, focus: Option<(f64, f64, f64)> }
 
 fn hav(a: (f64, f64), b: (f64, f64)) -> f64 {
     let (p, q) = (a.0.to_radians(), b.0.to_radians());
@@ -82,12 +103,24 @@ fn sticky_bucket(d: f64, before: u8) -> u8 {
 fn sinuosity_level(s: f64) -> u8 { [1.05, 1.25, 1.5, 2.0].iter().position(|l| s <= *l).map_or(4, |i| i as u8) }
 fn maneuver_class(m: i32) -> u8 { if (1..=88).contains(&m) { CLASS[m as usize - 1] } else { 0 } }
 
+/// Turns that belong together, per step: from the back, a run of short steps counts up; the step before the run counts itself too.
+fn groups(steps: &[Step]) -> Vec<u8> {
+    let mut out = vec![0; steps.len()];
+    let mut run = 0u8;
+    for (i, s) in steps.iter().enumerate().rev() {
+        let short = s.meters > 0.0 && (s.meters <= GROUP_M || s.meters <= GROUP_ROUNDABOUT_M && matches!(s.maneuver, 6 | 7 | 41..=59)
+            || s.meters <= GROUP_RAMP_M && s.to_freeway != 0);
+        if short { run = run.saturating_add(1); out[i] = run; } else { out[i] = if run > 0 { run.saturating_add(1) } else { 0 }; run = 0; }
+    }
+    out
+}
+
 impl NavCam {
-    pub fn new(line: &[[f64; 2]], steps: &[Step], flat: &[[f64; 2]]) -> NavCam {
+    pub fn new(line: &[[f64; 2]], steps: &[Step], marks: &[Mark]) -> NavCam {
         let (lat, lng): (Vec<f64>, Vec<f64>) = line.iter().map(|p| (p[0], p[1])).unzip();
         let mut cum = vec![0.0; lat.len()];
         for i in 1..lat.len() { cum[i] = cum[i - 1] + hav((lat[i - 1], lng[i - 1]), (lat[i], lng[i])); }
-        NavCam { lat, lng, cum, steps: steps.to_vec(), flat_from_to: flat.to_vec(), bucket: 0, height: 0.0, focus: None }
+        NavCam { lat, lng, cum, steps: steps.to_vec(), grouped: groups(steps), marks: marks.to_vec(), bucket: 0, height: 0.0, focus: None }
     }
     fn end_of(&self, step: usize) -> f64 {
         let i = self.steps[step].end_index;
@@ -100,6 +133,7 @@ impl NavCam {
         let t = if len > 0.0 { ((along - self.cum[i - 1]) / len).clamp(0.0, 1.0) } else { 0.0 };
         (self.lat[i - 1] + (self.lat[i] - self.lat[i - 1]) * t, self.lng[i - 1] + (self.lng[i] - self.lng[i - 1]) * t)
     }
+    fn mark(&self, key: u32, along: f64) -> Option<&Mark> { self.marks.iter().find(|m| m.key == key && along >= m.from && along <= m.to) }
     /// The route points strictly between two distances plus the end point.
     fn stretch(&self, from: f64, to: f64, out: &mut Vec<(f64, f64)>) {
         for i in self.cum.partition_point(|c| *c <= from)..self.cum.len() {
@@ -113,7 +147,9 @@ impl NavCam {
     fn points(&self, s: &Style, along: f64, step: usize) -> (Vec<(f64, f64)>, Option<(f64, f64, f64)>) {
         let mut out = Vec::new();
         let (mut from, mut cut, mut last) = (along, false, along);
-        let end = (step + s.maneuvers as usize).min(self.steps.len());
+        // updateManeuversToFrame 0x1b6a89bc8
+        let turns = if s.all_grouped { self.grouped[step].max(1).min(s.max_maneuvers) } else { s.maneuvers };
+        let end = (step + turns as usize).min(self.steps.len());
         for i in step..end {
             let mut to = self.end_of(i).max(from);
             if s.max_distance > 0.0 && to - along > s.max_distance { to = along + s.max_distance; cut = true; }
@@ -136,7 +172,8 @@ impl NavCam {
         let class = maneuver_class(s.maneuver);
         let state = if i.arrived != 0 { 6 } else if class == 10 { 1 } else { 2 };   // 1 "proceed to the route" while the start step is current
         [(i.flat == 0) as u8, state, self.bucket, self.steps.get(step + 1).map_or(8, |n| plain_bucket(n.meters)), class,
-            if freeway { 6 } else { 3 }, ramp as u8, (!freeway && !ramp && s.to_freeway != 0) as u8, sinuosity_level(sinuosity)]
+            if freeway { 6 } else { 3 }, ramp as u8, (!freeway && !ramp && s.to_freeway != 0) as u8, sinuosity_level(sinuosity),
+            (self.grouped[step] > 0) as u8, self.mark(TRAFFIC, i.along).is_some() as u8]
     }
     pub fn update(&mut self, i: &Input) -> Option<Output> {
         let finite = [i.lat, i.lng, i.along, i.to_maneuver, i.width, i.height, i.top, i.bottom].iter().all(|v| v.is_finite());
@@ -149,16 +186,26 @@ impl NavCam {
             _ => 1.0,
         };
         let a = self.attributes(i, step, sinuosity);
-        let rule = RULES.iter().position(|r| r.allow.iter().zip(a).all(|(m, v)| m >> v & 1 == 1))?;
-        let flat_here = self.flat_from_to.iter().any(|f| i.along >= f[0] && i.along < f[1]);
+        let lanes = self.mark(LANE_CHANGE, i.along).map_or(0, |m| m.lanes as usize);
+        let rule = if i.transport > 0 {
+            FIRST_LANE + 4 + 3 * (i.transport.min(2) as usize - 1) + match a[1] { 1 => 0, 6 => 2, _ => 1 }
+        } else if (1..=4).contains(&lanes) && a[0] == 1 && a[1] == 2 {
+            FIRST_LANE + lanes - 1
+        } else {
+            RULES.iter().position(|r| r.allow.iter().zip(a).all(|(m, v)| m >> v & 1 == 1))?
+        };
+        let flat_here = self.mark(FLAT, i.along).is_some();
         let s = &STYLES[RULES[rule].style[a[8] as usize * 2 + flat_here as usize] as usize];
-        let (points, focus) = self.points(s, i.along, step);
+        let (mut points, focus) = if s.tracking > 0.0 { (Vec::new(), None) } else { self.points(s, i.along, step) };
+        // The slow-traffic camera also shows where the slow stretch ends (updatePointsToFrame, alternate source 4).
+        if RULES[rule].name == "Traffic.Traffic" { if let Some(m) = self.mark(TRAFFIC, i.along) { points.push(self.at(m.to)); } }
         self.focus = focus;
         let heading = self.heading(s, i, puck, focus);
-        // Tilt limit by zoom, style PINE-Camera-Base-Pitch: 0 below iOS zoom 12, 50 to 14, 68 to 16, then 84.
-        let limit: f64 = if i.zoom_ios < 12.0 { 0.0 } else if i.zoom_ios < 14.0 { 50.0 } else if i.zoom_ios < 16.0 { 68.0 } else { 84.0 };
-        let pitch = s.pitch.clamp(s.min_pitch, limit.max(s.min_pitch));
-        let (h, x, y) = frame(s, i, puck, &points, heading, pitch, if self.height > 0.0 { self.height } else { s.min_height });
+        // Tilt limit by zoom, style PINE-Camera-Base-Pitch: 0 below iOS zoom 12, 50 to 14, 68 to 16, then the style's
+        // own limit (84, lane changes with 3 lanes 85).
+        let limit: f64 = if i.zoom_ios < 12.0 { 0.0 } else if i.zoom_ios < 14.0 { 50.0 } else if i.zoom_ios < 16.0 { 68.0 } else { s.max_pitch };
+        let pitch = (if i.zoom_ios < 15.0 { s.pitch_far } else { s.pitch }).clamp(s.min_pitch, limit.max(s.min_pitch));
+        let (h, x, y) = frame(s, i, puck, &points, heading, pitch, if s.tracking > 0.0 { s.tracking * pitch.to_radians().cos() } else if self.height > 0.0 { self.height } else { s.min_height });
         self.height = h;
         let distance = h / pitch.to_radians().cos();
         let (center_lat, center_lng) = center(i, puck, heading, pitch, distance, x, y);
@@ -255,12 +302,11 @@ fn center(i: &Input, puck: (f64, f64), heading: f64, pitch: f64, d: f64, x: f64,
 
 // ---------------- C interface (navcam.h) ----------------
 /// # Safety
-/// line = 2 * points doubles (lat, lng); steps / flat (2 * flats doubles, metres from .. to) as counted. Free with navcam_free.
+/// line = 2 * points doubles (lat, lng); steps / marks as counted. Free with navcam_free.
 #[no_mangle]
-pub unsafe extern "C" fn navcam_new(line: *const f64, points: usize, steps: *const Step, step_count: usize, flat: *const f64, flats: usize) -> *mut NavCam {
+pub unsafe extern "C" fn navcam_new(line: *const f64, points: usize, steps: *const Step, step_count: usize, marks: *const Mark, mark_count: usize) -> *mut NavCam {
     unsafe fn list<'a, T>(p: *const T, n: usize) -> &'a [T] { if p.is_null() || n == 0 { &[] } else { std::slice::from_raw_parts(p, n) } }
-    let pairs = |p, n| list(p as *const [f64; 2], n);
-    Box::into_raw(Box::new(NavCam::new(pairs(line, points), list(steps, step_count), pairs(flat, flats))))
+    Box::into_raw(Box::new(NavCam::new(list(line as *const [f64; 2], points), list(steps, step_count), list(marks, mark_count))))
 }
 /// # Safety
 /// cam from navcam_new or null; input / output valid. Returns 0 when there is no camera (no route, no screen size).

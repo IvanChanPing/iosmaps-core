@@ -6,9 +6,10 @@
 #include <vector>
 namespace iosmaps::core::nav {
 // New route: lat/lng pairs; per step {polyline index, maneuver number, metres, ends on freeway 0/1, leads to freeway 0/1};
-// flat = {from, to} metres along the route where Apple asks for an untilted camera.
-void cameraRoute(const double* latLon, std::size_t points, const double* steps, std::size_t stepCount, const double* flat, std::size_t flats);
-// in = {lat, lng, course, along, toManeuver, step, arrived, flat, width px, height px, density, top px, bottom px, half puck px, app zoom};
+// marks = {from, to metres along the route, style attribute, lanes} of Apple's route reply (apple_directions.cpp cameraMarks).
+void cameraRoute(const double* latLon, std::size_t points, const double* steps, std::size_t stepCount, const double* marks, std::size_t markCount);
+// in = {lat, lng, course, along, toManeuver, step, arrived, flat, width px, height px, density, top px, bottom px, half puck px, app zoom,
+// transport 0 car / 1 on foot / 2 bike};
 // top / bottom = pixels covered by the sign and by the road pill. Out = {centre lat, lng, app zoom, bearing, tilt, rule, curviness,
 // car x px, car y px, distance m}; empty = no camera (no route or no screen size).
 std::vector<double> cameraUpdate(const double* in, std::size_t count);

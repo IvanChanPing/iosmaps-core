@@ -58,7 +58,7 @@ bool Camera::globeActive() const { return globeScale_ && !state_.oblique && stat
 double Camera::iosZoomNow() const { return globe::iosZoom(state_.zoom + (globeActive() && globeScale_ ?
     std::log2(globeScale_(state_.cy) / globeScale_(0.5)) : 0.0), state_.widthPx, state_.density); }
 bool Camera::canRotate() const { return !state_.oblique && iosZoomNow() > 6; }   // iOS canRotate: zoom > 6
-double Camera::pitchLimit() const { return state_.oblique ? 0 : globe::maxPitch(iosZoomNow()); }
+double Camera::pitchLimit() const { return state_.oblique ? 0 : std::max(globe::maxPitch(iosZoomNow()), lowPitch_); }
 
 bool Camera::panScreen(double x0, double y0, double x1, double y1) {
     const globe::View v = globe::makeView(state_.cx, state_.cy, state_.zoom, state_.widthPx, state_.heightPx,
@@ -137,7 +137,10 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
             twoStart_[0] = now[0].x; twoStart_[1] = now[0].y; twoStart_[2] = now[1].x; twoStart_[3] = now[1].y;
             rotating_ = false; rotRef_ = std::atan2(now[1].y - now[0].y, now[1].x - now[0].x);
             rotSpread0_ = std::hypot(now[1].x - now[0].x, now[1].y - now[0].y);
-        } else two_ = Two::None;
+        } else {
+            if (two_ != Two::None) lowPitch_ = 0;   // step() eases the pitch back inside the zoom's limit
+            two_ = Two::None;
+        }
     }
     std::vector<Pointer> before = previous_;
     if (action == kMove && sameSet && now.size() >= 2 && two_ == Two::Undecided && state_.widthPx > 0) {
@@ -311,7 +314,7 @@ bool Camera::step(double nowS) {
 
 bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_ || settling_ || animating_; }
 
-void Camera::animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS) {
+void Camera::animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS, bool lowView) {
     std::lock_guard<std::mutex> l(mutex_);
     flingActive_ = false;
     animFrom_[0] = state_.cx; animFrom_[1] = state_.cy; animFrom_[2] = state_.zoom;
@@ -321,6 +324,7 @@ void Camera::animateTo(double cx, double cy, double zoom, double bearing, double
     animFrom_[3] = state_.bearing; animFrom_[4] = state_.pitch;
     animTo_[3] = std::isnan(bearing) || state_.oblique ? state_.bearing : state_.bearing + wrapAngle(bearing - state_.bearing);
     animTo_[4] = std::isnan(pitch) || state_.oblique ? state_.pitch : std::max(0.0, pitch);
+    lowPitch_ = lowView ? std::max(animFrom_[4], animTo_[4]) : 0;
     settling_ = false;
     animStart_ = nowS; animDuration_ = std::max(0.0, durationS);
     animating_ = true;   // step() applies it (a zero duration lands on the next frame)
