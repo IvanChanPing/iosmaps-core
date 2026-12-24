@@ -7,7 +7,7 @@
 #include <map>
 #include <memory>
 #include <vector>
-#include "dv3d.hpp"
+#include "../../../../../renderer-core/dv3d.hpp"
 #include "mesh.hpp"
 namespace iosmaps::core {
 struct DecalShape { std::vector<float> xy; std::vector<std::uint32_t> triangles; };   // -0.5 .. 0.5 across and up, triples of points
