@@ -86,7 +86,7 @@ struct StationMark {
 struct Picture { int w = 0, h = 0; std::vector<std::uint8_t> rgba; };   // premultiplied pixels, shown around its middle
 // The sign of a station from zoom 15 on and the badges under its name (kind 8 only, transit.hpp).
 struct StationSign {
-    struct Badge { std::string key; std::shared_ptr<const Picture> picture; };   // key: the same badge at the same size
+    struct Badge { std::string key; std::shared_ptr<const Picture> picture; std::vector<std::uint64_t> lines; };   // key: the same badge at the same size; lines: their ids
     std::uint64_t station = 0;                // the station itself: several of one interchange have the same name
     std::vector<std::uint32_t> systems;       // sign numbers (attribute 49 of the transit systems), one sign each
     std::uint32_t mode = 0;                   // attribute 37 of the station: a plain sign when no system has one

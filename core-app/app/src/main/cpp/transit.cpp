@@ -137,6 +137,11 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             std::map<std::uint32_t, std::uint32_t> a;
             for (std::uint32_t k = 0; k < lines[i].count; ++k) a[numbers[lines[i].first + 2 * k]] = numbers[lines[i].first + 2 * k + 1];
             for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65605, 2}, {65617, 0}}) a[k] = v;
+            // Owner 2026-12-24: bus lines (kinds 200 and 700) only when that very bus was tapped. Apple's stylesheet draws them all.
+            if (const auto kind = a.find(37); kind != a.end() && (kind->second / 100 == 7 || kind->second / 100 == 2) && lineIs(std::uint32_t(i)) != Pick::This) {
+                styles.emplace_back(-1, style::Attrs{});
+                continue;
+            }
             pick(a, lineIs(std::uint32_t(i)));
             style::Attrs attrs(a.begin(), a.end());
             const int s = sheet->match(attrs);
@@ -254,7 +259,8 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
                 const auto& picture = made.first->second;
                 if (!picture) continue;
                 auto key = "row:" + std::to_string(l.badge) + ":" + std::to_string(std::get<2>(want)) + ":" + std::to_string(picture->w) + "x" + std::to_string(picture->h) + ":" + std::get<1>(want);
-                if (std::none_of(sign->row.begin(), sign->row.end(), [&](const auto& b) { return b.key == key; })) sign->row.push_back({std::move(key), picture});
+                const auto same = std::find_if(sign->row.begin(), sign->row.end(), [&](const auto& b) { return b.key == key; });
+                if (same == sign->row.end()) sign->row.push_back({std::move(key), picture, {l.muid}}); else same->lines.push_back(l.muid);
             }
             int first = 0, end = 24;
             while (!sign->size[std::size_t(first)]) ++first;

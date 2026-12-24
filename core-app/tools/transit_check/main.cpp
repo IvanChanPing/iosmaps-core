@@ -56,6 +56,7 @@ int main(int argc, char** a) {
     std::stable_sort(batches.begin(), batches.end(), [](const auto& p, const auto& q) { return p.order < q.order; });
     const float point = float(std::exp2(key.z - zoom) / 512);   // tile units per screen point
     for (const auto& b : batches) {
+        if (!(b.argb >> 24)) continue;   // belongs to a neighbouring zoom only
         std::uint32_t base = 0;
         for (std::uint32_t i = b.first; i + 2 < b.first + b.count; i += 3) {
             for (const auto& c : m.chunks) if (i >= c.first && i < c.first + c.count) base = c.vertexOffset;

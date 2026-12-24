@@ -17,6 +17,7 @@ import android.provider.Settings
 import android.view.View
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +35,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.gms.common.api.ResolvableApiException
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.LocationSettingsRequest
+import com.google.android.gms.location.Priority
 import com.iosmaps.core.R
 import com.iosmaps.core.BuildConfig
 import com.iosmaps.rea.coremap.BitmapDescriptor
@@ -93,7 +99,10 @@ abstract class ReaActivity : ComponentActivity() {
     private var weatherGeneration = 0L
     private var weatherDisposed = false
     private val userPositionCache by lazy { UserPositionCache(applicationContext) }
-    private val userDot by lazy { UserDot(this, userPositionCache::accept) }
+    private val userDot by lazy { UserDot(this, ::onUserFix) }
+    private var centreOnNextFix = false   // the location button was pressed before there was a position: go there when the dot has one
+    private var askingForLocation = false
+    private var centreAfterSettings = false
     private val cachedUserProvider: () -> Pair<Double, Double>? = { userPositionCache.position }
     private val directionsLocationOwner = Any()
     private var returningFromLocationSettings = false
@@ -124,7 +133,14 @@ abstract class ReaActivity : ComponentActivity() {
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         DiagLog.post("location permission result=$r")
         userPositionCache.refreshPermission()
-        if (r.values.any { it }) centerOnUser()
+        if (r.values.any { it }) onLocationTap()
+    }
+
+    /** Answer of the system's own "turn on location" window (askForLocation). */
+    private val locationSwitchedOn = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        askingForLocation = false
+        DiagLog.post("location prompt answer ok=${r.resultCode == RESULT_OK} on=${locationIsOn()}")
+        if (r.resultCode == RESULT_OK || locationIsOn()) { userPositionCache.refreshPermission(); centerOnUser() }
     }
 
     /** REA onCreate work (logging, stores, Directions binding) — call from onCreate before setContent. */
@@ -158,6 +174,7 @@ abstract class ReaActivity : ComponentActivity() {
             JankTrace.state("camera", when (reason) { GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE -> "gesture"; GoogleMap.OnCameraMoveStartedListener.REASON_API_ANIMATION -> "api"; else -> "dev" })
             if (reason == GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE) cancelPlaceFlight("gesture")
             if (reason == GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE && PlaceSearch.results.isNotEmpty()) { MapChromeState.showSearchHere = true; pannedResults = true }
+            if (reason == GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE) centreOnNextFix = false   // moved by hand: stay there
             if (reason == GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE && locationState != LocationState.Off) {
                 locationState = LocationState.Off
                 MapChromeState.showRecenter = true
@@ -470,6 +487,8 @@ abstract class ReaActivity : ComponentActivity() {
         }
         // Transit: a tap on a train or bus line highlights it and opens its card; a tap beside every line ends that.
         map.onLineTap = { x, y -> mapMode == MapMode.Transit && !navigating && Directions.place == null && MapLine.tap(x, y) }
+        // A badge under a stop's name ("M15") shows that line; bus lines are drawn only this way (owner 2026-12-24).
+        map.onBadgeTap = { x, y -> mapMode == MapMode.Transit && !navigating && Directions.place == null && MapLine.tapBadge(x, y) }
         // A traffic icon opens its card; a tap anywhere else closes it.
         map.onIncidentTap = { x, y -> !navigating && Directions.place == null && MapIncident.tap(x, y) }
         map.setOnMapLongClickListener { position ->
@@ -789,8 +808,44 @@ abstract class ReaActivity : ComponentActivity() {
 
     private fun onLocationTap() {
         DiagLog.post("location tap state=${locationState.name} granted=${hasLocationPermission()}")
-        if (hasLocationPermission()) centerOnUser()
-        else locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        when {
+            !hasLocationPermission() -> locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            !locationIsOn() -> askForLocation()
+            else -> centerOnUser()
+        }
+    }
+
+    private fun locationIsOn() = getSystemService(LocationManager::class.java).isLocationEnabled
+
+    /** Location button with the phone's location (GPS) switched off, owner 2026-12-24: Google's own window over the app turns it on with one tap.
+     * A phone without Play services, or where that window cannot help, gets Android's location settings instead. Both go on to the position. */
+    private fun askForLocation() {
+        if (askingForLocation) return
+        askingForLocation = true
+        val need = LocationSettingsRequest.Builder().setAlwaysShow(true)   // worded as "location is needed to go on"
+            .addLocationRequest(LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L).build()).build()
+        LocationServices.getSettingsClient(this).checkLocationSettings(need).addOnCompleteListener { answer ->
+            val problem = answer.exception
+            DiagLog.post("location prompt check ok=${answer.isSuccessful} problem=${problem?.javaClass?.simpleName}")
+            when {
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) -> { askingForLocation = false }   // the app was left meanwhile
+                answer.isSuccessful -> { askingForLocation = false; centerOnUser() }
+                problem is ResolvableApiException -> locationSwitchedOn.launch(IntentSenderRequest.Builder(problem.resolution).build())
+                else -> {
+                    askingForLocation = false; centreAfterSettings = true
+                    try { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) } catch (_: ActivityNotFoundException) {
+                        centreAfterSettings = false
+                        Toast.makeText(this, "Android Settings couldn't be opened", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Every position of the blue dot. */
+    private fun onUserFix(loc: Location) {
+        userPositionCache.accept(loc)
+        if (centreOnNextFix) moveTo(loc)
     }
 
     /** The blue location dot; does nothing without the location permission. */
@@ -803,12 +858,8 @@ abstract class ReaActivity : ComponentActivity() {
         val lm = getSystemService(LocationManager::class.java)
         val last = lm.getProviders(true).mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time }
         if (last != null) { moveTo(last); return }
-        DiagLog.post("no last-known location")
-        val provider = lm.getProviders(true).firstOrNull()
-        if (provider == null) { DiagLog.post("no enabled location provider"); return }
-        lm.getCurrentLocation(provider, null, mainExecutor) { loc ->
-            if (loc != null) moveTo(loc) else DiagLog.post("getCurrentLocation returned null provider=$provider")
-        }
+        DiagLog.post("no last-known location: waiting for the dot")
+        centreOnNextFix = true   // the dot asks for a precise position every second
     }
 
     @SuppressLint("MissingPermission")
@@ -825,6 +876,7 @@ abstract class ReaActivity : ComponentActivity() {
     }
 
     private fun moveTo(loc: Location) {
+        centreOnNextFix = false
         userPositionCache.accept(loc)
         DiagLog.post("centre on ${loc.provider} acc=${loc.accuracy}")
         googleMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(loc.latitude, loc.longitude), 15f))
@@ -837,9 +889,10 @@ abstract class ReaActivity : ComponentActivity() {
         super.onResume()
         window.decorView.post { PerfHint.start(window) }
         if (returningFromLocationSettings) { returningFromLocationSettings = false; userPositionCache.refreshPermission() }
+        if (centreAfterSettings) { centreAfterSettings = false; if (locationIsOn()) { userPositionCache.refreshPermission(); centerOnUser() } }
     }
     override fun onPause() { PerfHint.stop(); super.onPause() }
-    override fun onStop() { routeMotion.finish(); userDot.stop(); userPositionCache.stop(); super.onStop(); DiagLog.spill() }
+    override fun onStop() { centreOnNextFix = false; routeMotion.finish(); userDot.stop(); userPositionCache.stop(); super.onStop(); DiagLog.spill() }
     override fun onDestroy() {
         routeMotion.clear()
         weatherDisposed = true

@@ -4,6 +4,10 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 22:22 — Street names no longer slide off their street while you zoom or turn the map: each name stays on its own spot, turns with the street, and fades there.
+- 2026-12-24 22:22 — Zooming in: a street name keeps its place when more detail appears. If a shop or school needs that spot, the name moves a little along the same street instead of going to the other end of the screen.
+- 2026-12-24 22:22 — Public Transport map: bus lines are no longer drawn all at once. Tap a bus badge under a stop's name (like M15) to see that bus. For many buses Apple's map only has the stops, so then its stops are marked.
+- 2026-12-24 22:22 — Location button with location (GPS) switched off: the normal system window asks to turn it on, and then the map goes to where you are.
 - 2026-12-24 21:55 — Navigation: the Back button or gesture now ends the navigation, like End Route. If a card or the turn list is open, Back closes that first.
 - 2026-12-24 21:43 — Less lag close up: a big map piece is now drawn once instead of again for every square of the screen it covers. The map looks the same.
 - 2026-12-24 21:43 — Zooming or panning back is quicker: map pieces that go off screen are kept for 30 seconds instead of being loaded again each time.

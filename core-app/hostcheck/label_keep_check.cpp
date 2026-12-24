@@ -1,0 +1,77 @@
+// Purpose: a street name stays on its street while the map zooms and turns, also while it fades (owner 2026-12-24 "Park av flew off the stree as
+// it fad"), and keeps its place when the next tiles bring the same street in other pieces.
+// Invocation: .github/workflows/build.yml. Contract: the production globe view, roadLetters, nearestOnRoad and moveLabel; the matrix is applied
+// as shaders/label.vert does. Verification: the old way (start of the line + fixed pixels) is measured next to it and must fail.
+#include "globe.hpp"
+#include "label_layout.hpp"
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+using namespace iosmaps::core;
+namespace {
+constexpr double pi = 3.14159265358979323846;
+constexpr float W = 1080, H = 2376, density = 3;
+void require(bool ok, const char* what) { if (!ok) throw std::runtime_error(what); }
+struct At { float x, y; };
+At on(const globe::View& v, double lat, double lon) { At p{}; bool visible = false; globe::project(v, lat, lon, 0, p.x, p.y, visible); return p; }
+globe::View viewAt(double lat, double lon, double zoom, double bearing, double pitch) {
+    return globe::makeView((lon + 180) / 360, .5 - std::asinh(std::tan(lat * pi / 180)) / (2 * pi), zoom, W, H, density, bearing, pitch);
+}
+float offLine(const std::vector<std::array<float, 2>>& line, float x, float y) { return nearestOnRoad(line, x, y).away; }
+}
+int main() {
+    try {
+        // An avenue of 1.2 km in Manhattan, 29 degrees off north, 25 points.
+        std::vector<std::array<double, 2>> street;
+        for (int i = 0; i < 25; ++i) { const double m = -600 + 50 * i;
+            street.push_back({(40.7395 + m * std::cos(.506) / 111050) * pi / 180, (-73.9868 + m * std::sin(.506) / 84400) * pi / 180}); }
+        const auto lineIn = [&](const globe::View& v) { std::vector<std::array<float, 2>> out; for (const auto& p : street) { const At a = on(v, p[0], p[1]); out.push_back({a.x, a.y}); } return out; };
+        const std::vector<float> cuts = {0, 20, 40, 60, 80, 90, 110, 130, 150, 160, 180};   // "PARK AVE S" at 32 pixels
+        float worstOld = 0, worstNew = 0;
+        for (const double pitch : {0., .5}) for (const double turned : {0., .12, -.2}) for (const double zoomed : {0., .35, -.3}) {
+            const auto then = viewAt(40.7395, -73.9868, 15.2, .25, pitch), now = viewAt(40.7392, -73.9865, 15.2 + zoomed, .25 + turned, pitch);
+            const auto before = lineIn(then), after = lineIn(now);
+            std::vector<Letter> letters;
+            require(roadLetters(before, cuts, 1.2f, letters), "the name does not fit its street");
+            const auto& mid = letters[letters.size() / 2];
+            // As VkLabels::layout: the ground under the middle, first and last letter.
+            const auto ground = [&](float x, float y) {
+                std::array<double, 2> out{}; float best = 1e9f;
+                for (std::size_t i = 1; i < before.size(); ++i) {
+                    const float dx = before[i][0] - before[i-1][0], dy = before[i][1] - before[i-1][1];
+                    const float f = std::clamp(((x - before[i-1][0]) * dx + (y - before[i-1][1]) * dy) / (dx * dx + dy * dy), 0.f, 1.f), away = std::hypot(before[i-1][0] + dx * f - x, before[i-1][1] + dy * f - y);
+                    if (away < best) { best = away; out = {street[i-1][0] + (street[i][0] - street[i-1][0]) * f, street[i-1][1] + (street[i][1] - street[i-1][1]) * f}; }
+                }
+                return out;
+            };
+            const auto gm = ground(mid.x, mid.y), ga = ground(letters.front().x, letters.front().y), gb = ground(letters.back().x, letters.back().y);
+            const At m0 = on(then, gm[0], gm[1]), a0 = on(then, ga[0], ga[1]), b0 = on(then, gb[0], gb[1]), m1 = on(now, gm[0], gm[1]), a1 = on(now, ga[0], ga[1]), b1 = on(now, gb[0], gb[1]);
+            const float angle = std::remainder(std::atan2(b1.y - a1.y, b1.x - a1.x) - std::atan2(b0.y - a0.y, b0.x - a0.x), float(2 * pi));
+            const auto move = moveLabel(mid.x, mid.y, m1.x + mid.x - m0.x, m1.y + mid.y - m0.y, angle, W, H, W, H);
+            const At start0 = on(then, street[0][0], street[0][1]), start1 = on(now, street[0][0], street[0][1]);
+            for (const auto& l : letters) {
+                const float cx = l.x / W * 2 - 1, cy = l.y / H * 2 - 1;
+                const float x = (move.m[0] * cx + move.m[1] * cy + move.t[0] + 1) * W / 2, y = (move.m[2] * cx + move.m[3] * cy + move.t[1] + 1) * H / 2;
+                worstNew = std::max(worstNew, offLine(after, x, y));
+                worstOld = std::max(worstOld, offLine(after, l.x + start1.x - start0.x, l.y + start1.y - start0.y));
+            }
+        }
+        std::cout << "letters off their street, worst: " << worstOld << " px pinned to the start of the line, " << worstNew << " px pinned to the name\n";
+        require(worstOld > 30, "the old way no longer shows the fault: this check proves nothing");
+        require(worstNew < 3, "a street name leaves its street while the map zooms or turns");
+        // The same camera changes nothing.
+        const auto same = moveLabel(300, 700, 300, 700, 0, W, H, W, H);
+        require(std::abs(same.m[0] - 1) + std::abs(same.m[1]) + std::abs(same.m[2]) + std::abs(same.m[3] - 1) + std::abs(same.t[0]) + std::abs(same.t[1]) < 1e-4f, "a label moved without a camera change");
+        // The next tiles have the street in other pieces: the name is put back on the same spot, not on the middle of a piece.
+        const std::vector<std::array<float, 2>> whole = {{400, 0}, {300, 2000}}, piece = {{375, 500}, {325, 1500}};
+        std::vector<Letter> first, next;
+        require(roadLetters(whole, cuts, 1.2f, first, .4f), "first place");
+        const auto& was = first[first.size() / 2];
+        const auto spot = nearestOnRoad(piece, was.x, was.y);
+        require(spot.away < 1 && roadLetters(piece, cuts, 1.2f, next, spot.fraction), "the kept place is not on the new piece");
+        const auto& is = next[next.size() / 2];
+        require(std::hypot(is.x - was.x, is.y - was.y) < 25, "the name moved when the tiles changed");
+        std::cout << "street names: stay on the street, turn with it, keep their place over a tile change\n";
+        return 0;
+    } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+}

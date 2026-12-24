@@ -88,7 +88,9 @@ bool placeAt(float x, float y, TappedPlace& out);
 bool incidentAt(float x, float y, TrafficIncident& out);
 // Map Modes > Transit. The train and bus lines a tap at x, y hits, nearest first (transit.hpp linesAt).
 std::vector<TransitLineInfo> transitLinesAt(float x, float y);
-// Highlight one of them by its id, all others turn grey; 0 = none. False = no tile on screen has this line, nothing changed.
+// The lines of the badge under a station name that a tap at x, y hits ("M15").
+std::vector<TransitLineInfo> transitBadgeAt(float x, float y);
+// Highlight one of them by its id, all others turn grey (bus lines are drawn only this way); 0 = none. False = no tile on screen has this line, nothing changed.
 bool selectTransitLine(std::uint64_t muid);
 // mapCamera: {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density, daVinciHere} of
 // the last presented frame (frame id 0 = nothing presented yet). daVinciHere 1 = Apple marks the view centre as a detailed

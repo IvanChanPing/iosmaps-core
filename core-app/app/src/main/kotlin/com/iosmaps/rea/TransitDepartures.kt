@@ -337,12 +337,26 @@ internal object MapLine {
     var picked by mutableStateOf<Line?>(null); private set
     private var ofSheet: Long? = null
 
+    private fun rows(bytes: ByteArray?) = bytes?.toString(Charsets.UTF_8)?.lines().orEmpty().mapNotNull { row ->
+        val f = row.split('\t')
+        if (f.size != 5) null else Line(f[0].toULong().toLong(), f[1].toLong().toInt(), f[2], f[3], f[4])
+    }
+
     fun tap(x: Float, y: Float): Boolean {
-        val hit = com.iosmaps.core.NativeCore.transitLinesAt(x, y)?.toString(Charsets.UTF_8)?.lines().orEmpty().mapNotNull { row ->
-            val f = row.split('\t')
-            if (f.size != 5) null else Line(f[0].toULong().toLong(), f[1].toLong().toInt(), f[2], f[3], f[4])
-        }
+        val hit = rows(com.iosmaps.core.NativeCore.transitLinesAt(x, y))
         if (hit.isEmpty()) { close(); return false }
+        return open(hit)
+    }
+
+    /** A badge under a stop's name ("M15"): that line is drawn on the map and its card opens, in place of an open place card. */
+    fun tapBadge(x: Float, y: Float): Boolean {
+        val hit = rows(com.iosmaps.core.NativeCore.transitBadgeAt(x, y))
+        if (hit.isEmpty()) return false
+        if (PlaceSearch.selectedId != null) PlaceSearch.deselect()
+        return open(hit)
+    }
+
+    private fun open(hit: List<Line>): Boolean {
         MapIncident.close()
         lines = hit
         pick(hit[0])

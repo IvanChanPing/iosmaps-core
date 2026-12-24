@@ -90,6 +90,7 @@ dependencies {
     implementation("io.github.mrsluffy:blur-compose:1.0.1")
     implementation("ch.acra:acra-http:5.14.2")
     implementation("androidx.core:core-ktx:1.18.0")
+    implementation("com.google.android.gms:play-services-location:21.4.0")   // only the system window that turns the phone's location on (ReaActivity.askForLocation)
     implementation("androidx.metrics:metrics-performance:1.0.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.work:work-runtime-ktx:2.9.1")

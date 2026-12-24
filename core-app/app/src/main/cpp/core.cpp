@@ -3762,6 +3762,36 @@ std::vector<TransitLineInfo> transitLinesAt(float x, float y) {
     return out;
 }
 
+std::vector<TransitLineInfo> transitBadgeAt(float x, float y) {
+    const PresentedView v = presentedCopy();
+    const CameraState& c = v.cam;
+    if (!transitOn.load() || satelliteMode.load() || !v.id || !(c.widthPx > 0)) return {};
+    globe::View view;
+    if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
+    float best = 5 * c.density;   // a finger may miss by this much (OURS)
+    std::vector<TransitLineInfo> out;
+    std::lock_guard<std::mutex> l(mutex);
+    const std::vector<std::uint64_t>* lines = nullptr;
+    for (const auto& t : labelTaps) {
+        if (t.badges.empty()) continue;
+        float px = NAN, py = NAN;
+        projectWith(c, v.globe, view, t.lat, t.lon, px, py);
+        if (!std::isfinite(px) || !std::isfinite(py)) continue;
+        for (const auto& b : t.badges) {
+            const float away = std::hypot(std::max({px + b.box[0] - x, x - px - b.box[2], 0.f}), std::max({py + b.box[1] - y, y - py - b.box[3], 0.f}));
+            if (away < best) { best = away; lines = &b.lines; }
+        }
+    }
+    if (lines) for (const auto muid : *lines) for (const auto& t : transitShown) {
+        const auto it = std::find_if(t->lines.begin(), t->lines.end(), [&](const auto& i) { return i.muid == muid; });
+        if (it == t->lines.end()) continue;
+        out.push_back(*it);
+        break;
+    }
+    diag::log("map badge tap x=%.0f y=%.0f lines=%zu '%s'", x, y, out.size(), out.empty() ? "" : out[0].badge.c_str());
+    return out;
+}
+
 bool selectTransitLine(std::uint64_t muid) {
     if (transitLine.load() == muid) return true;
     std::size_t tiles = 0;

@@ -47,6 +47,28 @@ inline bool roadLetters(const std::vector<std::array<float,2>>& path, const std:
     }
     return std::clamp(minDot,0.f,1.f) >= (letters.size() <= 3 ? 0.8f : 0.6f);
 }
+// The point of a road line nearest to (x, y): how far along the line (0..1), how far away, and the line's length, in pixels.
+struct RoadSpot { float fraction=0, away=0, length=0; };
+inline RoadSpot nearestOnRoad(const std::vector<std::array<float,2>>& path,float x,float y) {
+    RoadSpot out;float best=-1,at=0;
+    for(std::size_t i=1;i<path.size();++i){
+        const float dx=path[i][0]-path[i-1][0],dy=path[i][1]-path[i-1][1],len=std::hypot(dx,dy);
+        const float t=len>0?std::clamp(((x-path[i-1][0])*dx+(y-path[i-1][1])*dy)/(len*len),0.f,1.f):0;
+        const float away=std::hypot(path[i-1][0]+dx*t-x,path[i-1][1]+dy*t-y);
+        if(best<0||away<best){best=away;at=out.length+len*t;}
+        out.length+=len;
+    }
+    out.away=best<0?0:best;out.fraction=out.length>0?at/out.length:0;
+    return out;
+}
+// Purpose: draw a label that was laid out for an older picture (pixels ow x oh) in this one (w x h): its anchor goes from (ax, ay) to
+// (bx, by) and it turns by `angle` around it, at the same size. Result: clip = m * old clip + t, m row by row.
+// Invocation: VkLabels::draw for street names on a turned or tilted map. Verification: hostcheck/label_keep_check.cpp.
+struct LabelMove { float m[4], t[2]; };
+inline LabelMove moveLabel(float ax,float ay,float bx,float by,float angle,float ow,float oh,float w,float h) {
+    const float c=std::cos(angle),s=std::sin(angle),x=ow/2-ax,y=oh/2-ay;
+    return {{c*ow/w,-s*oh/w,s*ow/h,c*oh/h},{2*(bx+c*x-s*y)/w-1,2*(by+s*x+c*y)/h-1}};
+}
 class LabelCollision {
     using Box=std::array<float,4>;
     std::vector<Box> boxes_;

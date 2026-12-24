@@ -130,6 +130,8 @@ object NativeCore {
     external fun incidentAt(x: Float, y: Float): ByteArray?
     /** Map Modes > Transit: the train and bus lines under a tap, nearest first, one per row: "id, colour, badge, name, system" with tabs, UTF-8. */
     external fun transitLinesAt(x: Float, y: Float): ByteArray?
+    /** The lines of the badge under a station name that a tap hits ("M15"), same rows; null = no badge there. */
+    external fun transitBadgeAt(x: Float, y: Float): ByteArray?
     /** Highlights that line on the map, all others turn grey; 0 = none. False = no tile on screen has it, nothing changed. */
     external fun selectTransitLine(muid: Long): Boolean
     /** {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last frame. */

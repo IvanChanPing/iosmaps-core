@@ -60,6 +60,7 @@ struct PreparedLabel {
     std::vector<TextVariant> variants;
     std::shared_ptr<const Word> artwork;
     std::vector<std::shared_ptr<const Word>> signs,row;   // station signs side by side, and the badges under the name (mesh.hpp StationSign)
+    std::vector<std::uint8_t> rowOf;   // which badge of StationSign::row each of `row` is
     float minZoom=0,endZoom=252;
     std::array<float,2> captionOffset{};
     int resolvedStyle=-1;

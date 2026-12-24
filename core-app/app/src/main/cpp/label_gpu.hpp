@@ -24,7 +24,9 @@
 #include <memory>
 namespace iosmaps::core {
 // A label the user can tap (icons with their names, station names): anchor in degrees, box in pixels around it.
-struct LabelTap { double lat=0,lon=0;std::array<float,4> box{};std::string name;std::uint64_t place=0; };
+struct LabelTap { double lat=0,lon=0;std::array<float,4> box{};std::string name;std::uint64_t place=0;
+    struct Badge { std::array<float,4> box{};std::vector<std::uint64_t> lines; };   // a line's badge under a station name, and the lines it stands for
+    std::vector<Badge> badges; };
 class VkLabels {
 public:
     std::vector<LabelTap> taps() const;   // render thread; the labels shown now
@@ -82,8 +84,12 @@ private:
     // lat/lon through the current globe view every frame (+ offX/offY, the anchor's screen offset from that point at
     // layout) instead of moving the label by flat-Mercator camera deltas, and skips it behind the horizon
     // (MapLibre projection.ts: anchors projected from tile units every frame; collision_index.ts: occluded = unplaceable).
+    // Street names on the globe path (a turned or tilted map): where the first and the last letter are on the ground (radians) and the screen
+    // direction from one to the other when the name was laid out; draw() turns the name with its street.
+    struct RoadEnds { double lat[2]{},lon[2]{};float angle=0;bool set=false; };
     struct Unit { LabelFade fade;bool wanted=false,inheritTile=false;CameraState camera;TileKey family;std::uint64_t revision=0;float tileAlpha=1,anchorX=0,anchorY=0;std::vector<unsigned> quads;
-        std::vector<std::string> images;unsigned kind=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{}; };   // h: raised ground metres (3D-button view)
+        std::vector<std::string> images;unsigned kind=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{};   // h: raised ground metres (3D-button view)
+        RoadEnds ends;std::vector<LabelTap::Badge> badges; };
     std::array<QuadSlot,4096> quads_{};
     FreeLabelSlots<4096> freeSlots_; // rebuilt from quads_.used once per layout; preserves lowest-index allocation
     std::map<std::string,Unit> units_;
@@ -104,12 +110,17 @@ private:
     // worst 22 ms): layout runs on layoutThread_ from a LayoutJob snapshot; prepare() only submits jobs and commits results.
     struct LayoutQuad { float x[4],y[4],u0,u1,v0,v1;const Word* image;float edge; };
     struct PlannedUnit { std::string identity;unsigned kind=0;std::uint32_t fill=0,halo=0;TileKey family;std::uint64_t revision=0;float opacity=1;
-        float anchorX=0,anchorY=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{};std::vector<LayoutQuad> quads;
+        float anchorX=0,anchorY=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{};RoadEnds ends;std::vector<LabelTap::Badge> badges;std::vector<LayoutQuad> quads;
         std::shared_ptr<const LabelData> text; };
     struct LayoutJob { std::uint64_t frame=0,generation=0;std::vector<Tile> tiles;CameraState camera;bool globeOn=false;globe::View globeView{};
         std::vector<Elevation> elevation;float elevationLift=0; };
     struct LayoutResult { std::uint64_t generation=0;CameraState camera;std::vector<PlannedUnit> units;
         std::vector<std::shared_ptr<GlyphCell>> held;std::size_t pending=0,alternates=0;double ms=0; };
+    // Street names keep their place on the ground (owner 2026-12-24 "Loo at park av"): the last place of every name on screen (world 0..1),
+    // so that new tiles or a new zoom step continue it there instead of on another piece of the road. Worker thread only.
+    struct RoadKeep { double x=0,y=0;std::string identity,natural;std::uint32_t type=0,fill=0,halo=0;std::uint64_t layout=0;float px=0,py=0; };
+    std::unordered_map<std::string,RoadKeep> roadKeeps_;
+    std::uint64_t layoutCount_=0;std::size_t roadsKept_=0,roadsSlid_=0;
     void layout(LayoutJob& job,LayoutResult& out);   // worker thread only
     bool commit(VkCommandBuffer,unsigned,std::uint64_t,LayoutResult&,FrameClock&,FadeTotals&,Stats&,std::string&);   // render thread
     void layoutLoop();

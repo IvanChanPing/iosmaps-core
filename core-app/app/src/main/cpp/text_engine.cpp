@@ -504,7 +504,7 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             for(const auto system:sign.systems)if(auto w=signWord(system,sign.size[std::size_t(zoom)]))dest.signs.push_back(std::move(w));
             // No system with a sign: the map's own station icon (OURS; rail 24, bus 127, tram 185, metro 188).
             if(dest.signs.empty()){const auto m=sign.mode;if(auto w=retain(m/100==1?24:m/100==2||m/100==7?127:m/100==9?185:188,1,"",1))dest.signs.push_back(std::move(w));}
-            for(const auto& badge:sign.row)if(auto w=rowWord(badge,density))dest.row.push_back(std::move(w));}
+            for(std::size_t b=0;b<sign.row.size();++b)if(auto w=rowWord(sign.row[b],density)){dest.row.push_back(std::move(w));dest.rowOf.push_back(std::uint8_t(b));}}
         if(source.text.empty())continue;
         dest.minZoom=source.minZoom;
         if(!source.point){

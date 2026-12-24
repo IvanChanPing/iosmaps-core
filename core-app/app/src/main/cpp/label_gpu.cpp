@@ -281,7 +281,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     const auto width=unsigned(camera.widthPx),height=unsigned(camera.heightPx);
     out.generation=job.generation;out.camera=camera;
     if(!width||!height)return;
-    if(job.generation!=candidateGeneration_){candidateGeneration_=job.generation;candidates_.clear();candidateSources_.clear();candidateTexts_.clear();}
+    if(job.generation!=candidateGeneration_){candidateGeneration_=job.generation;candidates_.clear();candidateSources_.clear();candidateTexts_.clear();roadKeeps_.clear();}
     auto useGlyph=[&](const std::string& key,const Word& run,const PositionedGlyph& glyph,int bucket){
         std::lock_guard<std::mutex> lock(glyphMutex_);return glyphs_.use(key,frame,[&]{return requestGlyph(run,glyph,bucket);});};
     std::size_t plannedQuads=0;
@@ -302,6 +302,38 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             return std::make_tuple(r&&r->ranks?r->ranks->priority[zoom]:0xffffffffu,r?r->minZoom:252.f,r&&r->ranks?r->ranks->tie[zoom]:0.f,c.tile,c.index);};
         std::sort(candidates_.begin(),candidates_.end(),[&](const Candidate& a,const Candidate& b){return key(a)<key(b);});}
     LabelCollision collision;collision.reset(12*density,int(width),int(height));
+    // Street names keep their place (label_gpu.hpp RoadKeep): where each name of the last layouts is on this picture; gone when off screen or
+    // not placed for 60 layouts. Among equally ranked pieces of that street the one nearest to that place goes first.
+    // Been/Daiches/Yap 2006: a name's place changes continuously; MapLibre CrossTileSymbolIndex: same text, same spot = same name.
+    constexpr double pi=3.14159265358979323846;
+    const auto latOf=[](double y){return 2*std::atan(std::exp(pi*(1-2*y)))-pi/2;};
+    const auto worldOf=[](const Tile& t,double qx,double qy){const double n=std::ldexp(1.0,t.source.z);
+        return std::array<double,2>{(t.source.x+qx/32767.0*t.quant[0]+t.quant[2])/n,(t.source.y+1-(qy/32767.0*t.quant[1]+t.quant[3]))/n};};
+    ++layoutCount_;
+    for(auto it=roadKeeps_.begin();it!=roadKeeps_.end();){auto& k=it->second;bool on=true;
+        if(job.globeOn)globe::project(job.globeView,latOf(k.y),2*pi*k.x-pi,0,k.px,k.py,on);
+        else{k.px=float((k.x-camera.cx)*camera.pixelsPerWorld()+width/2.);k.py=float((k.y-camera.cy)*camera.pixelsPerWorld()*camera.groundCos()+height/2.);}
+        on=on&&k.px>=0&&k.py>=0&&k.px<float(width)&&k.py<float(height)&&layoutCount_-k.layout<=60;
+        if(on)++it;else it=roadKeeps_.erase(it);}
+    std::vector<Candidate> nearestFirst;
+    if(!roadKeeps_.empty()){
+        struct Piece { double away;std::size_t slot; };
+        std::map<std::tuple<const RoadKeep*,std::uint32_t,float,float>,std::vector<Piece>> streets;
+        for(std::size_t i=0;i<candidates_.size();++i){const auto& c=candidates_[i];const auto& t=tiles[c.tile];const auto& source=t.style->labels[c.index];
+            if(source.point||source.isShield||!t.text||c.index>=t.text->labels.size()||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size())continue;
+            const auto keep=roadKeeps_.find(source.text);if(keep==roadKeeps_.end())continue;
+            const auto& r=t.text->labels[c.index];double best=1e9;std::array<double,2> last{};
+            for(unsigned j=0;j<source.path.count;++j){const auto p=t.style->labelPoints[source.path.start+j];const auto w=worldOf(t,p.x,p.y);
+                if(j){const double dx=w[0]-last[0],dy=w[1]-last[1],len=dx*dx+dy*dy;
+                    const double f=len>0?std::clamp(((keep->second.x-last[0])*dx+(keep->second.y-last[1])*dy)/len,0.0,1.0):0;
+                    best=std::min(best,std::hypot(last[0]+dx*f-keep->second.x,last[1]+dy*f-keep->second.y));}
+                last=w;}
+            streets[{&keep->second,r.ranks?r.ranks->priority[zoom]:0xffffffffu,r.minZoom,r.ranks?r.ranks->tie[zoom]:0.f}].push_back({best,i});}
+        nearestFirst=candidates_;
+        for(auto& [key,pieces]:streets){if(pieces.size()<2)continue;auto byPlace=pieces;
+            std::stable_sort(byPlace.begin(),byPlace.end(),[](const Piece& a,const Piece& b){return a.away<b.away;});
+            for(std::size_t i=0;i<pieces.size();++i)nearestFirst[pieces[i].slot]=candidates_[byPlace[i].slot];}
+    }
     using Quad=LayoutQuad;
     auto rect=[](float x,float y,float w,float h,const Word* image,float edge){return Quad{{x,x+w,x+w,x},{y,y,y+h,y+h},0,float(image->width),0,float(image->height),image,edge};};
     std::set<std::string> seen;
@@ -315,10 +347,11 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     std::vector<Quad> quads;
     std::vector<std::shared_ptr<GlyphCell>> held;
     Word tracked; // reuse interpolation vector capacity across candidates in this layout
-    for(const auto& candidate:candidates_){const auto& t=tiles[candidate.tile];if(!t.text)continue;
+    std::vector<LabelTap::Badge> badgeBoxes;
+    for(const auto& candidate:nearestFirst.empty()?candidates_:nearestFirst){const auto& t=tiles[candidate.tile];if(!t.text)continue;
         const auto& source=t.style->labels[candidate.index];const auto& ready=t.text->labels[candidate.index];
         tracked.cuts.clear();tracked.glyphs.clear();
-        path.clear();letters.clear();quads.clear();held.clear();
+        path.clear();letters.clear();quads.clear();held.clear();badgeBoxes.clear();
         if(float(zoom)<std::max(float(source.minZoom),ready.minZoom)||float(zoom)>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;
         path.reserve(source.path.count);
         bool hidden=false;double firstLat=0,firstLon=0;
@@ -379,9 +412,27 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         if(source.isShield&&artwork&&run)scale=std::min(scale,std::min(
             std::max(1.f,artwork->width*density/2-4*density)/run->advance,
             std::max(1.f,artwork->height*density/2-2*density)/run->lineHeight));
-        if(run&&!source.point&&!source.isShield){
+        const bool road=run&&!source.point&&!source.isShield;
+        const RoadKeep* keep=nullptr;
+        if(road){
             if(run->lines!=1)continue; // a multi-paragraph caption cannot be laid along a single road baseline
-            if(!roadLetters(path,run->cuts,scale,letters))continue;
+            if(const auto kept=roadKeeps_.find(source.text);kept!=roadKeeps_.end()&&kept->second.type==source.type&&kept->second.layout!=layoutCount_)keep=&kept->second;
+            bool fits=false;
+            // The place it had; when something ranked higher is there now, up to one and a half names along the same street (OURS: 12 points
+            // is how far two tile sets may differ in where a road lies).
+            if(keep){const auto spot=nearestOnRoad(path,keep->px,keep->py);
+                const float half=spot.length>0?run->cuts.back()*scale/2/spot.length+1e-4f:1,radius=run->lineHeight*scale/2;
+                if(spot.away<=12*density&&half<.5f){const float middle=std::clamp(spot.fraction,half,1-half);
+                    for(const int step:{0,1,-1,2,-2,3,-3}){const float at=middle+step*half;
+                        if(at<half||at>1-half||!roadLetters(path,run->cuts,scale,letters,at))continue;
+                        const auto& mid=letters[letters.size()/2];
+                        if(mid.x<t.clip[0]||mid.y<t.clip[1]||mid.x>=t.clip[2]||mid.y>=t.clip[3])continue;
+                        std::array<float,4> box={mid.x,mid.y,mid.x,mid.y};
+                        for(const auto& l:letters)box={std::min(box[0],l.x-radius),std::min(box[1],l.y-radius),std::max(box[2],l.x+radius),std::max(box[3],l.y+radius)};
+                        if(collision.overlaps(box))continue;
+                        fits=true;++(step?roadsSlid_:roadsKept_);break;}
+                }}
+            if(!fits&&!roadLetters(path,run->cuts,scale,letters))continue;
             anchorX=letters[letters.size()/2].x;anchorY=letters[letters.size()/2].y;
         }
         if(anchorX<t.clip[0]||anchorY+lift<t.clip[1]||anchorX>=t.clip[2]||anchorY+lift>=t.clip[3])continue;
@@ -390,7 +441,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         if(seen.count(displayIdentity))continue;
         // A shared word is not a label identity: two branches of the same business must not teleport one
         // retained unit between anchors. Immutable source/candidate identity survives identical reuploads.
-        const std::string identity=displayIdentity+"@"+std::to_string(t.source.z)+"/"+std::to_string(t.source.x)+"/"+
+        const std::string natural=displayIdentity+"@"+std::to_string(t.source.z)+"/"+std::to_string(t.source.x)+"/"+
             std::to_string(t.source.y)+":"+std::to_string(t.style->kind)+":"+std::to_string(t.revision)+":"+std::to_string(candidate.index);
         bool pending=false;
         if(artwork){const float s=density/2;quads.push_back(rect(anchorX-artwork->width*s/2,anchorY-artwork->height*s/2,artwork->width*s,artwork->height*s,artwork,.5f));}
@@ -426,7 +477,10 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 const auto put=[&](const Word& w,float centreX,float centreY){const float s=density/w.raster;
                     quads.push_back(rect(centreX-w.width*s/2,centreY-w.height*s/2,w.width*s,w.height*s,&w,.5f));};
                 float x=anchorX-signW/2;for(const auto& w:ready.signs){put(*w,x+wide(*w)/2,anchorY);x+=wide(*w)+between;}
-                x=rowX;for(const auto& w:ready.row){put(*w,x+wide(*w)/2,rowY+rowH/2);x+=wide(*w)+between;}
+                x=rowX;for(std::size_t b=0;b<ready.row.size();++b){const auto& w=ready.row[b];put(*w,x+wide(*w)/2,rowY+rowH/2);
+                    if(b<ready.rowOf.size()&&ready.rowOf[b]<source.sign->row.size())
+                        badgeBoxes.push_back({{x-anchorX,rowY-anchorY,x+wide(*w)-anchorX,rowY+rowH-anchorY},source.sign->row[ready.rowOf[b]].lines});
+                    x+=wide(*w)+between;}
             }
             // Purpose: place POI names beside the visible badge rather than outside its transparent shadow crop.
             // Invocation: non-shield artwork caption layout; CoreArtwork.measure supplies advance=visible diameter at2x.
@@ -506,12 +560,36 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 bounds[0]=std::min(bounds[0],x);bounds[1]=std::min(bounds[1],y);bounds[2]=std::max(bounds[2],x);bounds[3]=std::max(bounds[3],y);}}
         if(bounds[0]>bounds[2]||bounds[1]>bounds[3])continue;
         if(!collision.admit(bounds))continue;
-        PlannedUnit planned;planned.identity=identity;planned.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
+        // The same name at the same spot in the same look goes on without a fade when the tile under it is replaced.
+        // One that slides to a free spot is a new label: it fades in there while the old one fades out, never jumps.
+        const float moved=keep?std::hypot(anchorX-keep->px,anchorY-keep->py):0;
+        const bool goesOn=keep&&(keep->natural==natural?moved<=12*density:keep->fill==look.fill&&keep->halo==look.halo&&moved<=1.5f*density);
+        PlannedUnit planned;planned.identity=goesOn?keep->identity:keep?natural+"#"+std::to_string(layoutCount_):natural;planned.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
         planned.fill=look.fill;planned.halo=look.halo;planned.family=t.family;planned.revision=t.revision;planned.opacity=t.opacity;
         planned.anchorX=anchorX;planned.anchorY=anchorY;planned.globe=t.globe!=nullptr;
         if(planned.globe){planned.lat=firstLat;planned.lon=firstLon;planned.h=groundH;planned.offX=anchorX-path[0][0];planned.offY=anchorY-path[0][1];}
+        // Names and signs along a road: their own spot on the line, not its start (they slid off the street while zooming, owner 2026-12-24).
+        if(!source.point){
+            const auto ground=[&](float x,float y){float best=-1;std::array<double,2> out{};
+                for(std::size_t i=1;i<path.size();++i){const float dx=path[i][0]-path[i-1][0],dy=path[i][1]-path[i-1][1],len=dx*dx+dy*dy;
+                    const float f=len>0?std::clamp(((x-path[i-1][0])*dx+(y-path[i-1][1])*dy)/len,0.f,1.f):0,away=std::hypot(path[i-1][0]+dx*f-x,path[i-1][1]+dy*f-y);
+                    if(best>=0&&away>=best)continue;
+                    best=away;const auto a=t.style->labelPoints[source.path.start+i-1],b=t.style->labelPoints[source.path.start+i];
+                    out=worldOf(t,a.x+(double(b.x)-a.x)*f,a.y+(double(b.y)-a.y)*f);}
+                return out;};
+            const auto at=ground(anchorX,anchorY);
+            if(planned.globe&&path.size()>1){float px=0,py=0;bool on=false;
+                planned.lat=latOf(at[1]);planned.lon=2*pi*at[0]-pi;planned.h=0;
+                globe::project(*t.globe,planned.lat,planned.lon,0,px,py,on);planned.offX=anchorX-px;planned.offY=anchorY-py;
+                if(road&&letters.size()>1){float ex[2],ey[2];
+                    for(int e=0;e<2;++e){const auto& l=e?letters.back():letters.front();const auto w=ground(l.x,l.y);
+                        planned.ends.lat[e]=latOf(w[1]);planned.ends.lon[e]=2*pi*w[0]-pi;globe::project(*t.globe,planned.ends.lat[e],planned.ends.lon[e],0,ex[e],ey[e],on);}
+                    planned.ends.set=std::hypot(ex[1]-ex[0],ey[1]-ey[0])>1;planned.ends.angle=std::atan2(ey[1]-ey[0],ex[1]-ex[0]);}}
+            if(road&&path.size()>1)roadKeeps_[source.text]={at[0],at[1],planned.identity,natural,source.type,look.fill,look.halo,layoutCount_,anchorX,anchorY};
+        }
         if(planned.kind==2||source.place){planned.name=source.text;planned.place=source.place;   // these answer a tap
             planned.box={bounds[0]-anchorX,bounds[1]-anchorY,bounds[2]-anchorX,bounds[3]-anchorY};}
+        planned.badges=badgeBoxes;
         planned.quads.assign(quads.begin(),quads.end());planned.text=t.text;
         out.held.insert(out.held.end(),held.begin(),held.end());plannedQuads+=quads.size();
         seen.insert(displayIdentity);
@@ -526,6 +604,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 scale*32,look.fill,look.halo,ready.looks?ready.looks->haloWidth[zoom]:0,look.font,look.stretch,artwork?artwork->advance/2:0,artwork?artwork->advance*density/2:0,source.isShield?12:std::clamp(int(std::floor(look.height)),7,23));
         out.units.push_back(std::move(planned));
     }
+    if(layoutCount_%240==0){diag::log("street names in 240 layouts: kept=%zu slid=%zu known=%zu",roadsKept_,roadsSlid_,roadKeeps_.size());roadsKept_=roadsSlid_=0;}
 }
 // Item 7: render-thread commit of a worker layout. Same admission as the former single-thread pass: atlas upload,
 // free-slot check, unit create/refresh with the layout camera, then units the layout did not place fade out.
@@ -555,7 +634,7 @@ bool VkLabels::commit(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,Layo
         unit.wanted=true;unit.camera=result.camera;unit.anchorX=planned.anchorX;unit.anchorY=planned.anchorY;unit.images.clear();
         unit.globe=planned.globe;
         if(unit.globe){unit.lat=planned.lat;unit.lon=planned.lon;unit.h=planned.h;unit.offX=planned.offX;unit.offY=planned.offY;}
-        unit.kind=planned.kind;unit.name=planned.name;unit.place=planned.place;unit.box=planned.box;
+        unit.kind=planned.kind;unit.name=planned.name;unit.place=planned.place;unit.box=planned.box;unit.ends=planned.ends;unit.badges=planned.badges;
         while(unit.quads.size()>planned.quads.size()){const auto i=unit.quads.back();quads_[i].used=false;freeSlots_.release(i);unit.quads.pop_back();}
         while(unit.quads.size()<planned.quads.size()){const auto i=freeSlots_.take();quads_[i].used=true;quads_[i].dirty=3;unit.quads.push_back(i);}
         for(std::size_t i=0;i<planned.quads.size();++i){const auto& q=planned.quads[i];const auto& r=regions[i];const auto index=unit.quads[i];auto& dest=quads_[index];
@@ -618,7 +697,7 @@ std::vector<LabelTap> VkLabels::taps()const{
     constexpr double pi=3.14159265358979323846;
     std::vector<LabelTap> out;
     for(const auto& [key,unit]:units_){if(!unit.wanted||(unit.kind!=2&&!unit.place)||unit.camera.widthPx<=0)continue;
-        LabelTap t;t.box=unit.box;t.name=unit.name;t.place=unit.place;
+        LabelTap t;t.box=unit.box;t.name=unit.name;t.place=unit.place;t.badges=unit.badges;
         if(unit.globe){t.lat=unit.lat*180/pi;t.lon=unit.lon*180/pi;}
         else{const auto& c=unit.camera;   // as draw(): the anchor's place on the map
             const double x=c.cx+(unit.anchorX-c.widthPx/2)/c.pixelsPerWorld(),y=c.cy+(unit.anchorY-c.heightPx/2)/(c.pixelsPerWorld()*c.groundCos());
@@ -647,7 +726,7 @@ void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],St
         vkCmdDrawIndexed(cmd,pending.count,1,pending.first,0,0);++stats.drawCalls;hasPending=false;};
     for(const auto& [key,unit]:units_){const float alpha=unit.fade.alpha*unit.tileAlpha;if(alpha<=0)continue;
         const auto& old=unit.camera;
-        double anchorX,anchorY;
+        double anchorX,anchorY;float turn=0;
         if(unit.globe){
             // Globe: re-project the label's own latitude/longitude through this frame's globe view (flat camera deltas
             // are wrong on a sphere); behind the horizon or after leaving the globe it is not drawn.
@@ -655,6 +734,11 @@ void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],St
             float px=0,py=0;bool visible=false;globe::project(globeView_,unit.lat,unit.lon,unit.h,px,py,visible);
             if(!visible)continue;
             anchorX=px+unit.offX;anchorY=py+unit.offY;
+            if(unit.ends.set){float ex[2],ey[2];bool on=false;
+                for(int e=0;e<2;++e)globe::project(globeView_,unit.ends.lat[e],unit.ends.lon[e],0,ex[e],ey[e],on);
+                const float dx=ex[1]-ex[0],dy=ey[1]-ey[0];
+                if(std::isfinite(dx)&&std::isfinite(dy)&&std::hypot(dx,dy)>1)turn=std::remainder(std::atan2(dy,dx)-unit.ends.angle,2*3.14159265f);
+                if(std::abs(turn)<1e-4f)turn=0;}
         } else {
             const double worldX=old.cx+(unit.anchorX-old.widthPx/2)/old.pixelsPerWorld();
             const double worldY=old.cy+(unit.anchorY-old.heightPx/2)/(old.pixelsPerWorld()*old.groundCos());
@@ -672,6 +756,13 @@ void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],St
         if(old.cx==camera_.cx&&old.cy==camera_.cy&&old.zoom==camera_.zoom&&old.density==camera_.density&&
            old.widthPx==camera_.widthPx&&old.heightPx==camera_.heightPx&&old.oblique==camera_.oblique&&old.pitch==camera_.pitch&&old.bearing==camera_.bearing)
             base.retained[2]=base.retained[3]=0;
+        // Turned with its street: the shader does rotation * (retained.xy * clip + retained.zw), so the turn goes into the matrix.
+        if(turn!=0){const auto move=moveLabel(unit.anchorX,unit.anchorY,float(anchorX),float(anchorY),turn,old.widthPx,old.heightPx,camera_.widthPx,camera_.heightPx);
+            const auto& m=move.m;const float det=m[0]*m[3]-m[1]*m[2];
+            base.rotation[0]=rotation[0]*m[0]+rotation[1]*m[2];base.rotation[1]=rotation[0]*m[1]+rotation[1]*m[3];
+            base.rotation[2]=rotation[2]*m[0]+rotation[3]*m[2];base.rotation[3]=rotation[2]*m[1]+rotation[3]*m[3];
+            base.retained[0]=base.retained[1]=1;
+            base.retained[2]=(m[3]*move.t[0]-m[1]*move.t[1])/det;base.retained[3]=(m[0]*move.t[1]-m[2]*move.t[0])/det;}
         stats.submittedQuads+=unit.quads.size();
         drawLabelRanges(unit.quads,[&](unsigned index)->const Batch&{return quads_[index].batch;},[&](const Batch& b){
             Push push=base;rgba(b.fill,push.fill);rgba(b.halo,push.halo);push.sdf[0]=b.haloEdge;

@@ -254,9 +254,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_placeAt
     return out;
 }
 // transitLinesAt(x, y): one line of text per train or bus line, "id\tcolour\tbadge\tname\tsystem" in UTF-8, or null.
-extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_transitLinesAt(JNIEnv* env, jobject, jfloat x, jfloat y) {
+static jbyteArray lineRows(JNIEnv* env, const std::vector<iosmaps::core::TransitLineInfo>& lines) {
     std::string s;
-    for (const auto& l : iosmaps::core::transitLinesAt(x, y)) {
+    for (const auto& l : lines) {
         s += std::to_string(l.muid) + '\t' + std::to_string(l.argb);
         for (const auto* t : {&l.badge, &l.name, &l.system}) { s += '\t'; for (const char c : *t) s += c == '\t' || c == '\n' ? ' ' : c; }
         s += '\n';
@@ -266,6 +266,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_transit
     if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(s.size()), reinterpret_cast<const jbyte*>(s.data()));
     return out;
 }
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_transitLinesAt(JNIEnv* env, jobject, jfloat x, jfloat y) { return lineRows(env, iosmaps::core::transitLinesAt(x, y)); }
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_transitBadgeAt(JNIEnv* env, jobject, jfloat x, jfloat y) { return lineRows(env, iosmaps::core::transitBadgeAt(x, y)); }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_iosmaps_core_NativeCore_selectTransitLine(JNIEnv*, jobject, jlong muid) {
     return iosmaps::core::selectTransitLine(static_cast<std::uint64_t>(muid)) ? JNI_TRUE : JNI_FALSE;
 }
