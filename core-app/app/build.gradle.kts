@@ -91,6 +91,9 @@ dependencies {
     implementation("ch.acra:acra-http:5.14.2")
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("com.google.android.gms:play-services-location:21.4.0")   // only the system window that turns the phone's location on (ReaActivity.askForLocation)
+    constraints {
+        implementation("androidx.fragment:fragment:1.9.2") { because("play-services-location brings 1.1.0, which breaks the answers of permission and system windows (androidx.activity asks for 1.3.0 or later)") }
+    }
     implementation("androidx.metrics:metrics-performance:1.0.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
