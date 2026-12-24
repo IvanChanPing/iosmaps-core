@@ -21,7 +21,7 @@ import org.acra.sender.HttpSender
 class IosMapsApp : Application() {
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
-        initAcra {
+        if (BuildConfig.BOX_BASE.isNotEmpty()) initAcra {
             reportFormat = StringFormat.JSON
             httpSender {
                 uri = BuildConfig.BOX_BASE + "/imelog/iosmaps-crash"

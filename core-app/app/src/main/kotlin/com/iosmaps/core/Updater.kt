@@ -41,7 +41,7 @@ class UpdateFileProvider : FileProvider()
  *  - Update downloads iosmaps-core.apk (same fixed signing key) to cache/updates, checks its size and SHA-256 against the
  *    release, then opens Android's installer. If "Install unknown apps" is off for this app, that setting opens first and
  *    the install continues when the user comes back. The file is deleted once that build (or a newer one) is running.
- *  - Local and emulator builds (BUILD_NUMBER 0) never check. Off switch: Profile > Preferences > App > "Check for updates".
+ *  - Local and emulator builds (BUILD_NUMBER 0) and the owner's version with logs never check. Off switch: Profile > Preferences > App > "Check for updates".
  * Logs "update ..." (NativeCore.log, auto-uploaded). State is main-thread only. Status: phone UNVERIFIED.
  */
 object Updater {
@@ -74,7 +74,7 @@ object Updater {
     fun onOpen(a: Activity) {
         // Back from Android's "Install unknown apps" page with permission granted: continue the waiting install.
         pending?.let { f -> if (a.packageManager.canRequestPackageInstalls()) { pending = null; install(a, f) } }
-        if (BuildConfig.BUILD_NUMBER <= 0) return
+        if (BuildConfig.BUILD_NUMBER <= 0 || BuildConfig.DIAG) return   // the version with logs would be replaced by the public one, which has none
         val clean = pending == null && progress == null   // never delete a file that is downloading or waiting to install
         val now = SystemClock.elapsedRealtime()
         val due = lastCheck == 0L || now - lastCheck >= EVERY_MS

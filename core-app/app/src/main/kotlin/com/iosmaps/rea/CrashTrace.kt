@@ -120,7 +120,7 @@ internal object CrashTrace {
                     if (System.currentTimeMillis() - it.timestamp < 10 * 60_000L) surfaceBlocked = true
                 }
             }
-            if (Build.VERSION.SDK_INT >= 31) {
+            if (Build.VERSION.SDK_INT >= 31 && BuildConfig.BOX_BASE.isNotEmpty()) {
                 val app = ctx.applicationContext
                 thread(name = "native-report-capture") {
                     try { queueNativeReports(app, exits) }

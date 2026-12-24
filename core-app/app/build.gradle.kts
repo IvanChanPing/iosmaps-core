@@ -10,7 +10,9 @@ plugins {
 
 // Log upload: the CI secret NATIVE_TEST_DIAGNOSTIC_URL is the old app's collector address (.../iosmaps-renderer-perf); this app
 // posts to the same collector under its own path (.../iosmaps-core). Empty = logcat only.
-val diagBase = providers.environmentVariable("NATIVE_TEST_DIAGNOSTIC_URL").orElse("").get()
+// -PnoLogs = the public release (owner 2026-12-24 "The main should have no logs"): no collector address in the APK, all logging off.
+val noLogs = providers.gradleProperty("noLogs").isPresent
+val diagBase = if (noLogs) "" else providers.environmentVariable("NATIVE_TEST_DIAGNOSTIC_URL").orElse("").get()
 require(diagBase.isEmpty() || diagBase.matches(Regex("https://[A-Za-z0-9._:/-]+")))
 val diagUrl = if (diagBase.isEmpty()) "" else diagBase.substringBeforeLast('/') + "/iosmaps-core"
 val buildId = providers.environmentVariable("GITHUB_SHA").orElse("local").get().take(12)
@@ -43,7 +45,7 @@ android {
         buildConfigField("int", "BUILD_NUMBER", "$buildNumber")   // release number for Updater.kt; 0 = never checks
         buildConfigField("String", "BOX_BASE", "\"$boxBase\"")
         buildConfigField("String", "NAV_TTS_TOKEN", "\"$navTtsToken\"")
-        buildConfigField("boolean", "DIAG", (project.findProperty("iosmapsDiag")?.toString() ?: "true"))   // REA DiagLog switch
+        buildConfigField("boolean", "DIAG", if (noLogs) "false" else (project.findProperty("iosmapsDiag")?.toString() ?: "true"))   // REA DiagLog switch
         // CI scenario 3 drives real pan / pinch gestures through UiAutomator (adb input has no multi-touch).
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }

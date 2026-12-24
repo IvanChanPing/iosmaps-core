@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 11:15 — The app no longer writes or sends any logs.
 - 2026-12-24 03:33 — Navigation camera: at a lane change the view drops low behind the car, almost flat over the road, as on iOS. In slow traffic on a highway it pulls out to show where the jam ends. Turns that follow each other closely are shown together.
 - 2026-12-24 03:02 — Location dot: when the phone gets no new location for 20 seconds, the dot turns grey, stops pulsing and loses its compass wedge, as on iOS. It turns blue again with the next location.
 - 2026-12-24 02:49 — Traffic: tap an accident, roadwork or closure icon to open a small card. It says what it is, on which street, and Apple's details with the time of the last update when there are any. Tap elsewhere, X or Back closes it.

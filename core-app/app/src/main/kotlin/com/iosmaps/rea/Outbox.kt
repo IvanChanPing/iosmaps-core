@@ -38,6 +38,7 @@ internal object Outbox {
      * Contract: fallback copies go to app-private staging, fsync, then atomic rename; errors retain src.
      * Verification: Kotlin syntax/source review; device delivery pending an authorized build. */
     fun add(c: Context, src: File, name: String) {
+        if (BuildConfig.BOX_BASE.isEmpty()) { src.delete(); return }   // no collector in this build: nothing is kept
         val dst = File(dir(c), name)
         require(name.matches(Regex("[A-Za-z0-9._-]{1,128}"))) { "invalid outbox name" }
         if (!src.renameTo(dst)) {
@@ -96,6 +97,7 @@ internal object Outbox {
 class OutboxWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         val files = Outbox.dir(applicationContext).listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: return Result.success()
+        if (BuildConfig.BOX_BASE.isEmpty()) { files.forEach { it.delete() }; return Result.success() }   // left by an earlier version with logs
         var retry = false
         for (f in files) {
             val (ok, info) = try { Outbox.send(f) } catch (t: Throwable) { false to "${t.javaClass.simpleName} ${t.message}" }

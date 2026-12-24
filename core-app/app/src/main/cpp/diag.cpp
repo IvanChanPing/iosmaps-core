@@ -2,6 +2,7 @@
 #include "diag.hpp"
 #include "net.hpp"
 #include <android/log.h>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
@@ -18,6 +19,7 @@ std::condition_variable wake;
 std::deque<std::string> queue;
 std::string url, device, build;
 bool started = false;
+std::atomic<bool> off{false};   // the public release: nothing is written or sent
 unsigned long long droppedLines = 0, failedPostCount = 0;   // guarded by mutex
 
 void uploader() {
@@ -43,11 +45,13 @@ void uploader() {
 void start(const std::string& u, const std::string& d, const std::string& b) {
     std::lock_guard<std::mutex> lock(mutex);
     if (started) return;
-    started = true; url = u; device = d; build = b;
+    started = true; device = d; build = b;
+    if (u == "off") off = true; else url = u;
     if (!url.empty()) std::thread(uploader).detach();
 }
 
 void log(const char* format, ...) {
+    if (off) return;
     char text[MAX_LINE];
     va_list args;
     va_start(args, format);

@@ -6,8 +6,6 @@ other map provider underneath.
 **[Download the latest APK](https://github.com/IvanChanPing/iosmaps-core/releases/latest)** (`iosmaps-core.apk`, Android 12 or newer, 64-bit ARM).
 Each build installs over the previous one, and the app offers new builds by itself.
 
-> Work in progress and not made by, or connected to, Apple. Expect rough edges.
-
 ## Features
 
 ### Navigation
@@ -53,17 +51,12 @@ Each build installs over the previous one, and the app offers new builds by itse
 - Traffic alerts during a drive
 - Dark mode
 
-## Privacy
-The app sends diagnostic logs to the developer's server to find bugs. These can include the name of a place you navigate to.
-
 ## Code
-Development happens on the [`port/rea-ui`](https://github.com/IvanChanPing/iosmaps-core/tree/port/rea-ui) branch.
-
 | Folder | What it is |
 |---|---|
 | `core-app/` | The app: Kotlin and Compose screens, C++ engine in `app/src/main/cpp` |
 | `core-app/navcam/` | Rust library: navigation camera, traffic, transit lines, location dot |
 | `renderer-core/` | Decoders for Apple's 3D map tiles |
 
-GitHub Actions builds every push and publishes it as its own release. What changed is in
-[`core-app/CHANGELOG.md`](https://github.com/IvanChanPing/iosmaps-core/blob/port/rea-ui/core-app/CHANGELOG.md) and in each release's notes.
+GitHub Actions builds every push to `main` and publishes it as its own release. What changed is in
+[`core-app/CHANGELOG.md`](core-app/CHANGELOG.md) and in each release's notes.

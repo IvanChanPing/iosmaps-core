@@ -683,7 +683,7 @@ abstract class ReaActivity : ComponentActivity() {
             }
         }
         MapChromeState.onRecenterTap = ::onLocationTap
-        MapChromeState.onPitchLongPress = {
+        if (com.iosmaps.core.BuildConfig.DIAG) MapChromeState.onPitchLongPress = {   // not in the public release: it has no logging
             val on = !DiagLog.enabled
             if (!on) DiagLog.post("logging OFF (3D hold)")
             DiagLog.enabled = on

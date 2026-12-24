@@ -1,13 +1,14 @@
-# iOS Maps Core: builds the debug APK on every push to main (or by hand) with the app's FIXED debug key
+# iOS Maps Core: builds the APK on every push to main (or by hand) with the app's FIXED debug key
 # (cert SHA-256 546d860d..., secret NATIVE_TEST_DEBUG_KEYSTORE_BASE64), so every build installs over the last one.
 # Each push build is published as its OWN release build-<run>-<sha7> (never replaced); its notes list only the
-# core-app/CHANGELOG.md lines added since the previous release. Emulator test suite: still in
+# core-app/CHANGELOG.md lines added since the previous release. The public APK has no logging and no log address (-PnoLogs); the same
+# commit with logs is kept as a DRAFT release log-<run>-<sha7>, which only people who can push see (owner 2026-12-24). Emulator test suite: still in
 # IvanChanPing/iosmaps-native-test (.github/workflows/core-app.yml) until it is moved here.
 name: Build
 
 on:
   push:
-    branches: [main, port/rea-ui]   # port/rea-ui: owner 2026-12-19 "make it do a releas" (nav port builds)
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -102,7 +103,7 @@ jobs:
           bash ./gradlew --no-daemon --max-workers=2 \
             -Dorg.gradle.jvmargs=-Xmx4g \
             -Pkotlin.compiler.execution.strategy=in-process \
-            -PnativeAbis=arm64-v8a,x86_64 \
+            -PnativeAbis=arm64-v8a,x86_64 -PnoLogs \
             -p core-app :app:assembleRelease
           # Release (not debuggable) build signed with the fixed key; the emulator workflow keeps the debug build for profiling.
           cp core-app/app/build/outputs/apk/release/app-release.apk iosmaps-core.apk
@@ -113,13 +114,31 @@ jobs:
           SYM=$(find core-app/app/build/intermediates -path '*merged_native_libs*' -path '*arm64-v8a/libiosmapscore.so' | head -1)
           if [ -n "$SYM" ]; then cp "$SYM" iosmaps-core-arm64-symbols.so; fi
 
+      - name: Build the version with logs
+        run: |
+          set -euo pipefail
+          test -n "$NATIVE_TEST_DIAGNOSTIC_URL" || { echo 'Missing NATIVE_TEST_DIAGNOSTIC_URL repository secret'; exit 1; }
+          bash ./gradlew --no-daemon --max-workers=2 \
+            -Dorg.gradle.jvmargs=-Xmx4g \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            -PnativeAbis=arm64-v8a,x86_64 \
+            -p core-app :app:assembleRelease
+          cp core-app/app/build/outputs/apk/release/app-release.apk iosmaps-core-log.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs iosmaps-core-log.apk > signature-log.txt
+          grep -q 'certificate SHA-256 digest: 546d860da2ea86704965aedc65fdf95a2e5cdbf6c0ff8aa365a8cbd006910154' signature-log.txt
+          # The log server's address must be in this APK and nowhere in the public one.
+          HOST=$(printf '%s' "$NATIVE_TEST_DIAGNOSTIC_URL" | cut -d/ -f3)
+          holds() { rm -rf "$RUNNER_TEMP/apk"; unzip -q "$1" -d "$RUNNER_TEMP/apk"; grep -raqF "$HOST" "$RUNNER_TEMP/apk"; }
+          holds iosmaps-core-log.apk || { echo 'The version with logs has no log address'; exit 1; }
+          if holds iosmaps-core.apk; then echo 'The public APK contains the log address'; exit 1; fi
+
       - name: Publish this build as its own release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          PREV=$(gh release list -L 1 --json tagName -q '.[0].tagName' || true)
+          PREV=$(gh release list --exclude-drafts -L 1 --json tagName -q '.[0].tagName' || true)
           PREV_SHA=${PREV##*-}
           if [ -n "$PREV" ] && git cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null; then
             { echo "Changes since ${PREV}:"; echo; git diff "$PREV_SHA" HEAD -- core-app/CHANGELOG.md | grep -E '^\+- ' | sed 's/^+//' || true; } > notes.md
@@ -132,6 +151,8 @@ jobs:
           if [ -f iosmaps-core-arm64-symbols.so ]; then ASSETS+=(iosmaps-core-arm64-symbols.so); fi
           gh release create "build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" "${ASSETS[@]}" \
             --title "iOS Maps Core build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" --notes-file notes.md --latest
+          gh release create "log-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" iosmaps-core-log.apk --draft --target "$GITHUB_SHA" \
+            --title "Build ${GITHUB_RUN_NUMBER} with logs" --notes "Same code as build ${GITHUB_RUN_NUMBER}, with logs. Stays a draft."
 
       - name: Keep the APK
         if: always()
