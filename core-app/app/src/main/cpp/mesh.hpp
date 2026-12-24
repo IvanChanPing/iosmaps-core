@@ -55,6 +55,7 @@ struct MeshFeature {
 // Verification: Actions label round trip/restyle immutability; no glyph raster or GPU payload lives here.
 struct LabelPoint { std::int16_t x, y; };
 static_assert(sizeof(LabelPoint) == 4, "two-byte label positions");
+struct StationSign;
 struct MeshLabel {
     std::string text;
     std::uint32_t language = 0, attrs = 0, type = 0, rank = 99, minZoom = 0, point = 0;
@@ -65,6 +66,7 @@ struct MeshLabel {
     // Station names of a transit tile (kind 8, never on disk): map zooms the name is shown at, and the radius in points of the dot it stands beside.
     float fromZoom = 0, toZoom = 252, dotPoints = 0;
     std::uint64_t place = 0;   // Apple place id a tap on the name opens, 0 = found by name
+    std::shared_ptr<const StationSign> sign;   // the name stands beside this sign, not beside a dot
 };
 // The zoom-independent description styleMesh needs. Kept with the GPU tile after the vertices are uploaded.
 // A station dot of a transit tile (kind 8 only, transit.hpp), at one whole zoom of the lines.
@@ -79,6 +81,15 @@ struct StationMark {
     std::array<std::uint8_t, 24> size{};      // icon size 2..5 by label zoom, 0 = no dot at that zoom (Apple shows a badge or nothing)
 };
 struct Picture { int w = 0, h = 0; std::vector<std::uint8_t> rgba; };   // premultiplied pixels, shown around its middle
+// The sign of a station from zoom 15 on and the badges under its name (kind 8 only, transit.hpp).
+struct StationSign {
+    struct Badge { std::string key; std::shared_ptr<const Picture> picture; };   // key: the same badge at the same size
+    std::uint64_t station = 0;                // the station itself: several of one interchange have the same name
+    std::vector<std::uint32_t> systems;       // sign numbers (attribute 49 of the transit systems), one sign each
+    std::uint32_t mode = 0;                   // attribute 37 of the station: a plain sign when no system has one
+    std::array<std::uint8_t, 24> size{};      // icon size 1..4 by label zoom, 0 = no sign
+    std::vector<Badge> row;
+};
 // Badges of the lines on one track piece of a transit tile ("A" "C" "E"), at one whole zoom of the lines (transit.hpp).
 struct BadgeRow {
     struct Badge { std::shared_ptr<const Picture> picture; float offset = 0; std::uint32_t zooms = 0; };   // points right of the track; bit z = shown at label zoom z

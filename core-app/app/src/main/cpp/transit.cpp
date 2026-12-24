@@ -11,7 +11,7 @@ struct TransitLine { std::uint32_t system, rgb, first, count, badge, text; std::
 struct TransitPlace { std::uint32_t piece, line; float offset; };
 struct TransitLook { float width, gap, outline; std::uint32_t group, mergeColour, mergeOver; };
 struct TransitStrip { std::uint32_t line, first, count; float ends[4]; };
-struct TransitStation { std::uint64_t muid; float x, y, from, to; std::uint32_t first, count, name; std::uint64_t parent; };
+struct TransitStation { std::uint64_t muid; float x, y, from, to; std::uint32_t first, count, name; std::uint64_t parent; std::uint32_t row, rows, sign, signs; };
 struct TransitTransfer { std::uint32_t point, points; float from, to; std::uint32_t first, count; };
 struct TransitMark { std::uint32_t station, white, line; float dir[2], offset, length; };
 TransitTile* transit_read(const std::uint8_t* systems, std::size_t systemsBytes, const std::uint8_t* network, std::size_t networkBytes, std::uint32_t* curves);
@@ -76,8 +76,11 @@ bool groundAt(const std::vector<Ground>& ground, const TileKey& key, float x, fl
 // How a station looks: icon size per label zoom (0 = no dot) and rank. iOS LabelIconStyleGroup::update 0x1b68ebaf0: PID 170 = what is shown
 // (6 = dots, 7 = badge), 189 = size step; TransitNodeLabelFeature::newIconPart 0x1b73c7a84 adds the step (table 0x1b7739d30) to the normal
 // size 4 (LabelManager). The dot art starts at size 2.
-// `named`: bit z = the name is shown at label zoom z (PID 214, default on, only where a dot is drawn).
-void stationLook(const style::Sheet& sheet, std::map<std::uint32_t, std::uint32_t> a, StationMark& out, std::uint32_t& named) {
+// `named`: bit z = the name is shown at label zoom z (PID 214, default on, only where a dot is drawn). `sign`: icon size of the station sign.
+using SignSizes = std::array<std::uint8_t, 24>;
+struct StationLook { StationMark mark; std::uint32_t named = 0; SignSizes sign{}; };
+void stationLook(const style::Sheet& sheet, std::map<std::uint32_t, std::uint32_t> a, StationLook& look) {
+    auto& [out, named, sign] = look;
     for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65594, 0}, {65605, 2}, {65612, 1}, {65617, 0}}) a[k] = v;
     const style::Attrs attrs(a.begin(), a.end());
     const int s = sheet.match(attrs);
@@ -87,13 +90,15 @@ void stationLook(const style::Sheet& sheet, std::map<std::uint32_t, std::uint32_
     for (int z = 0; z < int(out.size.size()); ++z) {
         const auto v = sheet.resolve(s, attrs, z);
         if (v.has(157)) out.rank = v.integer(157);
-        if (v.integer(170) != 6 || (v.has(91) && v.integer(91) == 0)) continue;
+        const auto shown = v.integer(170), step = v.integer(189);
+        if ((shown != 6 && shown != 7) || (v.has(91) && v.integer(91) == 0)) continue;
+        const int size = 4 + (step >= 1 && step <= 9 ? kSteps[step - 1] : 0);
+        if (shown == 7) { sign[std::size_t(z)] = std::uint8_t(std::clamp(size, 1, 4)); continue; }
         if (!v.has(214) || v.integer(214)) named |= 1u << z;
-        const auto step = v.integer(189);
-        out.size[std::size_t(z)] = std::uint8_t(std::clamp(4 + (step >= 1 && step <= 9 ? kSteps[step - 1] : 0), 2, 5));
+        out.size[std::size_t(z)] = std::uint8_t(std::clamp(size, 2, 5));
     }
 }
-struct StationName { std::string text; style::Attrs attrs; float x = 0, y = 0, from = 0, to = 0, reach = 0; std::uint64_t place = 0; };
+struct StationName { std::string text; style::Attrs attrs; float x = 0, y = 0, from = 0, to = 0, reach = 0; std::uint64_t place = 0; std::shared_ptr<const StationSign> sign; };
 struct Free { void operator()(TransitTile* t) const { transit_free(t); } void operator()(TransitLayout* l) const { transit_layout_free(l); } };
 }  // namespace
 
@@ -130,15 +135,19 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
         std::size_t stops = 0;
         const TransitStation* stations = transit_stations(read.get(), &stops);
         std::vector<StationMark> looksOf(stops);
-        std::map<std::vector<std::uint32_t>, std::pair<StationMark, std::uint32_t>> known;   // many stations share their attributes
+        std::map<std::vector<std::uint32_t>, StationLook> known;   // many stations share their attributes
+        std::vector<std::pair<std::size_t, const StationLook*>> signed_;   // stations with a name and a sign
         std::vector<std::pair<std::size_t, std::uint32_t>> named;   // stations with a name, and the zooms it is shown at
         for (std::size_t i = 0; i < stops; ++i) {
             const auto& s = stations[i];
             const std::uint32_t* at = numbers + s.first;
             const auto [it, fresh] = known.try_emplace(std::vector<std::uint32_t>(at, at + 2 * std::size_t{s.count}));
-            if (fresh) { std::map<std::uint32_t, std::uint32_t> a; for (std::uint32_t k = 0; k < s.count; ++k) a[at[2 * k]] = at[2 * k + 1]; stationLook(*sheet, std::move(a), it->second.first, it->second.second); }
-            auto& m = looksOf[i] = it->second.first;
-            if (s.name != 0xFFFFFFFFu && it->second.second && s.x >= 0 && s.x < 1 && s.y >= 0 && s.y < 1) named.push_back({i, it->second.second});
+            if (fresh) { std::map<std::uint32_t, std::uint32_t> a; for (std::uint32_t k = 0; k < s.count; ++k) a[at[2 * k]] = at[2 * k + 1]; stationLook(*sheet, std::move(a), it->second); }
+            const auto& look = it->second;
+            auto& m = looksOf[i] = look.mark;
+            const bool here = s.name != 0xFFFFFFFFu && s.x >= 0 && s.x < 1 && s.y >= 0 && s.y < 1;
+            if (here && look.named) named.push_back({i, look.named});
+            if (here && std::any_of(look.sign.begin(), look.sign.end(), [](auto v) { return v != 0; })) signed_.push_back({i, &look});
             const double n = std::exp2(key.z);
             m.muid = s.muid; m.place = s.parent ? s.parent : s.muid; m.from = s.from; m.to = s.to;
             m.lon = (key.x + double(s.x)) / n * 360 - 180;
@@ -198,6 +207,42 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             walkStyles.emplace_back(s, std::move(attrs));
         }
         stats.transfers = walkCount;
+        // Signs: one label per station with the zooms it is shown at; its badges = the lines in the tile's order, the same badge once, 8 at most
+        // (iOS TransitNodeLabelFeature::newGraphicAnnotationPart 0x1b73c6c10, PID 132 default).
+        for (const auto& [i, look] : signed_) {
+            const auto& s = stations[i];
+            auto sign = std::make_shared<StationSign>();
+            sign->station = s.muid; sign->size = look->sign;
+            sign->systems.assign(numbers + s.sign, numbers + s.sign + s.signs);
+            StationName n;
+            n.text = textAt(s.name);
+            if (n.text.empty()) continue;
+            std::map<std::uint32_t, std::uint32_t> a;
+            for (std::uint32_t k = 0; k < s.count; ++k) a[numbers[s.first + 2 * k]] = numbers[s.first + 2 * k + 1];
+            for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65605, 0}, {65617, 0}}) a[k] = v;
+            if (const auto mode = a.find(37); mode != a.end()) sign->mode = mode->second;
+            for (std::uint32_t k = 0; k < s.rows && sign->row.size() < 8; ++k) {
+                const auto line = numbers[s.row + k];
+                const auto& l = lines[line];
+                if (l.badge == 0xFFFFFFFFu) continue;
+                const auto fill = styles[line].first >= 0 ? paintOf(*sheet, styles[line].first, styles[line].second, l.rgb, 16).fill : 0;
+                const BadgeKey want{l.badge, l.text == 0xFFFFFFFFu ? std::string() : textAt(l.text), fill >> 24 ? fill : 0xFF000000u | l.rgb};
+                const auto made = drawn.try_emplace(want);
+                if (made.second) { if (art) made.first->second = art(std::get<0>(want), std::get<1>(want), std::get<2>(want)); stats.noPicture += !made.first->second; }
+                const auto& picture = made.first->second;
+                if (!picture) continue;
+                auto key = "row:" + std::to_string(l.badge) + ":" + std::to_string(std::get<2>(want)) + ":" + std::to_string(picture->w) + "x" + std::to_string(picture->h) + ":" + std::get<1>(want);
+                if (std::none_of(sign->row.begin(), sign->row.end(), [&](const auto& b) { return b.key == key; })) sign->row.push_back({std::move(key), picture});
+            }
+            int first = 0, end = 24;
+            while (!sign->size[std::size_t(first)]) ++first;
+            for (end = first; end < 24 && sign->size[std::size_t(end)];) ++end;
+            n.attrs.assign(a.begin(), a.end());
+            n.x = s.x; n.y = s.y; n.place = s.parent ? s.parent : s.muid;
+            n.from = std::max(float(first), s.from); n.to = std::min(float(end), s.to);
+            n.sign = std::move(sign);
+            if (n.from < n.to) { stationNames.push_back(std::move(n)); ++stats.signs; }
+        }
         // Adds a strip of n points to a run; `side` = offset per point, null = none.
         const auto lay = [&](std::size_t run, const float* ends, const float* points, const float* side, std::uint32_t n) {
             OffsetStrip out{std::uint32_t(offset.size()), 0, {ends[0], ends[1], ends[2], ends[3]}};
@@ -304,7 +349,7 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
         }
     }
     auto mesh = buildOffsetStrokeMesh(8, std::move(sheet), xy, z, offset, runs);
-    if (!marks.empty() || !rows.empty()) {
+    if (!marks.empty() || !rows.empty() || !stationNames.empty()) {
         auto own = std::make_shared<MeshStyle>(*mesh.style);
         own->stations = std::move(marks); own->badges = std::move(rows);
         for (auto& n : stationNames) {   // written by the map's own label engine, beside the dot (label_gpu.cpp)
@@ -317,7 +362,7 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             own->attrs.push_back(std::move(n.attrs)); own->roadClass.push_back(0);
             label.path = {std::uint32_t(own->labelPoints.size()), 1};
             own->labelPoints.push_back({at(n.x, mesh.quant[0], mesh.quant[2]), at(n.y, mesh.quant[1], mesh.quant[3])});
-            label.fromZoom = n.from; label.toZoom = n.to; label.dotPoints = n.reach; label.place = n.place;
+            label.fromZoom = n.from; label.toZoom = n.to; label.dotPoints = n.reach; label.place = n.place; label.sign = std::move(n.sign);
             own->labels.push_back(std::move(label));
         }
         mesh.style = std::move(own);

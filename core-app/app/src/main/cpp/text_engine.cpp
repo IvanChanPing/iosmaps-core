@@ -205,6 +205,48 @@ std::shared_ptr<const Word> word(JNIEnv* e,int font,float stretch,const std::str
         ++artworkCount;retainedBytes+=out->pixels.size();return out;
     },made);
 }
+// Signs of the transit systems: Apple's own pictures (3 pixels per point, white edge drawn in), all systems on 1024-wide sheets grouped by region.
+// Table transit-signs.bin: "TSG1", count, then per picture system, size, sheet, x, y, w, h, visible w, visible h; sorted by system, size.
+// Made on the build box: projects/iosmaps-core/tools-notes/transit/signs.
+struct SignRow { std::uint16_t system;std::uint8_t size,sheet;std::uint16_t x,y;std::uint8_t w,h,shownW,shownH; };
+static_assert(sizeof(SignRow)==12,"transit sign table row");
+std::shared_ptr<const Word> signWord(std::uint32_t system,int size){
+    static const std::vector<SignRow> table=[]{std::vector<SignRow> out;
+        AAsset* asset=artworkAssets?AAssetManager_open(artworkAssets,"transit-signs/transit-signs.bin",AASSET_MODE_BUFFER):nullptr;
+        if(!asset){diag::log("ERROR transit signs table missing");return out;}
+        const auto bytes=std::size_t(AAsset_getLength(asset));const auto* data=static_cast<const std::uint8_t*>(AAsset_getBuffer(asset));
+        std::uint32_t count=0;if(data&&bytes>=8)std::memcpy(&count,data+4,4);
+        if(data&&bytes>=8&&!std::memcmp(data,"TSG1",4)&&bytes==8+count*sizeof(SignRow)){out.resize(count);std::memcpy(out.data(),data+8,bytes-8);}
+        else diag::log("ERROR transit signs table bytes=%zu",bytes);
+        AAsset_close(asset);diag::log("transit signs table pictures=%zu",out.size());return out;}();
+    const auto at=std::lower_bound(table.begin(),table.end(),std::pair(system,size),[](const SignRow& r,const auto& k){return std::pair(std::uint32_t(r.system),int(r.size))<k;});
+    if(at==table.end()||at->system!=system||at->size!=size)return {};
+    bool made=false;const auto key="sign:"+std::to_string(system)+":"+std::to_string(size);
+    auto word=artworkImages.get(key,[&]()->std::shared_ptr<const Word>{
+        auto out=std::make_shared<Word>();out->key=key;out->channels=4;out->raster=3;out->width=at->w;out->height=at->h;
+        out->advance=at->shownW*2/3.f;out->lineHeight=at->shownH*2/3.f;
+        out->pixels=cropArtwork("transit-signs/transit-signs-"+std::to_string(at->sheet)+".webp",at->x,at->y,at->w,at->h);
+        ++artworkCount;retainedBytes+=out->pixels.size();return out;},made);
+    if(made){   // a decoded sheet is 4 MB: only the last three regions stay decoded
+        std::lock_guard<std::mutex> lock(sheetMutex);
+        for(;;){ArtworkSheet* oldest=nullptr;int decoded=0;
+            for(auto& [file,sheet]:sheets)if(file.rfind("transit-signs/",0)==0&&!sheet.rgba.empty()){++decoded;if(!oldest||sheet.used<oldest->used)oldest=&sheet;}
+            if(decoded<=3)break;
+            std::vector<std::uint8_t>().swap(oldest->rgba);}
+    }
+    return word;
+}
+// A badge under a station name, from its picture (premultiplied) to artwork (straight).
+std::shared_ptr<const Word> rowWord(const StationSign::Badge& badge,float density){
+    bool made=false;
+    return artworkImages.get(badge.key,[&]()->std::shared_ptr<const Word>{
+        const auto& p=*badge.picture;if(p.w<1||p.h<1||p.w>1022||p.h>1022)return {};
+        auto out=std::make_shared<Word>();out->key=badge.key;out->channels=4;out->raster=density;out->width=p.w;out->height=p.h;
+        out->advance=float(p.w)*2/density;out->lineHeight=float(p.h)*2/density;out->pixels=p.rgba;
+        for(std::size_t i=0;i+3<out->pixels.size();i+=4)if(const unsigned a=out->pixels[i+3];a&&a<255)
+            for(int c=0;c<3;++c)out->pixels[i+c]=std::uint8_t(std::min(255u,(out->pixels[i+c]*255u+a/2)/a));
+        ++artworkCount;retainedBytes+=out->pixels.size();return out;},made);
+}
 std::shared_ptr<const TextLooks> looks(JNIEnv* e,const style::Sheet& sheet,int styleIndex,const style::Attrs& attrs,unsigned type,unsigned rank,unsigned kind){
     std::string key=std::to_string(styleIndex)+":"+std::to_string(type)+":"+std::to_string(rank)+":"+std::to_string(kind);
     for(auto [k,v]:attrs)key+=":"+std::to_string(k)+"="+std::to_string(v);
@@ -381,7 +423,7 @@ std::shared_ptr<GlyphCell> requestGlyph(const Word& run,PositionedGlyph glyph,in
 // thread alone publishes the result; geometry/cache bytes stay unchanged. No GPU or UI-thread work.
 // Verification: actual upload-before-text trace gate, platform contracts and real UI tour.
 std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::array<std::uint8_t,20>& digest,const std::string& tileId,
-                                             int zoom,std::shared_ptr<const LabelData> previous,bool transit){
+                                             int zoom,std::shared_ptr<const LabelData> previous,bool transit,float density){
     static constexpr std::array<std::uint8_t,20> expected={0x6c,0xa4,0x2c,0x4a,0xf1,0xf1,0xc5,0x2e,0xa3,0xcf,0xb4,0x9c,0xa5,0xfe,0xb8,0x6c,0x47,0xf8,0xb6,0xd4};
     if(mesh.labels.empty())return {};
     if(digest!=expected||!mesh.sheet||mesh.sheet->styleCount()!=std::size_t(sourceStyleCount))throw std::runtime_error("label stylesheet identity/count");
@@ -440,6 +482,11 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             continue;
         }
         if(mesh.kind==4){dest.artwork=retain(int(source.type),1,"",1);}
+        if(source.sign&&source.sign->size[std::size_t(zoom)]){const auto& sign=*source.sign;
+            for(const auto system:sign.systems)if(auto w=signWord(system,sign.size[std::size_t(zoom)]))dest.signs.push_back(std::move(w));
+            // No system with a sign: the map's own station icon (OURS; rail 24, bus 127, tram 185, metro 188).
+            if(dest.signs.empty()){const auto m=sign.mode;if(auto w=retain(m/100==1?24:m/100==2||m/100==7?127:m/100==9?185:188,1,"",1))dest.signs.push_back(std::move(w));}
+            for(const auto& badge:sign.row)if(auto w=rowWord(badge,density))dest.row.push_back(std::move(w));}
         if(source.text.empty())continue;
         dest.minZoom=source.minZoom;
         if(!source.point){

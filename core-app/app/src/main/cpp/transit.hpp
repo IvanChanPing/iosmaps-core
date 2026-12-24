@@ -2,7 +2,8 @@
 // Rust (core-app/navcam/src/transit.rs, transit_layout.rs); this picks every line's look from the stylesheet, lays the tile out once for
 // each whole zoom it is shown at, and puts the lines on the raised ground. Runs on the transit worker (core.cpp), shown in Map Modes > Transit.
 // Station dots: which and where = transit_layout.rs; sizes, zooms and order = the stylesheet; the pictures are drawn here and shown as map
-// pins by core.cpp. From zoom 15 on Apple shows station badges instead of dots; those come with the map's own places, not from here.
+// pins by core.cpp. From zoom 15 on a station has the sign of its transit system instead, with its name and the badges of its lines: a label
+// of the map's own label engine (text_engine.cpp, label_gpu.cpp); Apple's pictures of all systems are in assets/transit-signs.
 // Line badges: rows and places are worked out here, the pictures come from CoreShields.kt (Apple's art, the line's colour and text).
 // Checks: cargo test; tools-notes/transit/transit_cmp.py and tpic.py on the build box (Apple's own decoder, pictures).
 #pragma once
@@ -15,7 +16,7 @@
 #include <vector>
 namespace iosmaps::core::transit {
 struct Ground { TileKey key; std::shared_ptr<const ElevationRaster> raster; };   // street tiles whose ground height is known
-struct Stats { std::size_t lines = 0, unstyled = 0, strips = 0, raised = 0, stations = 0, plain = 0, rows = 0, transfers = 0, names = 0, noPicture = 0; bool readable = false, curves = false; };
+struct Stats { std::size_t lines = 0, unstyled = 0, strips = 0, raised = 0, stations = 0, plain = 0, rows = 0, transfers = 0, names = 0, signs = 0, noPicture = 0; bool readable = false, curves = false; };
 // Draws a badge: type, text, colour 0xAARRGGBB; null = no art for it.
 using BadgeArt = std::function<std::shared_ptr<const Picture>(std::uint32_t type, const std::string& text, std::uint32_t argb)>;
 // A tile without transit chapters gives an empty mesh (readable = true).

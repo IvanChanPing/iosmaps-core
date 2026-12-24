@@ -33,6 +33,7 @@ struct Word {
     std::vector<PositionedGlyph> glyphs;
     float lineHeight=0,baseline=0,stretch=1;
     unsigned lines=1; // source-authored paragraphs; glyph y already includes the shared line leading
+    float raster=2;   // artwork only: image pixels per point; advance (and lineHeight, 0 = the same) is twice the visible size in points
 };
 // Purpose: worker-to-render publication. Contract: image writes precede release state1; state2 is an explicit
 // failed raster, never a partial image. Tile runs do not own these cells. Verification: Actions cache/bitmap tests.
@@ -58,6 +59,7 @@ struct PreparedLabel {
     std::shared_ptr<const LabelRanks> ranks;
     std::vector<TextVariant> variants;
     std::shared_ptr<const Word> artwork;
+    std::vector<std::shared_ptr<const Word>> signs,row;   // station signs side by side, and the badges under the name (mesh.hpp StationSign)
     float minZoom=0,endZoom=252;
     std::array<float,2> captionOffset{};
     int resolvedStyle=-1;
@@ -83,5 +85,5 @@ std::size_t trimTextCaches(); // onTrimMemory: drop decoded artwork + memoised l
 // share their Word objects; the worker receives that immutable snapshot instead of reading MeshStyle.text.
 // Verification: CI actual upload-before-text ordering, existing text contracts and UI tour.
 std::shared_ptr<const LabelData> prepareLabels(const MeshStyle&,const std::array<std::uint8_t,20>&,const std::string& tileId,
-                                             int zoom,std::shared_ptr<const LabelData> previous,bool transit=false);
+                                             int zoom,std::shared_ptr<const LabelData> previous,bool transit=false,float density=3);
 }

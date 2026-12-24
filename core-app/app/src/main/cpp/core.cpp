@@ -894,7 +894,7 @@ void localWorker(bool textOnly) {
         const auto t0 = Clock::now();
         try {
             if (job.work == Work::Text) {
-                auto data = prepareLabels(*job.style, svc->stylesheetSha1, tileName(job.id), job.zoom % kTransitLook, job.text, job.zoom >= kTransitLook);
+                auto data = prepareLabels(*job.style, svc->stylesheetSha1, tileName(job.id), job.zoom % kTransitLook, job.text, job.zoom >= kTransitLook, float(camera.snapshot().density));
                 {
                     std::lock_guard<std::mutex> l(mutex);
                     readyText.push_back({job.id, job.style, std::move(data), {}});
@@ -1348,9 +1348,9 @@ void transitWorker() {
             }, stats));
             const int zoom = [] { const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
             auto styled = transit::style(*mesh->style, zoom);
-            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu badge rows=%zu badges without art=%zu transfers=%zu names=%zu",
+            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu badge rows=%zu badges without art=%zu transfers=%zu names=%zu signs=%zu",
                       id.key.z, id.key.x, id.key.y, raw->size(), stats.readable ? 1 : 0, stats.curves ? 1 : 0, stats.lines, stats.unstyled, stats.strips, styled.batches.size(), zoom,
-                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size(), stats.rows, stats.noPicture, stats.transfers, stats.names);
+                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size(), stats.rows, stats.noPicture, stats.transfers, stats.names, stats.signs);
             {
                 std::lock_guard<std::mutex> l(mutex);
                 auto style = mesh->style;

@@ -371,6 +371,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 }else if(!compatible&&fraction>=.5f)run=upperRun.get();
             }}
         const Word* artwork=ready.artwork.get();if(!run&&!artwork)continue;
+        if(source.sign&&ready.signs.empty())continue;
         float anchorX=path[0][0],anchorY=path[0][1];
         if(source.isShield){float total=0;for(std::size_t i=1;i<path.size();++i)total+=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);
             float target=total/2;for(std::size_t i=1;i<path.size();++i){const float length=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);if(length>0&&target<=length){anchorX=path[i-1][0]+(path[i][0]-path[i-1][0])*target/length;anchorY=path[i-1][1]+(path[i][1]-path[i-1][1])*target/length;break;}target-=length;}}
@@ -384,7 +385,8 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             anchorX=letters[letters.size()/2].x;anchorY=letters[letters.size()/2].y;
         }
         if(anchorX<t.clip[0]||anchorY+lift<t.clip[1]||anchorX>=t.clip[2]||anchorY+lift>=t.clip[3])continue;
-        const std::string displayIdentity=std::to_string(source.point)+":"+std::to_string(source.isShield)+":"+source.text+":"+std::to_string(source.type)+":"+std::to_string(source.shield);
+        const std::string displayIdentity=std::to_string(source.point)+":"+std::to_string(source.isShield)+":"+source.text+":"+std::to_string(source.type)+":"+std::to_string(source.shield)+
+            (source.sign?":"+std::to_string(source.sign->station):std::string());   // the stations of one interchange have the same name
         if(seen.count(displayIdentity))continue;
         // A shared word is not a label identity: two branches of the same business must not teleport one
         // retained unit between anchors. Immutable source/candidate identity survives identical reuploads.
@@ -398,6 +400,34 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             if(source.isShield){originX+=ready.captionOffset[0]*density;
                 if(ready.captionOffset[1]>0&&artwork){const float half=artwork->height*density/4;
                     baselineY=anchorY+std::clamp(ready.captionOffset[1]*density-half,-half+run->baseline*scale,half-(run->lineHeight-run->baseline)*scale);}}
+            // A station sign with its name beside it and the badges of its lines under the name (iOS TransitNodeLabelFeature). Measured on a
+            // simulator picture (evidence-transit simrc-9012): name 3 points from the sign's edge, badges 2 apart, 2.75 under the name; the row
+            // starts at the end of the name that is next to the sign, and the name alone is level with the sign.
+            else if(source.sign){
+                const auto wide=[&](const Word& w){return w.advance/2*density;};const auto high=[&](const Word& w){return (w.lineHeight>0?w.lineHeight:w.advance)/2*density;};
+                const float between=2*density;
+                float signW=-between,signH=0,rim=0,rowW=-between,rowH=0;
+                for(const auto& w:ready.signs){signW+=wide(*w)+between;signH=std::max(signH,high(*w));rim=std::max(rim,std::min(2*density,(w->width/w->raster*density-wide(*w))/2));}
+                for(const auto& w:ready.row){rowW+=wide(*w)+between;rowH=std::max(rowH,high(*w));}
+                const float gap=3*density+rim,textW=run->advance*scale,textH=run->lineHeight*scale,halo=(ready.looks?ready.looks->haloWidth[zoom]:0)*density;
+                const bool under=ready.ranks&&(ready.ranks->allowed[zoom]&0x40)&&!(ready.ranks->allowed[zoom]&0x8000);
+                bool placed=false;float rowX=0,rowY=0;
+                for(const int spot:{0,4,6}){if(spot==6&&!under)continue;   // PID 224 = 0x11: right or left of the sign; PID 225 bit 6: below it too
+                    originX=spot==0?anchorX+signW/2+gap:spot==4?anchorX-signW/2-gap-textW:anchorX-textW/2;
+                    const float top=spot==6?anchorY+signH/2+gap:anchorY-textH/2;
+                    baselineY=top+run->baseline*scale;
+                    rowX=spot==0?originX:spot==4?originX+textW-rowW:anchorX-rowW/2;rowY=top+textH+2.75f*density;
+                    std::array<float,4> all={std::min(anchorX-signW/2-rim,originX-halo),std::min(anchorY-signH/2-rim,top-halo),
+                        std::max(anchorX+signW/2+rim,originX+textW+halo),std::max(anchorY+signH/2+rim,top+textH+halo)};
+                    if(!ready.row.empty()){all[0]=std::min(all[0],rowX);all[2]=std::max(all[2],rowX+rowW);all[3]=std::max(all[3],rowY+rowH);}
+                    if(!collision.overlaps(all)){placed=true;if(spot)++out.alternates;break;}
+                }
+                if(!placed)continue;
+                const auto put=[&](const Word& w,float centreX,float centreY){const float s=density/w.raster;
+                    quads.push_back(rect(centreX-w.width*s/2,centreY-w.height*s/2,w.width*s,w.height*s,&w,.5f));};
+                float x=anchorX-signW/2;for(const auto& w:ready.signs){put(*w,x+wide(*w)/2,anchorY);x+=wide(*w)+between;}
+                x=rowX;for(const auto& w:ready.row){put(*w,x+wide(*w)/2,rowY+rowH/2);x+=wide(*w)+between;}
+            }
             // Purpose: place POI names beside the visible badge rather than outside its transparent shadow crop.
             // Invocation: non-shield artwork caption layout; CoreArtwork.measure supplies advance=visible diameter at2x.
             // Contract: convert that diameter to a screen radius once, retaining the existing3-point gap and full image.

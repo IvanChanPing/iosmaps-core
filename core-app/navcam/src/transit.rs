@@ -53,15 +53,16 @@ pub struct Link { pub sections: Range, pub lines: Vec<u32> }
 /// `name`: where its name starts in the string chapter (10). `parent`: id of the station it belongs to, 0 = none. `from`..`to`: the zooms it is shown at, `to` 100 = no end (a big station hands over
 /// to its parts).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Station { pub xy: Option<[f32; 2]>, pub muid: u64, pub parent: u64, pub attrs: Vec<(u32, u32)>, pub lines: Vec<u32>, pub interchange: bool, pub from: f32, pub to: f32, pub name: Option<u32> }
+pub struct Station { pub xy: Option<[f32; 2]>, pub muid: u64, pub parent: u64, pub attrs: Vec<(u32, u32)>, pub lines: Vec<u32>, pub interchange: bool, pub from: f32, pub to: f32, pub name: Option<u32>, pub row: Vec<u32>, pub row_art: Option<(u32, u32)> }
 
 /// A walk between two stations of one interchange, drawn as a line of its own. `xy` in tile units, y up; shown from zoom `from` to `to`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transfer { pub xy: Vec<f32>, pub attrs: Vec<(u32, u32)>, pub from: f32, pub to: f32 }
 
+/// `signs`: per system, the number of its station sign (attribute 49), 0 = none; empty = not in this tile.
 /// `xy`: tile units 0..1, y up. `control`: per point, true = a curve's control point; empty = no curves in this tile.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Network { pub systems: Vec<u64>, pub lines: Vec<Line>, pub links: Vec<Link>, pub xy: Vec<f32>, pub control: Vec<bool>, pub sections: Vec<Range>, pub stations: Vec<Station>, pub transfers: Vec<Transfer> }
+pub struct Network { pub systems: Vec<u64>, pub signs: Vec<u32>, pub lines: Vec<Line>, pub links: Vec<Link>, pub xy: Vec<f32>, pub control: Vec<bool>, pub sections: Vec<Range>, pub stations: Vec<Station>, pub transfers: Vec<Transfer> }
 
 /// Style attributes: key 5 starts as `kind` (1 = line, 3 = point), each item starts from the one before, sets some keys (32 at most) and drops some.
 fn attributes(b: &mut Bits, n: usize, kind: u32) -> Option<Vec<Vec<(u32, u32)>>> {
@@ -125,7 +126,7 @@ pub fn read(systems: &[u8], network: &[u8]) -> Option<Network> {
     if b.flag()? { let w = b.width()?; for _ in 0..out.lines.len() { if b.flag()? { b.get(w)?; } } }   // names
     let muids = b.ids(out.lines.len())?;
     for (l, id) in out.lines.iter_mut().zip(muids) { l.muid = id; }
-    badges(b, &mut out.lines);
+    if badges(b, &mut out.lines).is_some() { out.signs = signs(b, &first, out.lines.len()).unwrap_or_default(); }
 
     let b = &mut Bits { data: network, at: 0 };
     let links = b.count()?;
@@ -165,6 +166,16 @@ fn badges(b: &mut Bits, lines: &mut [Line]) -> Option<()> {
     let w = b.width()?;
     for l in lines.iter_mut() { if b.flag()? { let at = b.get(w)?; if let Some(x) = &mut l.badge { x.1 = Some(at); } } }
     Some(())
+}
+
+/// After the badges: a zoom per line, a byte per line, then the attributes of the systems (iOS _readTransitSystems 0x1905b4460).
+fn signs(b: &mut Bits, first: &[usize], lines: usize) -> Option<Vec<u32>> {
+    if b.flag()? { let w = b.width()?; for _ in 0..lines { if b.flag()? { b.get(w)?; } } }
+    for (i, f) in first.iter().enumerate() {
+        if b.flag()? { for _ in *f..first.get(i + 1).copied().unwrap_or(lines) { if b.flag()? { b.get(8)?; } } }
+    }
+    if !b.flag()? { return Some(Vec::new()); }
+    Some(attributes(b, first.len(), 0)?.iter().map(|a| a.iter().find(|x| x.0 == 49).map_or(0, |x| x.1)).collect())
 }
 
 /// Offsets of names in the string chapter: skipped.
@@ -214,7 +225,7 @@ fn stations_of(b: &mut Bits, n: usize, net: &Network, used: usize, first: &[usiz
             section += 1;
             Some([net.xy[2 * r.first as usize], net.xy[2 * r.first as usize + 1]])
         } else { None };
-        out.push(Station { xy, muid: 0, parent: 0, attrs: Vec::new(), lines: Vec::new(), interchange: false, from: 0.0, to: 100.0, name: None });
+        out.push(Station { xy, muid: 0, parent: 0, attrs: Vec::new(), lines: Vec::new(), interchange: false, from: 0.0, to: 100.0, name: None, row: Vec::new(), row_art: None });
     }
     if n > 0 { for (s, a) in out.iter_mut().zip(attributes(b, n, 3)?) { s.attrs = a; } }
     for (s, name) in out.iter_mut().zip(labels(b, n)?) { s.name = name; }
@@ -288,12 +299,15 @@ fn stations_of(b: &mut Bits, n: usize, net: &Network, used: usize, first: &[usiz
         let (name, c, w) = (b.width()?, b.width()?, b.width()?);
         b.sized()?;
         b.sized()?;
-        for _ in 0..n {
+        for s in &mut out {   // the badges under the name (iOS TransitNodeLabelFeature::newGraphicAnnotationPart 0x1b73c6c10)
             b.get(2)?;
             if b.flag()? { b.skip(3, name)?; }
-            let k = b.get(c)? as usize;
-            b.skip(k, system + line)?;
-            if b.flag()? { b.skip(1, w + c)?; }
+            for _ in 0..b.get(c)? {
+                let (k, i) = (b.get(system)? as usize, b.get(line)? as usize);
+                let end = first.get(k + 1).copied().unwrap_or(net.lines.len());
+                if let Some(i) = first.get(k).map(|f| f + i).filter(|i| *i < end) { s.row.push(i as u32); }
+            }
+            if b.flag()? { s.row_art = Some((b.get(w)?, b.get(c)?)); }
         }
     }
     if b.flag()? { b.sized()?; for _ in 0..net.links.len() { if b.flag()? { let k = b.get(count)? as usize; b.skip(k, count)?; } } }
@@ -382,6 +396,14 @@ mod tests {
         assert_eq!(t.sections, [Range { first: 0, count: 3 }, Range { first: 3, count: 2 }]);
         assert_eq!(t.control, [false, true, false, false, false]);
         for (got, want) in t.xy.iter().zip([0.0, -1.0, 15.0, 0.0, 14.0, 8.0, 3.0, 3.0, 4.0, 3.0]) { assert!((got * 15.0 - want).abs() < 1e-5); }
+    }
+    #[test] fn reads_the_signs_of_the_systems() {
+        let mut o = Out(Vec::new(), 0);
+        o.bits(1, 1).bits(3, 5).bits(1, 1).bits(9, 4).bits(0, 2);                          // zooms of three lines, 4 bits
+        o.bits(0, 1).bits(1, 1).bits(0, 1).bits(1, 1).bits(77, 8);                         // bytes: none for system 0; one for the last line
+        o.bits(1, 1).bits(6, 5).bits(4, 5).bits(2, 5).bits(1, 5);                          // attributes: 6 bit keys, 4 bit values
+        o.bits(1, 2).bits(49, 6).bits(11, 4).bits(0, 1).bits(1, 2).bits(37, 6).bits(4, 4).bits(1, 1).bits(49, 6);
+        assert_eq!(signs(&mut Bits { data: &o.0, at: 0 }, &[0, 1], 3), Some(vec![11, 0]));
     }
     #[test] fn broken_tiles_never_panic() {
         let (s, n) = hand_made();

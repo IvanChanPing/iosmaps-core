@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 01:20 — Map Modes > Transit: up close, stations now have the sign of their transit system (the blue M in New York, the roundel in London), their name, and the badges of the lines that stop there. Signs of all 3,518 transit systems Apple has.
 - 2026-12-24 00:16 — Map Modes > Transit: train lines stay on the map when you zoom out (they disappeared below a certain zoom while their dots stayed).
 - 2026-12-24 00:16 — Tap a station, its dot or its name to open its card. Shop and place icons on the map open their card too.
 - 2026-12-24 00:16 — Map Modes > Transit: station names beside the dots, and shops and road names in the look iOS uses there.
