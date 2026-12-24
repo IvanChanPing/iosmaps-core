@@ -17,7 +17,7 @@ import org.junit.runner.RunWith
  * feature_check.py (CHECK=nav) grants location + notifications and keeps feeding the emulator GPS a fix at the test app's
  * demo origin (Mission St at 5th St, SF) every second. The test opens the app, starts a trip to Pier 39 the way Directions
  * GO does (NavTrip.start: C++ session -> Apple directions -> route following), then uses the nav screen with real taps:
- * tray open, Overview, Voice Controls, End Route. Screenshot per step: /sdcard/Download/f-NAV_<step>.png, logcat tag coreci.
+ * tray open, Overview, Voice Controls, Add Stop (search Coffee, first place, add, remove again), End Route. Screenshot per step: /sdcard/Download/f-NAV_<step>.png, logcat tag coreci.
  * Fails if a control is missing, the trip never gets a route (no "End Route"/metrics after 90 s) or the app dies.
  * Run: am instrument -w -e class com.iosmaps.core.NavCheckTest com.iosmaps.core.test/androidx.test.runner.AndroidJUnitRunner
  */
@@ -85,6 +85,7 @@ class NavCheckTest {
         step("VOICE_CONTROLS", 0)
         // Back after automatic dismissal exits the activity. Observe dismissal instead.
         check(device.wait(Until.gone(settings), 10_000)) { "Voice Controls did not auto-close" }
+        addAndRemoveStop()
         val end = device.wait(Until.findObject(By.text("End Route").pkg(context.packageName)), 10_000)
             ?: run { device.wait(Until.findObject(By.text("arrival").pkg(context.packageName)), 5_000)?.click(); device.wait(Until.findObject(By.text("End Route").pkg(context.packageName)), 10_000) }
         checkNotNull(end) { "End Route missing" }.click()
@@ -93,6 +94,33 @@ class NavCheckTest {
         check(device.wait(Until.hasObject(By.descStartsWith("Appearance:").pkg(context.packageName)), 10_000)) {
             "Browse controls did not return after End Route"
         }
+    }
+
+    /** Tray > Add Stop > Coffee > the first place > its "Add Stop" button; the route must then lead through it. Then its red minus. */
+    private fun addAndRemoveStop() {
+        val pkg = context.packageName
+        checkNotNull(device.wait(Until.findObject(By.text("Add Stop").pkg(pkg)), 5_000)) { "Add Stop row missing" }.click()
+        val coffee = checkNotNull(device.wait(Until.findObject(By.text("Coffee").pkg(pkg)), 10_000)) { "stop search did not open" }
+        step("STOP_SEARCH", 2_000)
+        coffee.click()
+        val found = checkNotNull(device.wait(Until.findObject(By.textContains(" \u00b7 ").pkg(pkg)), 30_000)) { "no places found" }
+        step("STOP_RESULTS", 1_000)
+        found.click()
+        check(device.wait(Until.gone(By.text("Search Maps").pkg(pkg)), 10_000)) { "search sheet stayed open" }
+        step("STOP_CARD", 2_000)
+        checkNotNull(device.findObjects(By.text("Add Stop").pkg(pkg)).maxByOrNull { it.visibleCenter.y }) { "card button missing" }.click()
+        waitStops(1); step("STOP_ADDED", 8_000)
+        checkNotNull(device.wait(Until.findObject(By.text("arrival").pkg(pkg)), 10_000)) { "tray metrics missing" }.click()
+        val minus = checkNotNull(device.wait(Until.findObject(By.descStartsWith("Remove ").pkg(pkg)), 10_000)) { "stop row missing" }
+        step("STOP_IN_TRAY", 2_000)
+        minus.click(); waitStops(0)
+    }
+
+    private fun waitStops(n: Int) {
+        val until = SystemClock.uptimeMillis() + 45_000
+        while (SystemClock.uptimeMillis() < until && NavTrip.state.value?.stops?.size != n) SystemClock.sleep(500)
+        val s = NavTrip.state.value
+        check(s?.stops?.size == n && s.phase in setOf("GUIDING", "REROUTING")) { "stops=${s?.stops?.size} wanted $n phase=${s?.phase} failures=${s?.stopFailures}" }
     }
 
     private fun checkFollowPosition() {

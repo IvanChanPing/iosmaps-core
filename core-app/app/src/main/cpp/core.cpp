@@ -112,6 +112,7 @@ std::atomic<bool> markingsVisible{true}; // UI changes visibility only; immutabl
 // 3D switch (owner 2026-12-18 "u never fixed the 3d buildin always on prob"): raised buildings, landmark models and
 // Flyover only while it is on - a two-finger tilt with it off stays flat (REA app rule: Flyover = Satellite + 3D on).
 std::atomic<bool> buildings3d{false};
+std::atomic<bool> navLook{false};   // a trip is on: see-through buildings (setNavLook)
 float density = 1.f;  // screen pixels per point (AConfiguration dpi / 160), set in start()
 Camera camera((START_X + 0.5) / (1 << START_Z), (START_Y + 0.5) / (1 << START_Z), START_ZOOM);   // own mutex
 
@@ -812,15 +813,23 @@ void writeWholeFile(const std::string& path, const std::vector<std::uint8_t>& by
 // disk mesh keeps the tile RGB, so a later material change needs no cache bump); a material that cannot be read keeps
 // the old colour (tile RGB, else style fill). DvMt files are shared with the ground/landmark workers' disk cache.
 const ground::Client kBuildingClient = {{0, 0}, {1, 0}, {69, 0}, {81, 0}};
+// Navigation (owner 2026-12-24 "buildings look solid in relation to other buildings but see through in relation to roads"): MapMode 3
+// (DaVinciNavigationMapEngineMode::didBecomeActive 0x1b75e40fc). The same materials are then white with alpha 0.8 (DvMt key 26), over the tile's
+// own per-building RGB; checked against the iOS bridge drive (roof over road / over pavement = 0.80-0.82, tints visible).
+const ground::Client kBuildingNavClient = {{0, 3}, {1, 0}, {69, 1}, {81, 1}};
+struct BuildingColour { std::uint32_t browse = 0xffffffffu; std::array<float, 4> nav{1, 1, 1, 1}; };   // browse 0xRRGGBB, 0xffffffff = none; nav linear RGB + alpha
 std::mutex buildingColourMutex;
-std::map<std::pair<std::uint64_t, int>, std::uint32_t> buildingColours;   // (material, zoom) -> 0xRRGGBB, 0xffffffff = none
+std::map<std::pair<std::uint64_t, int>, BuildingColour> buildingColours;   // (material, zoom)
 std::set<std::uint64_t> buildingColourFailed;                              // fetch failed this run: no retry per tile
 
 void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
     auto& solid = mesh.solid;
     if (solid.runs.empty() || svc.materials.endpoint.empty()) return;
-    std::map<std::uint64_t, std::uint32_t> colour;
-    for (const auto& run : solid.runs) if (run.material) colour.emplace(run.material, 0xffffffffu);
+    solid.nav.resize(solid.vertices.size());   // before the browse colours replace the tile's own
+    const auto rgba = [](std::uint32_t r, std::uint32_t g, std::uint32_t b, std::uint32_t a) { return r | g << 8 | b << 16 | a << 24; };
+    for (std::size_t i = 0; i < solid.nav.size(); ++i) { const auto& v = solid.vertices[i]; solid.nav[i] = v.a ? rgba(v.r, v.g, v.b, 255) : 0xffffffffu; }
+    std::map<std::uint64_t, BuildingColour> colour;
+    for (const auto& run : solid.runs) if (run.material) colour.emplace(run.material, BuildingColour{});
     for (auto& [id, out] : colour) {
         {
             std::lock_guard<std::mutex> l(buildingColourMutex);
@@ -846,23 +855,28 @@ void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
             }
             writeWholeFile(path, bytes);
         }
-        std::uint32_t c = 0xffffffffu;
+        BuildingColour both;
+        std::uint32_t& c = both.browse;
         try {
+            const auto n = ground::resolve(bytes.data(), bytes.size(), kBuildingNavClient, std::max(zoom, 15));   // hidden below 15 there
+            both.nav = {n.rgb[0], n.rgb[1], n.rgb[2], std::clamp(n.alpha, 0.f, 1.f)};
             const auto m = ground::resolve(bytes.data(), bytes.size(), kBuildingClient, zoom);
             const auto b = [&](int i) { return std::uint32_t(std::lround(ground::srgbFromLinear(m.rgb[std::size_t(i)]) * 255.f)); };
             c = (b(0) << 16) | (b(1) << 8) | b(2);
         } catch (const std::exception& ex) {
             diag::log("building dvmt %016llx unreadable: %s", static_cast<unsigned long long>(id), ex.what());
         }
-        diag::log("building dvmt %016llx z%d colour %06x", static_cast<unsigned long long>(id), zoom, c & 0xffffffu);
+        diag::log("building dvmt %016llx z%d colour %06x nav alpha %.2f", static_cast<unsigned long long>(id), zoom, c & 0xffffffu, double(both.nav[3]));
         std::lock_guard<std::mutex> l(buildingColourMutex);
-        buildingColours[{id, zoom}] = c;
-        out = c;
+        buildingColours[{id, zoom}] = both;
+        out = both;
     }
     for (const auto& run : solid.runs) {
         const auto it = colour.find(run.material);
-        if (it == colour.end() || it->second == 0xffffffffu) continue;
-        const auto c = it->second;
+        if (it == colour.end() || it->second.browse == 0xffffffffu) continue;
+        const auto c = it->second.browse;
+        const auto& nav = it->second.nav;
+        std::map<std::uint32_t, std::uint32_t> tinted;   // tile colour -> tile colour x material: few per run
         // Indices are chunk-relative after partitionDomain (mesh.cpp) splits a tile over 65536 vertices: the vertex is
         // chunk.vertexOffset + index, exactly what vkCmdDrawIndexed adds (phone 38794bb: dense Manhattan tiles kept tints).
         for (std::uint32_t i = run.first; i < run.first + run.count && i < solid.indices.size(); ++i) {
@@ -870,7 +884,18 @@ void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
                                                 [](std::uint32_t at, const MeshChunk& c) { return at < c.first; });
             const std::uint32_t base = chunk == solid.chunks.begin() ? 0 : std::prev(chunk)->vertexOffset;
             if (base + solid.indices[i] >= solid.vertices.size()) continue;
-            auto& v = solid.vertices[base + solid.indices[i]];
+            const std::size_t at = base + solid.indices[i];
+            auto& v = solid.vertices[at];
+            if (v.pad == 0) {   // once per vertex: triangles share them
+                v.pad = 1;
+                const auto [seen, fresh] = tinted.try_emplace(solid.nav[at], 0u);
+                if (fresh) {
+                    const auto t = seen->first;
+                    const auto part = [&](int k) { return std::uint32_t(std::lround(ground::srgbFromLinear(ground::linearFromSrgb(float(t >> 8 * k & 255) / 255.f) * nav[std::size_t(k)]) * 255.f)); };
+                    seen->second = rgba(part(0), part(1), part(2), std::uint32_t(std::lround(nav[3] * 255.f)));
+                }
+                solid.nav[at] = seen->second;
+            }
             v.r = std::uint8_t(c >> 16); v.g = std::uint8_t(c >> 8); v.b = std::uint8_t(c); v.a = 255;
         }
     }
@@ -2989,7 +3014,7 @@ void renderLoop() {
         { std::lock_guard<std::mutex> l(mutex); renderer->setGlass(glassPieces, glassSaturation); }
         double cpuMs = 0;
         VkRenderer::FrameStats stats;
-        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildings3d(buildings3d.load());renderer->setCamera(cam);
+        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildings3d(buildings3d.load());renderer->setNavLook(navLook.load());renderer->setCamera(cam);
         frameItems=fallback;
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetKey,
@@ -3701,6 +3726,11 @@ void setBuildings3d(bool on) {
     if(buildings3d.exchange(on)==on)return;
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map buildings3d enabled=%d",on?1:0);changed.notify_all();
+}
+void setNavLook(bool on) {
+    if(navLook.exchange(on)==on)return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    diag::log("map navigation look=%d",on?1:0);changed.notify_all();
 }
 void setMarkingsVisible(bool visible) {
     if(markingsVisible.exchange(visible)==visible)return;

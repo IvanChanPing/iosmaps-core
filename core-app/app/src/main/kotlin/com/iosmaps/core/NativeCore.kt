@@ -60,6 +60,8 @@ object NativeCore {
     external fun setOblique(enabled: Boolean)
     /** 3D switch: raised buildings, landmark models and (Satellite) Flyover only while on; a tilt alone stays flat. */
     external fun setBuildings3d(on: Boolean)
+    /** During a trip: raised buildings let the roads behind them show through (never other buildings), as in iOS navigation. */
+    external fun setNavLook(on: Boolean)
     // Satellite map mode (Apple style-7 imagery only); restored from preferences like the 3D switch.
     external fun setSatellite(enabled: Boolean)
     /** The blue location dot: place and how far off it may be (metres). Draws from the first call until [hideUser]. */

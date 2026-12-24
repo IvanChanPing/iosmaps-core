@@ -70,6 +70,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setResumed(JN
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setBuildings3d(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setBuildings3d(on == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setNavLook(JNIEnv*, jobject, jboolean on) {
+    iosmaps::core::setNavLook(on == JNI_TRUE);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setMarkingsVisible(JNIEnv*, jobject, jboolean visible) {
     iosmaps::core::setMarkingsVisible(visible == JNI_TRUE);
 }

@@ -14,7 +14,7 @@ layout(push_constant) uniform Push {
     vec4 stripe;      // clip offset per unit of signed normalized elevation (height scale already applied)
     vec4 view;        // x = record index
     vec4 lift;        // unused here (map_globe street-ground lift)
-    vec4 extra;       // y = G, iOS terrain-on factor (0 = flat ground); z = 1: turned flat map, tile footprint style colour
+    vec4 extra;       // y = G, iOS terrain-on factor (0 = flat ground); z = 1: turned flat map, tile footprint style colour; w = 1: navColour
 } pc;
 struct TileRecord {
     mat4 mvp;
@@ -30,7 +30,9 @@ layout(location = 1) in vec2 elevationBase;   // x = absolute Z, y = section bas
 layout(location = 2) in vec2 normal;
 layout(location = 3) in vec4 rgb;
 layout(location = 4) in vec2 footprint;       // x = 1 on wall-bottom vertices
+layout(location = 5) in vec4 navColour;       // navigation: tile tint x material, a = its opacity (core.cpp colourBuildings)
 layout(location = 0) out vec4 faceColor;
+invariant gl_Position;                        // the depth-only pass and the colour pass must agree to the last bit
 
 vec4 bernstein(float t) {
     float s = 1.0 - t;
@@ -59,5 +61,6 @@ void main() {
     float shade = dot(normal, normal) < 0.001 ? 1.0 : 0.62 + 0.22 * abs(normal.y) - 0.08 * normal.x;
     // Turned flat map (pc.extra.z = 1): the flat footprint colour as-is, like the unturned flat map's stencil/cover fill.
     if (pc.extra.z > 0.5) faceColor = vec4(pc.color.rgb, pc.color.a * pc.line.w);
+    else if (pc.extra.w > 0.5) faceColor = vec4(clamp(navColour.rgb * shade, 0.0, 1.0), navColour.a * pc.color.a * pc.line.w);
     else faceColor = vec4(clamp((rgb.a > 0.5 ? rgb.rgb : pc.color.rgb) * shade, 0.0, 1.0), pc.color.a * pc.line.w);
 }

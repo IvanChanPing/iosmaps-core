@@ -167,6 +167,7 @@ struct SolidMesh {
     std::vector<std::uint32_t> indices;
     std::vector<MeshChunk> chunks;
     std::vector<SolidRun> runs;
+    std::vector<std::uint32_t> nav; // R,G,B,A bytes per vertex for navigation (core.cpp colourBuildings; not on disk; empty = as while browsing)
     float heightScale=1; // metres = signed normalized Z * scale, common tile domain
 };
 struct TileMesh {
@@ -192,7 +193,7 @@ struct TileMesh {
     bool smallIndices() const { return true; }       // partitioned at build time, never widened on the GPU
     std::size_t flatBytes() const { return vertices.size()*sizeof(MeshVertex)+heights.size()*2+indices.size()*2; }
     std::size_t solidOffset() const { return solid.vertices.empty()?flatBytes():(flatBytes()+15)&~std::size_t{15}; }
-    std::size_t gpuBytes() const { return solidOffset()+solid.vertices.size()*sizeof(SolidVertex)+solid.indices.size()*2; }
+    std::size_t gpuBytes() const { return solidOffset()+solid.vertices.size()*(sizeof(SolidVertex)+4)+solid.indices.size()*2; }
 };
 void partitionMesh(TileMesh& mesh);
 void partitionMesh(SolidMesh& mesh);

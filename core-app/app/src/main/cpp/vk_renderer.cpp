@@ -191,7 +191,7 @@ VkRenderer::~VkRenderer() {
         for (auto& [id, t] : tiles_) retire(t.buffer, t.memory, 0);
         tiles_.clear();
         destroyRetired(true);   // after vkDeviceWaitIdle: nothing is in flight
-        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, groundDepthPipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,fadeSurfacePipe_,
+        for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, groundDepthPipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,solidGlobeDepthPipe_,fadeSurfacePipe_,
                              globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeGroundDepthPipe_, globeBasePipe_,
                              skyAtmoPipe_, skyStarsPipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
         if (skyLayout_) vkDestroyPipelineLayout(device_, skyLayout_, nullptr);
@@ -588,7 +588,7 @@ bool VkRenderer::createPipelines(std::string& error) {
     // Visual: translucent stroke bends no longer darken from segment overlap. Verification: Vulkan execution in CI.
     auto make = [&](int mode, VkPipeline* out) {
         VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        if(mode==4){dss.depthTestEnable=VK_TRUE;dss.depthWriteEnable=VK_TRUE;dss.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;}
+        if(mode==4||mode==7){dss.depthTestEnable=VK_TRUE;dss.depthWriteEnable=VK_TRUE;dss.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;}
         // Mode 6 = mode 2 (opaque line/fill) + depth test LessEqual + write: the raised street ground (terrain-on step 4).
         // iOS draws its opaque style-58/79 ground depth-tested LessEqual with depth writes (0x1b7516668, Codex seam note).
         if(mode==6){dss.depthTestEnable=VK_TRUE;dss.depthWriteEnable=VK_TRUE;dss.depthCompareOp=VK_COMPARE_OP_LESS_OR_EQUAL;}
@@ -610,7 +610,8 @@ bool VkRenderer::createPipelines(std::string& error) {
         }
         VkPipelineColorBlendAttachmentState blend{};
         if(mode==5)claimFadeSample(dss);
-        blend.colorWriteMask = mode == 0 || mode == 3 ? 0 : (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
+        blend.colorWriteMask = mode == 0 || mode == 3 || mode == 7 ? 0 :   // 7 = buildings, depth only
+             (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
         // Apple's style colours carry alpha (state borders #b3009e at 70 %, casing 35 %): standard "over" blending.
         // Without it Vulkan writes the colour unmodified (run 48599350941: opaque magenta border). UNORM swapchain = blend in
         // encoded sRGB values. Shader output is straight RGBA; alpha itself uses ONE, preserving opaque destination alpha.
@@ -714,7 +715,12 @@ bool VkRenderer::createPipelines(std::string& error) {
     if(r==VK_SUCCESS)r=make(4,&solidPipe_);
     // Items 11-13: the same depth-tested solid state with solid_globe.vert and the globe record layout.
     stages[0].module=modules.m[11];pipeLayout=globeLayout_;
+    // Second stream: the navigation colours. Pipeline 7 writes their depth first, so that only the nearest wall or roof is blended over the roads.
+    VkVertexInputBindingDescription solidBindings[]={binding,{1,4,VK_VERTEX_INPUT_RATE_VERTEX}};
+    VkVertexInputAttributeDescription solidGlobeAttrs[]={solidAttrs[0],solidAttrs[1],solidAttrs[2],solidAttrs[3],solidAttrs[4],{5,1,VK_FORMAT_R8G8B8A8_UNORM,0}};
+    vin.vertexBindingDescriptionCount=2;vin.pVertexBindingDescriptions=solidBindings;vin.vertexAttributeDescriptionCount=6;vin.pVertexAttributeDescriptions=solidGlobeAttrs;
     if(r==VK_SUCCESS)r=make(4,&solidGlobePipe_);
+    if(r==VK_SUCCESS)r=make(7,&solidGlobeDepthPipe_);
     stages[0].module=modules.m[2];pipeLayout=layout_;
     if (r != VK_SUCCESS) { error = vkError("vkCreateGraphicsPipelines", r); return false; }
     return true;
@@ -986,7 +992,8 @@ bool VkRenderer::uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, in
     const VkDeviceSize heightBytes = mesh->heights.size() * 2;                     // 4 per vertex, keeps 2-byte index alignment
     t.heightOffset = vertexBytes; t.heightMetres = mesh->heights.empty() ? 0.f : mesh->heightMetres;
     t.indexOffset = vertexBytes + heightBytes;
-    t.solidVertexOffset=mesh->solidOffset();t.solidIndexOffset=t.solidVertexOffset+mesh->solid.vertices.size()*sizeof(SolidVertex);
+    t.solidVertexOffset=mesh->solidOffset();t.solidNavOffset=t.solidVertexOffset+mesh->solid.vertices.size()*sizeof(SolidVertex);
+    t.solidIndexOffset=t.solidNavOffset+mesh->solid.vertices.size()*4;
     const VkDeviceSize bytes = mesh->gpuBytes();
     std::size_t batchCount = 0;
     for (const auto& [z, b] : t.styled) batchCount += b->batches.size();
@@ -1020,6 +1027,8 @@ bool VkRenderer::uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, in
         }
         if(!mesh->solid.vertices.empty()) {
             std::memcpy(out+t.solidVertexOffset,mesh->solid.vertices.data(),mesh->solid.vertices.size()*sizeof(SolidVertex));
+            if(mesh->solid.nav.size()==mesh->solid.vertices.size())std::memcpy(out+t.solidNavOffset,mesh->solid.nav.data(),mesh->solid.nav.size()*4);
+            else for(std::size_t i=0;i<mesh->solid.vertices.size();++i)std::memcpy(out+t.solidNavOffset+i*4,&mesh->solid.vertices[i].r,4);   // the browse colour
             auto* idx=reinterpret_cast<std::uint16_t*>(out+t.solidIndexOffset);
             for(std::size_t i=0;i<mesh->solid.indices.size();++i)idx[i]=static_cast<std::uint16_t>(mesh->solid.indices[i]);
         }
@@ -1892,16 +1901,23 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // now they stand only while the 3D switch is on (buildings3d_) AND the camera is really tilted.
             const double rise=(buildings3d_&&camera_.tilted())?1.0:0.01;
             // Each building tile already has its record (live index, written above); walls rise along the tile's geodetic up (globe::upClip) by heightScale metres.
-            auto& drawn=solidDrawn_;drawn.clear();
-            vkCmdBindPipeline(f.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,solidGlobePipe_);bound=solidGlobePipe_;setScissor(full);
+            // iOS navigation (submitRenderItems 0x1b7228e6c, layoutMaterialRenderables 0x1b75106a4): depth of all buildings first, then their colour
+            // blended (nav colours, alpha 0.8): roads show through a building, other buildings never do.
+            const bool seeThrough=navLook_&&rise==1.0&&solidGlobeDepthPipe_;
+            auto& drawn=solidDrawn_;
+            for(int step=seeThrough?0:1;step<2;++step){
+            drawn.clear();const VkPipeline pipe=step==0?solidGlobeDepthPipe_:solidGlobePipe_;
+            vkCmdBindPipeline(f.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipe);bound=pipe;setScissor(full);
             for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3&&l.tile->solidIndexCount&&std::find(drawn.begin(),drawn.end(),l.item->id)==drawn.end()){
                 drawn.push_back(l.item->id);use(l);setScissor(full);
-                vkCmdBindVertexBuffers(f.cmd,0,1,&l.tile->buffer,&l.tile->solidVertexOffset);
+                const VkBuffer streams[]={l.tile->buffer,l.tile->buffer};const VkDeviceSize offsets[]={l.tile->solidVertexOffset,l.tile->solidNavOffset};
+                vkCmdBindVertexBuffers(f.cmd,0,2,streams,offsets);
                 vkCmdBindIndexBuffer(f.cmd,l.tile->buffer,l.tile->solidIndexOffset,VK_INDEX_TYPE_UINT16);
                 double up[4];globe::upClip(l.item->id.key,globeView_,up);
                 for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale*rise);
                 push.extra[1]=terrainG_;   // solid_globe.vert G (terrain-on in the 3D-button view; 0 = flat ground as before)
                 push.extra[2]=flatTurned?1.f:0.f;   // solid_globe.vert: 1 = flat footprint style colour, unshaded
+                push.extra[3]=seeThrough?1.f:0.f;   // solid_globe.vert: navigation colours
                 std::uint32_t color=0xffd8d5cfu;
                 for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=b.argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
@@ -1909,7 +1925,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 else{vkCmdPushConstants(f.cmd,globeLayout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
                 for(const auto& c:l.tile->solidChunks){vkCmdDrawIndexed(f.cmd,c.count,1,c.first,static_cast<std::int32_t>(c.vertexOffset),0);++stats.batches;stats.vertices+=c.count;stats.solidTriangles+=c.count/3;}
             }
-            push.extra[2]=0.f;
+            }
+            push.extra[2]=push.extra[3]=0.f;
             current=nullptr;   // the solid buffers replaced the tile's map buffers
             // Item 13: 3D landmark models (style-73 ch147) placed on the WGS84 ground of their building tile, depth-tested
             // with the buildings. One MVP per instance (double): anchor ECEF + east/north turned by yaw + up, scaled by the

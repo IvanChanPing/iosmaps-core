@@ -47,6 +47,7 @@ public:
     bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active(); }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
+    void setNavLook(bool on) { navLook_ = on; }          // a trip is on: buildings see-through over the roads
     void setBuildings3d(bool on) { buildings3d_ = on; }   // 3D switch: walls/landmarks rise only while on
     void setCamera(const CameraState& camera) { camera_=camera; }
     // Purpose: the zoomed-out globe (owner 2026-12-16). Invocation: core, every drawn frame, before drawTiles: the frame's
@@ -229,6 +230,7 @@ private:
     CameraState layoutCamera_;
     bool labelRetry_=true,fadeWasActive_=false;
     bool markingsVisible_ = true; // render-owned display option; skips only style58 lane/crosswalk passes
+    bool navLook_ = false;       // core.cpp navLook, copied each frame
     bool buildings3d_ = false;    // 3D switch (core.cpp buildings3d), copied each frame
     VkInstance instance_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
@@ -254,7 +256,7 @@ private:
     VkPipeline stencilPipe_ = VK_NULL_HANDLE, coverPipe_ = VK_NULL_HANDLE, linePipe_ = VK_NULL_HANDLE,
                groundDepthPipe_ = VK_NULL_HANDLE,   // linePipe_ + depth test/write: raised street ground (terrain-on step 4)
                lineMaskPipe_ = VK_NULL_HANDLE,solidPipe_ = VK_NULL_HANDLE,fadeSurfacePipe_ = VK_NULL_HANDLE,
-               solidGlobePipe_ = VK_NULL_HANDLE,   // items 11-13: buildings under the perspective camera
+               solidGlobePipe_ = VK_NULL_HANDLE, solidGlobeDepthPipe_ = VK_NULL_HANDLE,   // items 11-13: buildings under the perspective camera
                globeGroundDepthPipe_ = VK_NULL_HANDLE;   // map_globe + depth test/write: raised ground, 3D-button view
     // Globe path (see setGlobe): own pipeline layout = map push block + one read-only storage buffer of tile records,
     // the four map pipelines with map_globe.vert, and one persistently mapped record buffer per frame in flight.
@@ -328,7 +330,7 @@ private:
         std::shared_ptr<const MeshStyle> style;     // per-feature table for restyling (small)
         std::vector<MeshChunk> chunks;             // immutable UInt16 index domains, shared by every style
         std::vector<MeshChunk> solidChunks;
-        VkDeviceSize solidVertexOffset=0,solidIndexOffset=0;
+        VkDeviceSize solidVertexOffset=0,solidNavOffset=0,solidIndexOffset=0;
         std::size_t solidIndexCount=0;
         float heightScale=1;
         // Street-detail ground heights (TileMesh::heights) at heightOffset, binding 1; heightMetres 0 = tile has none.
