@@ -1,5 +1,6 @@
 // Purpose: validate flat detail retention through the actual Apple decoder, compact builder, styling and disk owner.
 // Invocation: Actions detail_check fixture.styl live.styl z14.vmp4 z17.vmp4 output.imc;
+// host-only --lanes live.styl output.imc checks the painted lanes (bus, bike);
 // host-only --road-cover live.styl screenshot.vmp4 also exercises the captured road/land-cover regression.
 // Contract: preserve source triangles/mappings; lane geometry and disk bytes never depend on display zoom.
 // Verification: synthetic material/unit assertions and real style-58 content/packing checks below; pixels via tour.
@@ -44,6 +45,7 @@ void roundtrip(const TileMesh& mesh, const char* path) {
     const auto reloaded = expand(restored);
     require(original.size() == reloaded.size() &&
             std::memcmp(original.data(), reloaded.data(), original.size() * sizeof(MeshVertex)) == 0, "disk changed triangles");
+    require(mesh.style->materials == restored.style->materials, "disk lost the street materials");
     require(mesh.style->stripes == restored.style->stripes && mesh.style->tileMetres == restored.style->tileMetres,
             "disk lost detail mapping or metre scale");
     for (int z : {12, 14, 18, 20, 14}) {
@@ -58,7 +60,7 @@ void roundtrip(const TileMesh& mesh, const char* path) {
     }
     require(indices == mesh.indices && packed.size() == mesh.vertices.size() &&
             std::memcmp(packed.data(), mesh.vertices.data(), packed.size() * sizeof(MeshVertex)) == 0, "zoom rebuilt geometry");
-    require(mesh.gpuBytes() == mesh.vertices.size() * 8 + mesh.indices.size() * 2, "expanded detail GPU format");
+    require(mesh.gpuBytes() == mesh.vertices.size() * 12 + mesh.indices.size() * 2, "expanded detail GPU format");
 }
 }
 int main(int argc, char** argv) {
@@ -90,6 +92,28 @@ int main(int argc, char** argv) {
                 require(land == 6 && road == 2, "screenshot road/land-cover coverage changed");
             }
             std::cout << "road-cover: six land-cover surfaces precede two road beds at zoom16..19\n";
+            return 0;
+        }
+        // Painted lanes: never the stylesheet's yellow; nothing without their material, that material's colour per look with it.
+        if (argc == 4 && std::string(argv[1]) == "--lanes") {
+            std::vector<iosmaps::SurfaceMesh> lane(2);
+            lane[1].attributes = {{5, 19}, {100, 0}};   // the road under it
+            lane[1].material_id = 0x110200000000012eull;
+            lane[1].triangles = {0, 0, 1, 0, 1, 1};
+            lane[0].attributes = {{5, 19}, {100, 18}, {101, 1}};
+            lane[0].material_id = 0x11020000000000d9ull;
+            lane[0].triangles = {0, 0, 1, 0, 1, 1};
+            const auto mesh = buildDetailMesh(lane, sheet(argv[2]), 17, 231);
+            require(mesh.style->features.size() == 2 && mesh.style->materials == std::vector<std::uint64_t>{0x11020000000000d9ull, 0x110200000000012eull}, "lane material lost");
+            require(styleMesh(*mesh.style, 18).batches.size() == 1, "a lane without its material must not be drawn");
+            MeshStyle painted = *mesh.style;
+            painted.lanePaint[0x11020000000000d9ull][0][18] = 0xffe5b0aeu;
+            painted.lanePaint[0x11020000000000d9ull][1][18] = 0xffe2abaau;
+            const auto a = styleMesh(painted, 18), b = styleMesh(painted, 18, kLookNav);
+            require(a.batches.size() == 2 && a.batches[1].argb == 0xffe5b0aeu && b.batches.size() == 2 && b.batches[1].argb == 0xffe2abaau, "lane colour, over the road");
+            require(styleMesh(painted, 16).batches.size() == 1, "a lane must be hidden below its zoom");
+            roundtrip(mesh, argv[3]);
+            std::cout << "lanes: coloured by their own material, kept on disk\n";
             return 0;
         }
         require(argc == 6, "usage: detail_check fixture live z14 z17 output");

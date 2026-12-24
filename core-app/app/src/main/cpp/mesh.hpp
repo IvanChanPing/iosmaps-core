@@ -27,6 +27,7 @@
 #include "../../../../../renderer-core/bldg142.hpp"
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -129,6 +130,10 @@ struct MeshStyle {
     // Verification: Actions detail fixture and real style-58 captures. Elevated rendering is a separate content path.
     std::vector<std::array<float, 4>> stripes;
     float tileMetres = 1;
+    // Kind 2 only: Apple's DvMt (style-60) material number per feature, 0 = none (saved with the tile), and the finished colour of the painted
+    // lanes by material: [0 = browse, 1 = navigation][style zoom] ARGB, 0 = not drawn (core.cpp colourLanes, not saved).
+    std::vector<std::uint64_t> materials;
+    std::map<std::uint64_t, std::array<std::array<std::uint32_t, 24>, 2>> lanePaint;
     std::vector<std::array<float,4>> bounds; // kind3 only: one immutable tile-space bounding box per feature
     // Kind 2 only: the tile's chapter-101 terrain elevation raster (iOS DaVinciElevationRasterLayerDataSource), null when
     // absent. Read by VkLabels to put point labels / pins on the raised ground (elevation_raster.hpp).
@@ -256,6 +261,9 @@ inline constexpr int kLookBrowse = 0, kLookTransit = 1, kLookNav = 2;
 StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look = kLookBrowse);
 style::Attrs transitLook(style::Attrs attrs);   // a feature's attributes in Transit
 style::Attrs lookAttrs(style::Attrs attrs, int look);
+// A painted lane area of the street detail: attribute 100 = 18 (PavementArea) with marking colour 101 = 1. Bus lanes, bike lanes and others share
+// these two numbers and one stylesheet colour (yellow e9c62d); only their material tells them apart, so they are coloured from lanePaint alone.
+bool lanePavement(const style::Attrs& attrs);
 // Style and attributes of a feature in a look (-1 = not drawn there); own = its normal style. Navigation: Apple styles land cover only for
 // GroundMode 65617 = 1 (its detailed ground), so that is tried next; a feature with neither keeps its normal look (OURS), nothing disappears.
 std::pair<int, style::Attrs> lookStyle(const style::Sheet& sheet, int own, const style::Attrs& attrs, int look);

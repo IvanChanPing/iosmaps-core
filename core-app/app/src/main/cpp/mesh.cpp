@@ -725,6 +725,7 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         }
         f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
         st->features.push_back(f);
+        st->materials.push_back(s.material_id);
         std::array<float, 4> stripe{};
         if (crosswalk && s.has_mapping) {
             for (float v : s.mapping) if (!std::isfinite(v)) throw style::StyleError("detail: nonfinite mapping");
@@ -742,6 +743,7 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
     }
     appendRoadGeometry(m, *st, lanes, *sheet, orderZoom, interner, m);
     st->stripes.resize(st->features.size());
+    st->materials.resize(st->features.size());
     if (m.heights.size() != 2 * m.vertices.size()) throw style::StyleError("detail: height per vertex");
     if (!m.indices.empty()) {
         // Merge only vertices equal in BOTH streams: a raised deck and the street under it share XY, not height.
@@ -860,6 +862,11 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
     m.style=std::move(st);partitionMesh(m);m.solid=buildSolidMesh(t,m.quant);return m;
 }
 
+bool lanePavement(const style::Attrs& attrs) {
+    const auto kind = attrValue(attrs, 100), marking = attrValue(attrs, 101);
+    return kind && *kind == 18 && marking && *marking == 1;
+}
+
 // Purpose: derive material batches for retained areas and lines without changing packed geometry.
 // Invocation: local restyle/build worker. Contract: rings distinguish feature geometry inside a base tile; all area
 // batches precede line passes, and Vulkan sorts casing/fill across both source layers by native PID104.
@@ -925,6 +932,11 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
                     if (!(half > 0)) color = 0;
                 } else {
                     value.colour(style::kFillColour, color);
+                    if (lanePavement(attrs)) {
+                        const auto paint = i < mesh.materials.size() ? mesh.lanePaint.find(mesh.materials[i]) : mesh.lanePaint.end();
+                        color = paint == mesh.lanePaint.end() ? 0 : paint->second[look == kLookNav][std::size_t(std::clamp(zoom, 0, 23))];
+                        order = std::max(order, 2u);   // the sheet has lanes at 0 and the road at 1: sorted by that, the road hid every lane on the flat map
+                    }
                     if (material && *material == 3) pass = 0;
                     // Purpose: prevent high-order PINE land-cover fills from painting over low-order road beds.
                     // Invocation: detailed-tile build/restyle; renderer consumes pass6 before all road passes.
@@ -1066,7 +1078,8 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 11;  // 11 (2026-12-23): base tiles (kind 0) keep the areas only Transit shows; version-10 files of every other kind still read
+constexpr std::uint32_t kVersion = 12;  // 12 (2026-12-24): street detail (kind 2) keeps each area's material number; version 10 and 11 files of the other kinds still read
+                                         // 11 (2026-12-23): base tiles (kind 0) keep the areas only Transit shows; version-10 files of every other kind still read
                                          // 10 (2026-12-21): 512ccab (reverted) gave many tiles the same downloaded bytes; every cache < 10 may hold a wrong tile
                                          // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
                                          // 8 (2026-12-21): footprints are triangles grouped per culling cell; kind-3 caches < 8 hold stencil fans
@@ -1140,6 +1153,8 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
         if (st.stripes.size() != st.features.size()) { error = "detail mapping count"; return false; }
         w.put(&st.tileMetres, sizeof st.tileMetres);
         for (const auto& mapping : st.stripes) w.put(mapping.data(), sizeof(float) * 4);
+        if (st.materials.size() != st.features.size()) { error = "detail material count"; return false; }
+        w.put(st.materials.data(), st.materials.size() * 8);   // version 12
         const std::uint8_t present = st.elevation && st.elevation->valid() ? 1 : 0;   // version 6 elevation raster
         w.put(&present, 1);
         if (present) {
@@ -1238,7 +1253,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 10 && h.kind != 0) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.version < 10) { error = "cache before v10 (512ccab era: may hold another tile's data)"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
@@ -1310,6 +1325,8 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
             if (!r.get(mapping.data(), sizeof(float) * 4)) { error = "truncated detail mapping"; return false; }
             for (float v : mapping) if (!std::isfinite(v)) { error = "invalid detail mapping"; return false; }
         }
+        st->materials.resize(h.features);
+        if (!r.get(st->materials.data(), st->materials.size() * 8)) { error = "truncated detail materials"; return false; }
         std::uint8_t present = 0;
         if (!r.get(&present, 1)) { error = "truncated elevation flag"; return false; }
         if (present) {

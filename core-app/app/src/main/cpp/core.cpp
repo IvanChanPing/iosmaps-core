@@ -824,6 +824,27 @@ std::mutex buildingColourMutex;
 std::map<std::pair<std::uint64_t, int>, BuildingColour> buildingColours;   // (material, zoom)
 std::set<std::uint64_t> buildingColourFailed;                              // fetch failed this run: no retry per tile
 
+// One DvMt file from the disk cache or Apple; empty = not readable now (noted, not asked again this run). what = for the log.
+std::vector<std::uint8_t> materialBytes(const apple::Manifest& svc, std::uint64_t id, const char* what) {
+    char name[160];
+    std::snprintf(name, sizeof name, "/dvmt-%s-%016llx.bin", svc.materials.version.c_str(), static_cast<unsigned long long>(id));
+    const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
+    std::vector<std::uint8_t> bytes = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
+    if (!bytes.empty()) return bytes;
+    const auto request = apple::materialRequest(svc, id);
+    char label[64]; std::snprintf(label, sizeof label, "%s dvmt %016llx", what, static_cast<unsigned long long>(id));
+    auto r = getWithRetry(request.url, request.headers, label, kTileRefusalsBeforeNewManifest);
+    if (r.status == 200) bytes = ground::gunzipIfNeeded(std::move(r.body));
+    if (bytes.size() < 4 || std::memcmp(bytes.data(), "DvMt", 4) != 0) {
+        diag::log("%s HTTP %ld %s (%zu bytes): not used", label, r.status, r.error.c_str(), bytes.size());
+        std::lock_guard<std::mutex> l(buildingColourMutex);
+        buildingColourFailed.insert(id);
+        return {};
+    }
+    writeWholeFile(path, bytes);
+    return bytes;
+}
+
 void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
     auto& solid = mesh.solid;
     if (solid.runs.empty() || svc.materials.endpoint.empty()) return;
@@ -839,24 +860,8 @@ void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
             if (it != buildingColours.end()) { out = it->second; continue; }
             if (buildingColourFailed.count(id)) continue;
         }
-        char name[160];
-        std::snprintf(name, sizeof name, "/dvmt-%s-%016llx.bin", svc.materials.version.c_str(), static_cast<unsigned long long>(id));
-        const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
-        std::vector<std::uint8_t> bytes = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
-        if (bytes.empty()) {
-            const auto request = apple::materialRequest(svc, id);
-            char what[64]; std::snprintf(what, sizeof what, "building dvmt %016llx", static_cast<unsigned long long>(id));
-            auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest);
-            if (r.status == 200) bytes = ground::gunzipIfNeeded(std::move(r.body));
-            if (bytes.size() < 4 || std::memcmp(bytes.data(), "DvMt", 4) != 0) {
-                diag::log("building dvmt %016llx HTTP %ld %s (%zu bytes): keeps tile colour", static_cast<unsigned long long>(id),
-                          r.status, r.error.c_str(), bytes.size());
-                std::lock_guard<std::mutex> l(buildingColourMutex);
-                buildingColourFailed.insert(id);
-                continue;
-            }
-            writeWholeFile(path, bytes);
-        }
+        const auto bytes = materialBytes(svc, id, "building");
+        if (bytes.empty()) continue;   // keeps the tile colour
         BuildingColour both;
         std::uint32_t& c = both.browse;
         try {
@@ -901,6 +906,65 @@ void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
             v.r = std::uint8_t(c >> 16); v.g = std::uint8_t(c >> 8); v.b = std::uint8_t(c); v.a = 255;
         }
     }
+}
+
+// ---- painted lanes of the street detail (owner 2026-12-24 "those yellow thick lines on the street") ----------------------
+// APPLE: every street area names a DvMt material; bus lanes 11020000000000d9 = f1b6b4 (pink), bike lanes ..d8 = 51a495, both hidden below style zoom 17,
+// alpha 0.5 below 18, then 0.85. The stylesheet's one colour for them (e9c62d) is only the fallback of areas without a material. Client: browse
+// {emphasis 69 = 2}, navigation {MapMode 3, 69 = 1, 135 = 1}. Checked against iOS daylight pictures, mixed in linear light over the road's own material
+// (110200000000012e): bike 7da49d / iOS 7ea49d, bus ccaeac / iOS ceaead; navigation road 767d7e / iOS 767a7d.
+// OURS: our framebuffer blends in sRGB, so the lane gets that finished mix as a solid colour. A material that cannot be read leaves the lane out.
+const ground::Client kLaneNavClient = {{0, 3}, {1, 0}, {69, 1}, {81, 1}, {135, 1}};
+using LanePaint = std::array<std::array<std::uint32_t, 24>, 2>;
+LanePaint lanePaintOf(const std::vector<std::uint8_t>& lane, const std::vector<std::uint8_t>& road) {
+    LanePaint out{};
+    for (int look = 0; look < 2; ++look) for (int z = 0; z < 24; ++z) {
+        const auto& client = look ? kLaneNavClient : ground::kGlobeClient;
+        const auto m = ground::resolve(lane.data(), lane.size(), client, z);
+        if (!m.visible) continue;
+        const float a = road.empty() ? 1.f : std::clamp(m.alpha, 0.f, 1.f);
+        const auto under = road.empty() ? m : ground::resolve(road.data(), road.size(), client, z);
+        std::uint32_t c = 0xff;
+        for (std::size_t i = 0; i < 3; ++i) c = c << 8 | std::uint32_t(std::lround(ground::srgbFromLinear(m.rgb[i] * a + under.rgb[i] * (1 - a)) * 255.f));
+        out[std::size_t(look)][std::size_t(z)] = c;
+    }
+    return out;
+}
+std::mutex lanePaintMutex;
+std::map<std::uint64_t, LanePaint> lanePaints;   // by lane material
+
+void colourLanes(TileMesh& mesh, const apple::Manifest& svc) {
+    if (!mesh.style || mesh.style->kind != 2 || svc.materials.endpoint.empty()) return;
+    constexpr std::uint64_t kRoad = 0x110200000000012eull;   // Apple's road surface under the lanes
+    std::map<std::uint64_t, LanePaint> found;
+    for (std::size_t i = 0; i < mesh.style->features.size() && i < mesh.style->materials.size(); ++i) {
+        const auto id = mesh.style->materials[i];
+        if (!id || found.count(id) || !lanePavement(mesh.style->attrs[mesh.style->features[i].attrs])) continue;
+        {
+            std::lock_guard<std::mutex> l(lanePaintMutex);
+            if (const auto it = lanePaints.find(id); it != lanePaints.end()) { found.emplace(id, it->second); continue; }
+        }
+        {
+            std::lock_guard<std::mutex> l(buildingColourMutex);
+            if (buildingColourFailed.count(id) || buildingColourFailed.count(kRoad)) continue;
+        }
+        const auto lane = materialBytes(svc, id, "lane"), road = materialBytes(svc, kRoad, "road");
+        if (lane.empty() || road.empty()) continue;
+        try {
+            const auto paint = lanePaintOf(lane, road);
+            diag::log("lane dvmt %016llx colour z17 %08x z18 %08x navigation %08x %08x", static_cast<unsigned long long>(id),
+                      paint[0][17], paint[0][18], paint[1][17], paint[1][18]);
+            std::lock_guard<std::mutex> l(lanePaintMutex);
+            lanePaints[id] = paint;
+            found.emplace(id, paint);
+        } catch (const std::exception& ex) {
+            diag::log("lane dvmt %016llx unreadable: %s", static_cast<unsigned long long>(id), ex.what());
+        }
+    }
+    if (found.empty()) return;
+    auto style = std::make_shared<MeshStyle>(*mesh.style);   // the shared table is read-only once other threads can see it
+    style->lanePaint = std::move(found);
+    mesh.style = std::move(style);
 }
 
 // Never waits on the network, so built tiles reach the screen while downloads are slow.
@@ -974,6 +1038,7 @@ void localWorker(bool textOnly) {
                 }
                 utimensat(AT_FDCWD, path.c_str(), nullptr, 0);   // least-recently-used order: this file was just used
                 colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: material colours (not stored in the disk mesh)
+                colourLanes(*mesh, *svc);
                 StyledTile styled = styleMesh(*mesh->style, zoom, look);
                 {
                     std::lock_guard<std::mutex> l(mutex);
@@ -991,7 +1056,8 @@ void localWorker(bool textOnly) {
             StyledTile styled;
             double ms = 0;
             auto mesh = buildMesh(job.id, *raw, styles, zoom, styled, ms, job.id.layer == 2 ? detailGround(*svc, job.id.key) : 0);
-            if (look != kLookBrowse) styled = styleMesh(*mesh->style, zoom, look);   // buildMesh styles and logs the normal look
+            colourLanes(*mesh, *svc);
+            if (look != kLookBrowse || !mesh->style->lanePaint.empty()) styled = styleMesh(*mesh->style, zoom, look);   // buildMesh styles and logs the normal look
             bool saved = false;
             const std::string path = meshPath(job.id, *svc);
             if (!path.empty()) {
