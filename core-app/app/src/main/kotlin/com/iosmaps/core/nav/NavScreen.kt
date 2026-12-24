@@ -324,9 +324,11 @@ fun NavScreen(onEnd: () -> Unit) {
     var failuresSeen by remember(s.trip) { mutableIntStateOf(s.stopFailures) }
     LaunchedEffect(s.stopFailures) { if (s.stopFailures > failuresSeen) { failuresSeen = s.stopFailures; Toast.makeText(ctx, "The stop could not be changed. No route was found.", Toast.LENGTH_LONG).show() } }
 
-    BackHandler(enabled = anySheet || listExpanded) {
+    // Back closes an open card or the turn list first; with nothing open it ends the trip, as "End Route" does (owner 2026-12-24).
+    BackHandler {
         when { detailsOpen -> detailsOpen = false; mapOpen -> mapOpen = false; voiceOpen -> voiceOpen = false
-            settingsOpen -> settingsOpen = false; listExpanded -> listExpanded = false }
+            settingsOpen -> settingsOpen = false; listExpanded -> listExpanded = false
+            else -> { DiagLog.post("iosnav back ends the trip"); NavTrip.end("back pressed"); onEnd() } }
     }
 
     // chrome insets for the follow camera: below the sign, above the road pill (or tray)

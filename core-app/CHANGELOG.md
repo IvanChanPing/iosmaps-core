@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 21:55 — Navigation: the Back button or gesture now ends the navigation, like End Route. If a card or the turn list is open, Back closes that first.
 - 2026-12-24 21:43 — Less lag close up: a big map piece is now drawn once instead of again for every square of the screen it covers. The map looks the same.
 - 2026-12-24 21:43 — Zooming or panning back is quicker: map pieces that go off screen are kept for 30 seconds instead of being loaded again each time.
 - 2026-12-24 21:43 — Moving the map: new pieces at the edge of the screen appear at once, without a pale strip.
