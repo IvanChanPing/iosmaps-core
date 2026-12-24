@@ -236,6 +236,7 @@ std::map<int, MarkImageState> markImages;
 std::vector<int> markImageChanges;   // ids set or released since the renderer took them (released = absent from markImages)
 std::uint64_t markVersion = 0;
 std::vector<LabelTap> labelTaps, dotTaps;   // under mutex: what answers a tap (placeAt); written by the render thread
+void worldFromLatLon(double lat, double lon, double& wx, double& wy);   // defined with project() below
 std::uint64_t markImageLogs = 0;
 // Defined with project() below: one lat/lon -> map-surface pixels for a given camera (NaN when not visible).
 void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y);
@@ -1263,11 +1264,22 @@ void trafficWorker() {
                     trafficSources.erase(std::min_element(trafficSources.begin(), trafficSources.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; }));
             }
             auto mesh = std::make_shared<TileMesh>(buildStrokeMesh(kTrafficLayer, styles, strokes.xy, strokes.z, traffic::runs(strokes)));
+            bool readable = false;
+            auto incidents = traffic::incidents(*live.raw, key, *styles, readable);
+            if (!readable) diag::log("ERROR traffic incidents not readable %d/%u/%u bytes=%zu", key.z, key.x, key.y, live.raw->size());
+            const std::size_t incidentCount = incidents.size();
+            if (incidentCount) {
+                float points = 0;
+                for (const auto& i : incidents) for (const auto size : i.size) if (size) incidentPicture(i.kind, size, float(camera.snapshot().density), points);   // made here, not on the render thread
+                auto own = std::make_shared<MeshStyle>(*mesh->style);
+                own->incidents = std::move(incidents);
+                mesh->style = std::move(own);
+            }
             const int zoom = [] { const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
             auto styled = traffic::style(*mesh->style, zoom);
-            diag::log("traffic tile %d/%u/%u lines=%zu misfits=%zu raised=%d drawn looks=%zu zoom=%d speeds age=%.0fs refresh=%d ms=%.0f", key.z, key.x, key.y,
+            diag::log("traffic tile %d/%u/%u lines=%zu misfits=%zu raised=%d drawn looks=%zu zoom=%d speeds age=%.0fs refresh=%d ms=%.0f incidents=%zu", key.z, key.x, key.y,
                       strokes.list.size(), strokes.misfits, strokes.z.empty() ? 0 : 1, styled.batches.size(), zoom,
-                      std::chrono::duration<double>(Clock::now() - live.at).count(), known ? 1 : 0, msSince(t0));
+                      std::chrono::duration<double>(Clock::now() - live.at).count(), known ? 1 : 0, msSince(t0), incidentCount);
             {
                 std::lock_guard<std::mutex> l(mutex);
                 store[job.id].dueAt = live.at + kTrafficLife;
@@ -2886,6 +2898,51 @@ void renderLoop() {
                 if (now != logged && Clock::now() - loggedAt > std::chrono::seconds(2)) {
                     logged = now; loggedAt = Clock::now();
                     diag::log("transit dots tiles=%zu dots=%zu interchanges=%zu badges=%zu pictures=%zu zoom=%.2f", now[0], now[1], now[2], now[3], dotImages.size() + badgeImages.size(), cam.zoom + cam.zoomShift);
+                }
+            }
+            // Accidents, roadwork and closures of the traffic tiles in view, over the transit dots. Render thread only.
+            static std::map<std::shared_ptr<const Picture>, int> incidentImages;
+            if (newRenderer) incidentImages.clear();
+            if (trafficOn.load() && !satelliteMode) {
+                struct Found { const TrafficIncident* what; double x, y; float reach; std::shared_ptr<const Picture> picture; };
+                std::vector<std::shared_ptr<const MeshStyle>> owners;
+                std::set<TileId> seen;
+                std::vector<Found> found;
+                const float density = float(cam.density);
+                const double zoom = cam.zoom + cam.zoomShift;
+                const auto label = std::size_t(std::clamp(int(std::floor(zoom)), 0, 23));
+                for (const auto& item : fallback) if (item.id.layer == kTrafficLayer && seen.insert(item.id).second)
+                    if (auto owner = renderer->styleOf(item.id); owner && !owner->incidents.empty()) {
+                        for (const auto& i : owner->incidents) {
+                            if (!i.size[label] || zoom < i.from || zoom > i.to) continue;
+                            float points = 0;
+                            auto picture = incidentPicture(i.kind, i.size[label], density, points);
+                            if (!picture) continue;
+                            double wx, wy;
+                            worldFromLatLon(i.lat, i.lon, wx, wy);
+                            found.push_back({&i, wx * cam.pixelsPerWorld(), wy * cam.pixelsPerWorld(), points / 2 * density, std::move(picture)});
+                        }
+                        owners.push_back(std::move(owner));
+                    }
+                // OURS: the ones Apple shows from further out win, then accidents and closures; one that would touch a better one is left out.
+                std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) {
+                    const auto key = [](const Found& f) { return std::make_tuple(f.what->from, f.what->kind == 1 ? 0 : f.what->kind == 3 ? 1 : 2, f.what->kind, f.what->lat, f.what->lon); };
+                    return key(a) < key(b); });
+                std::vector<const Found*> kept;
+                for (const auto& f : found) if (std::none_of(kept.begin(), kept.end(), [&](const auto* k) { return std::hypot(k->x - f.x, k->y - f.y) < k->reach + f.reach; })) kept.push_back(&f);
+                for (auto it = kept.rbegin(); it != kept.rend(); ++it) {   // the best on top
+                    const auto& f = **it;
+                    const auto [at, fresh] = incidentImages.try_emplace(f.picture, dotImage);
+                    if (fresh) renderer->markImage(dotImage++, f.picture->w, f.picture->h, f.picture->rgba);
+                    MarkPinState p;
+                    p.image = at->second; p.lat = f.what->lat; p.lon = f.what->lon; p.u = p.v = .5f;
+                    mapPins.push_back(p);
+                }
+                static std::array<std::size_t, 2> logged{};
+                static auto loggedAt = Clock::time_point{};
+                if (const std::array<std::size_t, 2> now{found.size(), kept.size()}; now != logged && Clock::now() - loggedAt > std::chrono::seconds(2)) {
+                    logged = now; loggedAt = Clock::now();
+                    diag::log("traffic incidents in range=%zu shown=%zu tiles=%zu zoom=%.2f", now[0], now[1], owners.size(), zoom);
                 }
             }
             { std::lock_guard<std::mutex> l(mutex); dotTaps = std::move(shownDots); transitShown.swap(shownLines); transitShownZoom = targetZoom; }

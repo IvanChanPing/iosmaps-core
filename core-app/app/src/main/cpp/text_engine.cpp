@@ -335,6 +335,23 @@ std::shared_ptr<const Picture> badgePicture(std::uint32_t type,const std::string
     out->rgba.assign(data+8,data+bytes);e->DeleteLocalRef(packet);
     std::lock_guard<std::mutex> l(guard);known[key]=out;return out;
 }
+// traffic-incidents.webp: 4 columns (crash, roadwork, warning, no entry) x 4 rows (icon sizes 3, 4, 6, 7), cells of 114 pixels, 3 pixels per
+// point, icon in the middle. Composed from Apple's Default_Icons @3x (map key 65544, art style 10) by tools-notes/incidents/incicon.py.
+std::shared_ptr<const Picture> incidentPicture(std::uint32_t kind,int size,float density,float& points){
+    constexpr int kCell=114,kColumns[]={-1,0,1,3,2,2,2,3};constexpr float kPoints[]={16,18,22,26};
+    const int column=kind<8?kColumns[kind]:-1,row=size<=3?0:size<=5?1:size==6?2:3;
+    points=kPoints[row];if(column<0||!(density>0))return {};
+    static std::mutex guard;static std::map<std::array<int,3>,std::shared_ptr<const Picture>> known;
+    const std::array<int,3> key{column,row,int(std::lround(density*100))};
+    std::lock_guard<std::mutex> l(guard);auto& kept=known[key];if(kept)return kept;
+    const auto art=cropArtwork("traffic-incidents.webp",column*kCell,row*kCell,kCell,kCell);
+    auto out=std::make_shared<Picture>();out->w=out->h=std::clamp(int(std::lround(kCell/3.f*density)),1,1024);out->rgba.resize(std::size_t(out->w)*out->h*4);
+    const auto at=[&](int x,int y,int c){x=std::clamp(x,0,kCell-1);y=std::clamp(y,0,kCell-1);const auto* p=&art[(std::size_t(y)*kCell+x)*4];return c==3?float(p[3]):float(p[c])*p[3]/255;};
+    const float step=float(kCell)/float(out->w);
+    for(int y=0;y<out->h;++y)for(int x=0;x<out->w;++x){const float u=(x+.5f)*step-.5f,v=(y+.5f)*step-.5f;const int i=int(std::floor(u)),j=int(std::floor(v));const float a=u-i,b=v-j;
+        for(int c=0;c<4;++c)out->rgba[(std::size_t(y)*out->w+x)*4+c]=std::uint8_t(std::lround((at(i,j,c)*(1-a)+at(i+1,j,c)*a)*(1-b)+(at(i,j+1,c)*(1-a)+at(i+1,j+1,c)*a)*b));}
+    kept=out;return out;
+}
 int glyphPadding(){return rasterPadding;}
 void configureGlyphRaster(int padding){
     if(padding<1||padding>32)throw std::runtime_error("glyph padding configuration");rasterPadding=padding;

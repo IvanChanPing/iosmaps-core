@@ -77,6 +77,9 @@ void initializeTextWorker(); // assets/fonts on core-load before manifest public
 // A transit line badge (CoreShields.kt transitBadge): Apple's art in the line's colour with its text, `density` pixels per point; null = no art.
 // Any worker thread; the same badge is drawn once.
 std::shared_ptr<const Picture> badgePicture(std::uint32_t type,const std::string& text,std::uint32_t argb,float density);
+// The icon of a traffic incident (mesh.hpp TrafficIncident) with its shadow, premultiplied, `density` pixels per point; `points` = its width
+// without the shadow. Apple's own art; null = no icon for this kind. Any thread; each picture is made once.
+std::shared_ptr<const Picture> incidentPicture(std::uint32_t kind,int size,float density,float& points);
 std::size_t trimTextCaches(); // onTrimMemory: drop decoded artwork + memoised looks (rebuilt on demand)
 // Purpose: prepare optional lettering independently of drawable geometry/cache publication.
 // Invocation: core's label-role worker after the source reaches the GPU. Contract: immutable input,

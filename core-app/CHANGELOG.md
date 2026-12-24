@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 02:26 — Traffic: accidents, roadwork, closed roads and other warnings now show on the map as icons while Traffic is on, from zoom 11 on. They are Apple's own live reports and icons, new every 2 minutes. Up close more of them appear.
 - 2026-12-24 01:49 — Transit map: tap a train or bus line to highlight it. The line keeps its colour and gets thicker, all other lines turn grey, and its stations show. A small card at the bottom names the line and its operator; if several lines share the track, tap their badges to switch. Tap an empty spot, the X or Back to end it. Opening a line from a station's departures highlights it too.
 - 2026-12-24 01:20 — Map Modes > Transit: up close, stations now have the sign of their transit system (the blue M in New York, the roundel in London), their name, and the badges of the lines that stop there. Signs of all 3,518 transit systems Apple has.
 - 2026-12-24 00:16 — Map Modes > Transit: train lines stay on the map when you zoom out (they disappeared below a certain zoom while their dots stayed).

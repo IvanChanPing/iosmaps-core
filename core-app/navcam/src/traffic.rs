@@ -1,7 +1,8 @@
 //! traffic: reads Apple's two traffic tiles (owner item 8, "ad traffi lines"). Not drawn yet: this is the reader only.
 //!
 //! - Live tile (style 12, data at zoom 8 and 12): which stretch of which road id moves how fast. zilch::TrafficDynamicTile 0x19086d19c,
-//!   flows part of decode_flows_and_incidents 0x19086fd64. Incidents follow the flows and are not read.
+//!   flows part of decode_flows_and_incidents 0x19086fd64; accidents, roadwork and closures after them: decode_incidents 0x1908709b8 and
+//!   decode_incident_attributes 0x1908705e0.
 //! - Skeleton tile (style 22, same z/x/y as the map tile): which road of the map tile has which road id. zilch::TrafficSkeletonTile
 //!   0x190877398, version 1 0x1908788a4, version 2 0x190878d00.
 //! - Shared: zilch::ReadBitstream 0x19086b800.. and the road id list TrafficSegmentList 0x190875600. All GeoServices 24B156.
@@ -71,8 +72,10 @@ fn road_ids(b: &mut Bits, count: usize) -> Option<Vec<i64>> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flow { pub id: i64, pub from: f32, pub to: f32, pub class: u32 }
 
-pub fn flows(tile: &[u8]) -> Option<Vec<Flow>> {
-    let b = &mut Bits::new(tile);
+pub fn flows(tile: &[u8]) -> Option<Vec<Flow>> { live(&mut Bits::new(tile)) }
+
+/// The live tile up to the end of the flows.
+fn live(b: &mut Bits) -> Option<Vec<Flow>> {
     if b.get(8)? != 1 { return None; }
     b.sized()?;   // feed time
     let n = b.count()?;
@@ -87,6 +90,65 @@ pub fn flows(tile: &[u8]) -> Option<Vec<Flow>> {
         let end = at.checked_add(c as usize)?;
         for f in out.get_mut(at..end)? { f.class = class as u32; }
         at = end;
+    }
+    Some(out)
+}
+
+/// An accident, roadwork, closure and so on. `kind`: 1 accident, 2 roadwork, 3 road closed, 4 event, 5 hazard, 6 lane closed, 7 ramp closed
+/// (VKTrafficIncidentType, one more than in the tile). Shown from map zoom `from` to `to` (255 = no end). WGS84 degrees.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Incident { pub lat: f64, pub lon: f64, pub kind: u32, pub from: u32, pub to: u32 }
+
+/// Texts (street, details, cross street; ids) stand compressed in the tile: skipped.
+fn skip_texts(b: &mut Bits, expected: usize) -> Option<()> {
+    let n = b.count()?;
+    if n != expected { return None; }
+    for _ in 0..n { b.sized()?; }
+    let (packed, _) = (b.sized()? as usize, b.sized()?);
+    b.at = b.at.next_multiple_of(32) + packed.div_ceil(4) * 32;
+    (b.at <= b.end).then_some(())
+}
+
+/// The incidents of a live tile; also some outside of it, as Apple sends them. Its second list (type "traffic") is not read: Apple's stylesheet
+/// has no look for it.
+pub fn incidents(tile: &[u8]) -> Option<Vec<Incident>> {
+    let b = &mut Bits::new(tile);
+    live(b)?;
+    let n = b.count()?;
+    let mut counts = [0usize; 7];   // sorted by type; the last two types are counted at the end
+    for c in &mut counts[..5] { *c = b.sized()? as usize; }
+    skip_texts(b, 3 * n)?;
+    road_ids(b, n)?;
+    b.get(2)?;
+    for _ in 0..3 { if b.bit()? == 1 { let w = b.gamma()? - 1; if w > 64 { return None; } for _ in 0..n { b.rice64(w)?; } } }   // start, end, last change
+    let w = b.get(6)?;
+    b.get64(w + 1)?;
+    let mut out = vec![Incident { to: 255, from: 8, ..Default::default() }; n];
+    if n > 0 {
+        let (x, y) = (b.width()?, b.width()?);
+        let turn = |v: u32| v as f64 * 360.0 / 4294967296.0;
+        for i in &mut out {
+            i.lon = turn(b.rice(x)?);
+            if i.lon >= 180.0 { i.lon -= 360.0; }
+            i.lat = turn(b.rice(y)?) - 90.0;
+        }
+    }
+    if b.bit()? == 1 { for _ in 0..n { if b.bit()? == 1 { b.gamma()?; } } for _ in 0..n { b.get(4)?; } }
+    for _ in 0..n { b.bit()?; }
+    if b.bit()? == 1 { skip_texts(b, n)?; }
+    for c in &mut counts[5..] { *c = b.sized()? as usize; }
+    let mut at = 0usize;
+    for (kind, c) in counts.into_iter().enumerate() {
+        let end = at.checked_add(c)?;
+        for i in out.get_mut(at..end)? { i.kind = kind as u32 + 1; }
+        at = end;
+    }
+    // Older tiles may end after each of these blocks.
+    if b.at < b.end && b.bit()? == 1 { for _ in 0..n { let high = b.bit()?; b.bit()?; if high == 1 { b.bit()?; } } }   // significance
+    if b.at < b.end && b.bit()? == 1 { for i in &mut out { i.from = b.get(3)? + 8; } }
+    if b.at < b.end {
+        for _ in 0..b.sized()? { let i = b.sized()? as usize; let z = b.get(3)? + 8; out.get_mut(i)?.to = if z > 14 { 255 } else { z }; }
     }
     Some(out)
 }
@@ -192,15 +254,31 @@ mod tests {
         let base = 75i64 << 47 | 96i64 << 32;
         assert_eq!(flows(&live()).unwrap(), [Flow { id: -(base + 7), from: 0.2, to: 1.0, class: 0 }, Flow { id: base + 261, from: 0.0, to: 1.0, class: 3 }]);
     }
+    #[test] fn reads_hand_made_incidents() {
+        let mut o = Out(live(), 0);
+        o.1 = { let t = live(); let b = &mut Bits::new(&t); super::live(b).unwrap(); b.at };   // goes on right after the flows
+        o.sized(2).sized(1).sized(0).sized(0).sized(0).sized(0);                  // two incidents, one accident
+        o.sized(6); for _ in 0..6 { o.sized(1); } o.sized(5).sized(9);            // six texts, 5 bytes packed
+        while o.1 % 32 != 0 { o.bits(0, 1); } o.bits(0, 32).bits(0, 32);
+        o.sized(1).bits(75, 8).bits(96, 8).gamma(9).bits(0, 1).bits(0, 1).bits(7, 8).bits(0, 1).bits(0, 1).bits(8, 8);   // road ids
+        o.bits(0, 2).bits(1, 1).gamma(3).bits(0b010, 3).bits(0b001, 3).bits(0, 2);   // start times only
+        o.bits(3, 6).bits(5, 4).gamma(33).gamma(33);                              // both positions as 32 bit numbers
+        for (x, y) in [(3412137829u64, 1560026563u64), (100, 0x8000_0000)] { o.bits(0, 1).bits(x, 32).bits(0, 1).bits(y, 32); }
+        o.bits(0, 1).bits(0, 2).bits(0, 1).sized(0).sized(1);                     // no lanes, no ids; the other one is a closed ramp
+        o.bits(0, 1).bits(1, 1).bits(4, 3).bits(7, 3).sized(1).sized(1).bits(5, 3);
+        let v = incidents(&o.0).unwrap();
+        assert_eq!(v.iter().map(|i| (i.kind, i.from, i.to)).collect::<Vec<_>>(), [(1, 12, 255), (7, 15, 13)]);
+        assert!((v[0].lon + 73.997912).abs() < 1e-5 && (v[0].lat - 40.759916).abs() < 1e-5 && (v[1].lat - 90.0).abs() < 1e-6, "{v:?}");
+    }
     #[test] fn broken_tiles_give_nothing_and_never_panic() {
         let good = live();
-        for n in 0..good.len() { let _ = (flows(&good[..n]), pieces(&good[..n])); }
+        for n in 0..good.len() { let _ = (flows(&good[..n]), incidents(&good[..n]), pieces(&good[..n])); }
         assert!(flows(&good[..8]).is_none() && flows(&[]).is_none() && pieces(&[]).is_none());
         let mut x = 1u64;
         for round in 0..4000 {
             let mut t: Vec<u8> = (0..160).map(|_| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x as u8 }).collect();
             t[0] = if round % 2 == 0 { 0x40 } else { 0x80 };   // versions 2 and 1
-            let _ = (flows(&t), pieces(&t));
+            let _ = (flows(&t), incidents(&t), pieces(&t));
         }
     }
 }

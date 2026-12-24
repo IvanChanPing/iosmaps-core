@@ -2,6 +2,7 @@
 // traffic_join.rs); this hands it the road lines of the style-20 tile and copies the strokes out. Runs on a tile worker.
 // Checks: cargo test; tools/traffic_compare on the build box against Apple's own decoder and the reference join.
 #pragma once
+#include "camera.hpp"   // TileKey
 #include "mesh.hpp"
 #include "vmp4.hpp"
 #include <cstdint>
@@ -21,4 +22,7 @@ Strokes join(const ShapeLayer& roads, const std::vector<std::uint8_t>& skeleton,
 std::vector<StrokeRun> runs(const Strokes& strokes);
 // Colours and widths of a kind-7 tile at a style zoom (Apple's table, traffic_join.rs look). The styleMesh of this layer.
 StyledTile style(const MeshStyle& mesh, int zoom);
+// Accidents, roadwork and closures inside a map tile, from the same live tile; sizes and first zoom from the stylesheet (iOS
+// TrafficIncidentLabelFeature::updateStyleAttributes 0x1b6bb848c). Empty when there are none or the list cannot be read (`readable`).
+std::vector<TrafficIncident> incidents(const std::vector<std::uint8_t>& live, const TileKey& key, const style::Sheet& sheet, bool& readable);
 }  // namespace iosmaps::core::traffic

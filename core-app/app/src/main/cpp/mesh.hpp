@@ -99,6 +99,13 @@ struct BadgeRow {
     std::vector<std::array<double, 2>> track;             // world 0..1, y down
     std::vector<Badge> badges;                            // left to right beside the track
 };
+// An accident, roadwork, closure and so on (kind 7 only, traffic.hpp).
+struct TrafficIncident {
+    double lat = 0, lon = 0;
+    std::uint32_t kind = 0;                   // 1 accident, 2 roadwork, 3 road closed, 4 event, 5 hazard, 6 lane closed, 7 ramp closed
+    float from = 0, to = 100;                 // map zooms it is shown at
+    std::array<std::uint8_t, 24> size{};      // icon size by label zoom, 0 = not shown
+};
 // What a tap on a train or bus line needs (kind 8 only, transit.hpp).
 struct TransitLineInfo { std::uint64_t muid = 0; std::string name, system, badge; std::uint32_t argb = 0; };
 struct TransitTrack {
@@ -128,6 +135,7 @@ struct MeshStyle {
     std::vector<BadgeRow> badges;
     std::vector<TransitLineInfo> lines;
     std::vector<TransitTrack> tracks;
+    std::vector<TrafficIncident> incidents;
     // Purpose: publish optional platform lettering after drawable geometry, without a shared-field race.
     // Invocation: core's text result queue; only the render thread reads/writes these two members.
     // Contract: workers read immutable source metadata and return LabelData; no worker mutates this slot.

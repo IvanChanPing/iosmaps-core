@@ -1,5 +1,7 @@
 // traffic.cpp — see traffic.hpp.
 #include "traffic.hpp"
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <tuple>
 extern "C" {   // core-app/navcam/src/traffic_join.rs, same field order
@@ -12,6 +14,8 @@ TrafficStrokes* traffic_join(const std::uint8_t* skeleton, std::size_t skeletonB
 std::uint32_t traffic_look(std::uint32_t speed, std::uint32_t roadType, std::uint32_t zoom, bool raised, float* width);
 const TrafficStroke* traffic_strokes(const TrafficStrokes*, const float** xy, const float** z, std::size_t* points, std::size_t* count);
 void traffic_free(TrafficStrokes*);
+struct TrafficIncidentIn { double lat, lon; std::uint32_t kind, from, to; };   // traffic.rs Incident
+std::ptrdiff_t traffic_incidents(const std::uint8_t* live, std::size_t bytes, TrafficIncidentIn* out, std::size_t room);
 }
 namespace iosmaps::core::traffic {
 Strokes join(const ShapeLayer& roads, const std::vector<std::uint8_t>& skeleton, const std::vector<std::uint8_t>& live) {
@@ -70,6 +74,36 @@ StyledTile style(const MeshStyle& mesh, int zoom) {
         ++order;
         if (!argb || !f.indexCount) { ++out.invisible; continue; }
         out.batches.push_back({DrawBatch::Kind::Line, f.firstIndex, f.indexCount, argb, width / 2, order, 7});
+    }
+    return out;
+}
+std::vector<TrafficIncident> incidents(const std::vector<std::uint8_t>& live, const TileKey& key, const style::Sheet& sheet, bool& readable) {
+    const auto count = traffic_incidents(live.data(), live.size(), nullptr, 0);
+    readable = count >= 0;
+    if (count <= 0) return {};
+    std::vector<TrafficIncidentIn> all(static_cast<std::size_t>(count));
+    traffic_incidents(live.data(), live.size(), all.data(), all.size());
+    std::map<std::uint32_t, std::array<std::uint8_t, 24>> looks;   // by kind
+    std::vector<TrafficIncident> out;
+    const double n = std::exp2(key.z);
+    for (const auto& i : all) {
+        const double s = std::sin(std::clamp(i.lat, -85.05, 85.05) * 3.141592653589793 / 180);
+        const double x = (i.lon + 180) / 360 * n, y = (0.5 - std::log((1 + s) / (1 - s)) / (4 * 3.141592653589793)) * n;
+        if (std::floor(x) != double(key.x) || std::floor(y) != double(key.y)) continue;   // the live tile covers more than this map tile
+        const auto [look, fresh] = looks.try_emplace(i.kind);
+        if (fresh) {
+            const style::Attrs attrs{{5, 3}, {6, 222}, {10, 13}, {65536, 0}, {65537, 0}, {65544, i.kind}, {65605, 2}, {65617, 0}, {65627, 2}};
+            const int found = sheet.match(attrs);   // none for kinds without a look, such as plain slow traffic
+            constexpr int kSteps[] = {-1, 2, -2, 3, -3, 4, 5, 1, -4};   // PID 189 on the normal size 4, as in transit.cpp stationLook
+            for (int z = 0; found >= 0 && z < int(look->second.size()); ++z) {
+                const auto v = sheet.resolve(found, attrs, z);
+                if (v.has(91) && !v.integer(91)) continue;
+                const auto step = v.integer(189);
+                look->second[std::size_t(z)] = std::uint8_t(std::clamp(4 + (step >= 1 && step <= 9 ? kSteps[step - 1] : 0), 1, 9));
+            }
+        }
+        if (std::none_of(look->second.begin(), look->second.end(), [](auto v) { return v != 0; })) continue;
+        out.push_back({i.lat, i.lon, i.kind, float(i.from), i.to == 255 ? 100.f : float(i.to), look->second});
     }
     return out;
 }
