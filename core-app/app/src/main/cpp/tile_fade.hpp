@@ -14,6 +14,44 @@ namespace iosmaps::core {
 inline bool tileContains(const TileKey& outer,const TileKey& inner){
     return outer.z<=inner.z&&(inner.x>>(inner.z-outer.z))==outer.x&&(inner.y>>(inner.z-outer.z))==outer.y;
 }
+// Purpose: draw a big tile once instead of once per map square it stands in (owner 2026-12-24 "check for lag"). The graphics chip runs a tile's
+// whole geometry for every piece, whatever its clip: on the phone 60+ pieces gave a picture over 16.7 ms in 9 of 10 seconds, under 15 in 1 of 7.
+// Invocation: VkRenderer::drawTiles, each frame, after the fades. Contract: pieces of one tile with the same opacities and stage become one with
+// the square around them, only where every other square in use inside it is one of theirs, so no square shows a tile it did not show before
+// (a square nothing is drawn in may, that is off screen). The first piece keeps its place in the order. Verification: hostcheck/fade_check.cpp.
+template<class Item> void joinPieces(std::vector<Item>& items,const CameraState& camera){
+    std::vector<TileKey> cells;cells.reserve(items.size());
+    for(const auto& item:items)cells.push_back(item.region);
+    std::sort(cells.begin(),cells.end());cells.erase(std::unique(cells.begin(),cells.end()),cells.end());
+    std::vector<std::size_t> own;std::vector<bool> gone(items.size());
+    for(std::size_t i=0;i<items.size();++i){
+        if(gone[i])continue;
+        own.assign(1,i);
+        for(std::size_t j=i+1;j<items.size();++j)if(!gone[j]&&items[j].id==items[i].id&&items[j].opacity==items[i].opacity&&
+            items[j].opacityThin==items[i].opacityThin&&items[j].paintStage==items[i].paintStage)own.push_back(j);
+        if(own.size()<2)continue;
+        const auto join=[&](auto&& self,const TileKey& square,const std::vector<std::size_t>& pieces)->void{
+            if(pieces.size()<2)return;
+            const bool free=std::all_of(cells.begin(),cells.end(),[&](const TileKey& cell){return !(tileContains(square,cell)||tileContains(cell,square))||
+                std::any_of(pieces.begin(),pieces.end(),[&](std::size_t p){return tileContains(items[p].region,cell);});});
+            if(free){
+                auto& first=items[pieces.front()];first.region=square;tileScreenRect(camera,square,first.rect);
+                for(std::size_t k=1;k<pieces.size();++k)gone[pieces[k]]=true;
+                return;
+            }
+            for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x){
+                const TileKey quarter{square.z+1,square.x*2+x,square.y*2+y};std::vector<std::size_t> inside;
+                for(const auto p:pieces)if(tileContains(quarter,items[p].region))inside.push_back(p);
+                self(self,quarter,inside);}
+        };
+        TileKey square=items[i].region;
+        for(const auto p:own)while(!tileContains(square,items[p].region))square=square.parent();
+        join(join,square,own);
+    }
+    std::size_t kept=0;
+    for(std::size_t i=0;i<items.size();++i)if(!gone[i]){if(kept!=i)items[kept]=items[i];++kept;}
+    items.resize(kept);
+}
 template<class Item> class TileFades {
     static constexpr std::size_t none=std::numeric_limits<std::size_t>::max();
     struct Group { TileKey family;std::uint64_t revision,stage;double started;float p; };   // p = 0..1 of kSeconds
@@ -86,8 +124,10 @@ public:
             if(!continuing)retain(retain,old,old.item.region);
         }
         for(auto item:items){const auto group=groupFor(item);item.paintStage=next[group].stage;
+            // Fade in only over something: a square that comes on screen while the map moves, or was empty, is there at once.
+            const bool over=std::any_of(shown_.begin(),shown_.end(),[&](const auto& s){return s.enabled&&(tileContains(s.item.region,item.region)||tileContains(item.region,s.item.region));});
             const Paint* old=before(item);
-            nextPaint.push_back({item,group,none,old?arrived(*old):shown_.empty()?1.f:0.f,true});}   // on an empty screen the map is there at once
+            nextPaint.push_back({item,group,none,old?arrived(*old):over?0.f:1.f,true});}
         groups_=std::move(next);paint_=std::move(nextPaint);wanted_=items;
         std::stable_sort(paint_.begin(),paint_.end(),[](const auto& a,const auto& b){return a.item.paintStage<b.item.paintStage;});
         shown_.reserve(paint_.size());

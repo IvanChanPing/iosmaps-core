@@ -179,6 +179,7 @@ public:
         TileKey family,region; // joint selection identity and exact dyadic world clip
         float opacity=1,opacityThin=1;   // for solid and for see-through paint (tile_fade.hpp)
         std::uint64_t paintStage=0;
+        std::uint64_t wave=0;   // its paintStage before the stages were joined: tiles of one wave never overlap
         float transform[4];   // tile -> logical clip (camera.cpp tileTransform)
         bool clip;            // fallback ancestor: draw only inside `rect` (iOS fallback node for one missing tile)
         float rect[4];        // logical pixels x0, y0, x1, y1
@@ -233,7 +234,7 @@ private:
     std::vector<std::size_t> buildingSelection_; // render-owned scratch; grid order is restored before submission
     std::vector<TileId> solidDrawn_;
     CameraState layoutCamera_;
-    bool labelRetry_=true,fadeWasActive_=false;
+    bool labelRetry_=true,fadeWasActive_=false;double fadeLogAt_=0;
     bool markingsVisible_ = true; // render-owned display option; skips only style58 lane/crosswalk passes
     int lookFrom_ = -1; float lookMix_ = 1, navBuildings_ = 0; bool lookBusy_ = false, lookReady_ = false;   // setLook, each frame
     // The whole style zoom the colours have faded to (-1 = none yet): moves to the camera's in kStyleSeconds and is never more than one behind.
@@ -349,6 +350,7 @@ private:
         std::map<int, std::shared_ptr<const PreparedBatches>> styled; // exact zoom; identical draws share bounds/index, at most4 keys
         std::size_t vertexCount = 0, indexCount = 0;
         std::uint64_t lastFrame = 0;                // frame number that last drew it (set at upload: protected 2 frames)
+        double lastUsed = 0;                        // clock_ time of that
         std::vector<iosmaps::TreeInstance> landmarks;   // style-73 ch147 placements (item 13), CPU only
     };
     std::map<TileId, GpuTile> tiles_;

@@ -1056,6 +1056,7 @@ bool VkRenderer::uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, in
               styleZoom, t.vertexCount, t.indexCount, static_cast<unsigned long long>(bytes), batchCount, bytes > 0 ? 1 : 0,
               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - uploadStart).count(), heldAfter, source,
               replacing ? 1 : 0, static_cast<unsigned long long>(id.revision));
+    t.lastUsed = clock_.now;
     t.lastFrame = frameNumber_;   // a new upload is not evictable for 2 frames (Sol review: lastFrame 0 made it first in line)
     layerBytes_[id.layer] += t.allocBytes;
     tiles_.emplace(id, std::move(t));
@@ -1071,8 +1072,10 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
     // tiles drawn/uploaded in the last 2 frames are never candidates; a dropped tile frees its GPU buffer and its MeshStyle
     // (labels/text/styled batches); it reloads from the built-tile disk cache. Verification: "memory evict" receipts.
     constexpr double kFarHalfScreens = 3.0;              // centre > 1 screen beyond the view edge
-    constexpr std::size_t kLayerFloorBytes = 4u << 20;   // never squeeze a layer below 4 MB
-    constexpr std::uint64_t kFarIdleFrames = 60;         // OURS: ~0.5-1 s unused before a far tile is dropped
+    constexpr std::size_t kLayerFloorBytes = 16u << 20;  // never squeeze a layer below 16 MB
+    // OURS: a far tile is dropped after 30 s unused. Phone logs (2026-12-24, 1186 s): with 60 frames 71 % of 13527 uploads were tiles loaded
+    // again; 30 s saves 4590 of those 9606 for 11 MB more on average (45 MB at most). In the background trimMemory drops them all, as before.
+    constexpr double kFarIdleSeconds = 30;
     const double ppw = camera_.pixelsPerWorld();
     const double halfW = ppw > 0 ? camera_.widthPx / ppw / 2 : 0, halfH = ppw > 0 ? camera_.groundHeight() / ppw / 2 : 0;
     // Zoom staleness is judged against the levels this layer currently needs (its pinned tiles), not the camera's data
@@ -1108,9 +1111,9 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
         if (!pinned_.count(id) && !tileFades_.retains(id) && t.lastFrame + 2 <= frameNumber_) {
             const double d = distance(id);
             // Item 19 hysteresis (phone 8d2d437: coarse prefetch tiles uploaded then evicted "far" 19-26 ms later and
-            // reloaded, 10/301/385 x9, 1281 far evictions in ~40 s of zooming): far only after kFarIdleFrames unused;
+            // reloaded, 10/301/385 x9, 1281 far evictions in ~40 s of zooming): far only after kFarIdleSeconds unused;
             // over-budget eviction still takes them sooner (WebRender bug 1676909 / MapLibre out-of-view LRU).
-            order.push_back({(d > kFarHalfScreens || levelFar(id)) && t.lastFrame + kFarIdleFrames <= frameNumber_, d, id});
+            order.push_back({(d > kFarHalfScreens || levelFar(id)) && t.lastUsed + kFarIdleSeconds <= clock_.now, d, id});
         }
     if (order.empty()) return out;
     std::sort(order.begin(), order.end(), [](const Candidate& a, const Candidate& b) {
@@ -1335,7 +1338,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // so ground runs once below all roads, without changing TileFades presentation history.
     // Check the rotated pinch recording for missing roads as new tile families arrive.
     // The flat map too (2026-12-24): old and new tiles fade in one set of passes, so a road both have never disappears under new ground.
-    for (auto& item : paintItems_) item.paintStage = 0;
+    joinPieces(paintItems_, camera_);   // before the stages go: only pieces of one stage belong together
+    for (auto& item : paintItems_) { item.wave = item.paintStage; item.paintStage = 0; }
     const bool cameraChanged=layoutCamera_.cx!=camera_.cx||layoutCamera_.cy!=camera_.cy||layoutCamera_.zoom!=camera_.zoom||
         layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||layoutCamera_.oblique!=camera_.oblique||
         layoutCamera_.pitch!=camera_.pitch||layoutCamera_.bearing!=camera_.bearing;
@@ -1532,7 +1536,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     else if (lookMix_ < 1) { auto& m = mixed_[mixedCount++]; mixBatches(before->second->batches, pick->second->batches, lookMix_, m); batches = &m; }
                 }
             }
-            it->second.lastFrame = frameNumber_;
+            it->second.lastFrame = frameNumber_; it->second.lastUsed = clock_.now;
             if (item.id.layer <= 1 && pick->first >= 0 && pick->first < 32) frameStyles |= 1u << pick->first;
             if (item.id.layer == 6 && pick->second->batches.empty() && emptyRoadDraws_++ == 0) {
                 emptyRoadKey_ = item.id.key; emptyRoadPicked_ = pick->first; emptyRoadFrame_ = frameZoom;
@@ -1773,6 +1777,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         }
         // Pass 0: areas, tile by tile in item order (tiles do not overlap; a fallback ancestor comes first so the tiles it
         // stands in for are not hidden - core puts ancestors before real tiles).
+        bool claimed = false; std::uint64_t baseWave = 0;   // tiles of one wave share the once-per-pixel marks: one clear per wave, not per tile
         for (const auto& l : live) {
             if(l.item->paintStage!=paintStage)continue;
             if (l.item->id.layer != 0) continue;
@@ -1780,6 +1785,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // stencil, zero normals = plain fill). Same record/horizon as the tile, so it follows its patch exactly.
             // While it fades, a tile's ground is painted from the top down, each pixel once, so its areas do not shine through each other.
             const bool fadingBase = l.item->opacity < 1;
+            if (claimed && l.item->wave != baseWave) { resetFadeSamples(f.cmd, full); claimed = false; }
+            baseWave = l.item->wave;
             const auto paintGrid = [&] {
                 use(l);   // record index, scissor and tile scale of this tile
                 const VkBuffer gridBuffers[2] = {globeGridBuffer_, globeGridBuffer_};
@@ -1802,7 +1809,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if (!(l.item->opacity > 0)) continue;
                 for (auto b = l.batches->rbegin(); b != l.batches->rend(); ++b) if (b->pass == 0) { use(l); drawBatch(*b, 1); }
                 if (globeOn_) paintGrid();
-                resetFadeSamples(f.cmd, full);
+                claimed = true;
                 continue;
             }
             if (globeOn_) paintGrid();
@@ -1817,6 +1824,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 else drawBatch(b);
             }
         }
+        if (claimed) resetFadeSamples(f.cmd, full);
         // Globe ground (item 5): iOS DaVinci land/ocean colours over the style-1 areas just drawn (Codex ground answer s.1:
         // settled DaVinci ground replaces the style-1 area paint), below every line, road, latitude line and label.
         // The ground pipeline uses its own layout (set 0 compatible), so the map's bound pipeline/push cache is reset after.
@@ -2177,11 +2185,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     if(completedTiles)diag::log("tile shown count=%zu fadeMs=500",completedTiles);
     const bool countersChanged=fades_.shows!=loggedFades_.shows||fades_.hides!=loggedFades_.hides||fades_.tiles!=loggedFades_.tiles||
         fades_.zoomCuts!=loggedFades_.zoomCuts||fades_.peak!=loggedFades_.peak;
-    if(countersChanged||selectionChanged||(!fading()&&fadeWasActive_))
+    const bool logFades=(!fading()&&fadeWasActive_)||((countersChanged||selectionChanged)&&clock_.now-fadeLogAt_>=1);   // was on nearly every picture, 27 lines a second
+    if(logFades){fadeLogAt_=clock_.now;
         diag::log("fade session shows=%llu hides=%llu tiles=%llu zoomCuts=%llu peak=%llu midLabels=%llu midTiles=%llu active=%zu showMs=400 hideMs=400 tileMs=500",
             (unsigned long long)fades_.shows,(unsigned long long)fades_.hides,(unsigned long long)fades_.tiles,
             (unsigned long long)fades_.zoomCuts,(unsigned long long)fades_.peak,(unsigned long long)fades_.midLabels,(unsigned long long)fades_.midTiles,activeFades);
-    loggedFades_=fades_;fadeWasActive_=fading();
+        loggedFades_=fades_;}
+    fadeWasActive_=fading();
     // Purpose: prove same-generation HOME/resume reused the actual presented GPU resources, without an upload.
     // Invocation: once per attached Surface after a successful frame. Contract: deduplicated IDs, existing auto-upload,
     // no per-frame/per-tile logging. Verification: startup cache checks require both exact start-source identities.

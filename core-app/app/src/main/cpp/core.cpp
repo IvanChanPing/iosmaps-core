@@ -1607,10 +1607,10 @@ void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& r
                    std::uint64_t revision,const std::vector<CoverageSource>& retained,std::vector<CoverageSource>& selected,
                    std::vector<VkRenderer::DrawItem>& items,Coverage& cov,bool globe,bool sphere) {
     std::array<std::vector<TileKey>,coverageLayers> wanted;
-    // Layer 5 (globe latitude lines) is wanted only while the globe is drawn.
+    // Layer 5 (globe latitude lines) is wanted only on the real globe.
     // Layer 1 (style-20 roads) or layer 6 (style-66 DaVinci roads), never both, per daVinciRoads.
     const bool dv=daVinciRoads(svc,key,cam,sphere);   // sphere = the real globe; the 3D-button view uses layer 6 too
-    for(std::uint8_t layer=0;layer<kMeshLayers;++layer)if((layer!=5||globe)&&(layer!=kTrafficLayer||trafficOn.load())&&(layer!=kTransitLayer||transitOn.load())&&(layer==1?!dv:layer==6?dv:true))
+    for(std::uint8_t layer=0;layer<kMeshLayers;++layer)if((layer!=5||sphere)&&(layer!=kTrafficLayer||trafficOn.load())&&(layer!=kTransitLayer||transitOn.load())&&(layer==1?!dv:layer==6?dv:true))
         wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
     CoverageMask required;required.set(0);required.set(dv?6:1);
     const auto plan=planCoverage(key,wanted,required,[&](const CoverageSource& source){
@@ -2760,7 +2760,7 @@ void renderLoop() {
             // 3D-button view (perspective, not the real globe) takes style-66 raised roads too (owner 2026-12-21).
             for (const auto& k : data) dvCells.push_back(daVinciRoads(*svc, k, cam, globeOn && globeSplined));
             for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer) {
-                if (layer == 5 && !globeOn) continue;   // globe latitude lines: requested only while the globe is drawn
+                if (layer == 5 && !(globeOn && globeSplined)) continue;   // globe latitude lines: only the real globe draws them, not the turned or tilted map
                 if (layer == kTrafficLayer && !trafficOn.load()) continue;
                 if (layer == kTransitLayer && !transitOn.load()) continue;
                 const apple::Tileset& set = tilesetFor(*svc, layer);

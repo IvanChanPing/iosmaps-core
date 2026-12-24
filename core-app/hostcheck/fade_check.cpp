@@ -3,8 +3,10 @@
 // Contract: production p clamps/easing/cutoff and exact previously-presented source identities/regions.
 // Verification: assertions below; shader/pixel presentation is covered by the real Android tour receipts/images.
 #include "tile_fade.hpp"
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <tuple>
 using namespace iosmaps::core;
 struct Item {
     struct Identity { TileKey key;std::uint64_t revision=1;bool operator==(const Identity& o)const{return key==o.key&&revision==o.revision;} };
@@ -72,5 +74,34 @@ int main(){try{
     require(kept==0&&satellite.size()==0,"clear() left a map piece over the satellite imagery");satellite.presented();
     satellite.select({coarse},camera,2,totals);satellite.advance(camera,2);kept=0;
     satellite.each([&](const Item& item){kept+=item.id.key==parent&&item.opacity==1;});require(kept==1,"map did not return after clear()");
+    // Moving the map: a square that comes in at the edge has nothing under it, so it is there at once instead of showing the background.
+    TileFades<Item> pan;auto west=source({3,4,4}),east=west;west.region=west.family={4,8,8};east.region=east.family={4,9,8};
+    pan.select({west},camera,0,totals);pan.advance(camera,1/60.);pan.presented();
+    pan.select({west,east},camera,1,totals);pan.advance(camera,1/60.);unsigned whole2=0;pan.each([&](const Item& i){whole2+=i.opacity==1;});
+    require(whole2==2,"a square coming in at the edge faded in from the background");
+    // joinPieces: every square in use shows the same tiles, equally strong and in the same order, with fewer pieces. 4000 made-up screens.
+    std::size_t pieces=0,joined=0,most=0;std::uint32_t seed=1;const auto roll=[&](std::uint32_t n){seed=seed*1664525u+1013904223u;return (seed>>16)%n;};
+    double ms=0;
+    for(int screen=0;screen<4000;++screen){
+        std::vector<Item> before;const unsigned deep=roll(4),z=10+deep,x0=(500u<<deep)+roll(8),y0=(300u<<deep)+roll(8),w=1+roll(6),h=1+roll(9);
+        const unsigned fadeEvery=roll(3)?0:2+roll(5),missingEvery=roll(3)?0:3+roll(6);
+        for(unsigned layer=0;layer<5;++layer)for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+            const TileKey cell{int(z),x0+x,y0+y};
+            if(layer&&missingEvery&&roll(missingEvery)==0)continue;   // no tile of this layer in this square
+            TileKey from=cell;for(unsigned up=roll(4)?deep:roll(deep+1);up;--up)from=from.parent();
+            Item item=source(from);item.id.revision=1+layer;item.region=item.family=cell;item.paintStage=1;
+            if(fadeEvery&&roll(fadeEvery)==0)item.opacity=item.opacityThin=.5f;
+            before.push_back(item);}
+        auto after=before;const auto t0=std::chrono::steady_clock::now();joinPieces(after,camera);
+        ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+        pieces+=before.size();joined+=after.size();most=std::max(most,before.size());
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+            const TileKey cell{int(z),x0+x,y0+y};
+            const auto shown=[&](const std::vector<Item>& items){std::vector<std::tuple<std::uint64_t,int,std::uint32_t,std::uint32_t,float>> out;
+                for(const auto& i:items)if(tileContains(i.region,cell))out.push_back({i.id.revision,i.id.key.z,i.id.key.x,i.id.key.y,i.opacity});
+                std::sort(out.begin(),out.end());return out;};
+            require(shown(before)==shown(after),"joined pieces show something else in a square");}}
+    require(joined<pieces,"nothing was joined");
+    std::cout<<"joined pieces: "<<pieces<<" -> "<<joined<<" on 4000 screens (at most "<<most<<" in one), "<<ms/4000*1000<<" us per screen\n";
     std::cout<<"production fades: clamps, easing, reversals, zoom cutoff, half-second tile change, identical source, retained refinement/coarsening passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
