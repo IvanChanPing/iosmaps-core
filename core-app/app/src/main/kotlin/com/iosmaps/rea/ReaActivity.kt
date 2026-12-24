@@ -730,11 +730,12 @@ abstract class ReaActivity : ComponentActivity() {
     }
 
     /** GO (Directions): the live trip runs in C++ (com.iosmaps.core.nav.NavTrip -> nav_session.cpp) and NavScreen shows over the
-     * map (ReaContent). Drive only for now (the trip asks Apple for driving routes); needs location, asked here if missing.
+     * map (ReaContent). Driving, walking and cycling; needs location, asked here if missing.
      * The tapped row's index is kept so the same alternative is driven when Apple returns it again from the first GPS fix. */
     private fun startTrip(request: NavigationRequest) {
         DiagLog.post("nav go mode=${request.mode?.name} route=${request.routeIndex} coords=${request.hasCoordinates}")
-        if (request.mode != TravelMode.Drive) {
+        val transport = when (request.mode) { TravelMode.Drive -> 0; TravelMode.Walk -> 1; TravelMode.Cycle -> 2; else -> -1 }
+        if (transport < 0) {
             Toast.makeText(this, "Turn-by-turn navigation isn't available for ${request.mode?.label ?: "this mode"} yet", Toast.LENGTH_LONG).show(); return
         }
         if (!request.hasCoordinates) { Toast.makeText(this, "This stop has no location for turn-by-turn", Toast.LENGTH_LONG).show(); return }
@@ -744,7 +745,7 @@ abstract class ReaActivity : ComponentActivity() {
         }
         if (android.os.Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        com.iosmaps.core.nav.NavTrip.start(this, request.lat, request.lon, request.name, preferRoute = request.routeIndex)
+        com.iosmaps.core.nav.NavTrip.start(this, request.lat, request.lon, request.name, preferRoute = request.routeIndex, transport = transport)
     }
 
     private fun hasLocationPermission() =

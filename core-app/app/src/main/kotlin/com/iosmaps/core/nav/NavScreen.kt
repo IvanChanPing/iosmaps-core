@@ -295,7 +295,7 @@ fun NavScreen(onEnd: () -> Unit) {
     val pill: String? = when {
         !precise -> "Precise Location: Off"
         s.phase == "LOCATING" -> "Locating"
-        s.phase == "LOADING" -> "Getting directions to ${s.destName}" + if (prefs.getBoolean(NavTrip.KEY_AVOID_TOLLS, false)) " avoiding tolls…" else "…"
+        s.phase == "LOADING" -> "Getting directions to ${s.destName}" + if (s.transport == 0 && prefs.getBoolean(NavTrip.KEY_AVOID_TOLLS, false)) " avoiding tolls…" else "…"
         (s.phase == "GUIDING" || rerouting) && gpsQuiet -> "Locating"
         else -> null
     }

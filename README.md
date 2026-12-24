@@ -9,7 +9,8 @@ Each build installs over the previous one, and the app offers new builds by itse
 ## Features
 
 ### Navigation
-- Turn-by-turn directions for driving, with spoken instructions
+- Turn-by-turn directions for driving, walking and cycling, with spoken instructions
+- Starts in 3D; one switch turns it flat
 - Next-turn sign with lane arrows, the turn after it, and the full step list
 - Arrival time, minutes and distance left, refreshed during the trip
 - Rerouting when you leave the route; other routes on the map, tap one to take it
@@ -21,7 +22,7 @@ Each build installs over the previous one, and the app offers new builds by itse
 ### Directions
 - Routes for driving, walking and cycling, with alternatives
 - Change the start or destination to any place or address
-- Avoid tolls and highways, or hills, busy roads and stairs
+- Avoid tolls and highways
 
 ### Map
 - Four map modes: Explore, Driving, Transit and Satellite
@@ -47,7 +48,6 @@ Each build installs over the previous one, and the app offers new builds by itse
 - Suggested places nearby, favourites, Home and Work
 
 ## Not there yet
-- Turn-by-turn for walking and cycling (their routes do show)
 - Traffic alerts during a drive
 - Dark mode
 
@@ -55,7 +55,7 @@ Each build installs over the previous one, and the app offers new builds by itse
 | Folder | What it is |
 |---|---|
 | `core-app/` | The app: Kotlin and Compose screens, C++ engine in `app/src/main/cpp` |
-| `core-app/navcam/` | Rust library: navigation camera, traffic, transit lines, location dot |
+| `core-app/navcam/` | Rust library: navigation camera, following a route on foot and by bike, traffic, transit lines, location dot |
 | `renderer-core/` | Decoders for Apple's 3D map tiles |
 
 GitHub Actions builds every push to `main` and publishes it as its own release. What changed is in

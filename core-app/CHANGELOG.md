@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 11:56 — Navigation starts in 3D, with raised buildings. The 3D switch on the trip's Map card turns it flat and is remembered; after the trip the map goes back to what it was.
+- 2026-12-24 11:56 — GO now works for walking and cycling: spoken turns, rerouting and arrival, with the iPhone's own rules for finding you on the route on foot and by bike, and its walking and cycling cameras.
 - 2026-12-24 11:15 — The app no longer writes or sends any logs.
 - 2026-12-24 03:33 — Navigation camera: at a lane change the view drops low behind the car, almost flat over the road, as on iOS. In slow traffic on a highway it pulls out to show where the jam ends. Turns that follow each other closely are shown together.
 - 2026-12-24 03:02 — Location dot: when the phone gets no new location for 20 seconds, the dot turns grey, stops pulsing and loses its compass wedge, as on iOS. It turns blue again with the next location.

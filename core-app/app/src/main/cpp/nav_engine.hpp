@@ -14,6 +14,7 @@
 // every status field (host). Phone: UNVERIFIED. Threading: one instance per trip, one thread.
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -43,12 +44,28 @@ struct Status {   // what the screen needs after each fix
     std::string note;             // "match", "miss", "ignored-accuracy", "projected", "arrived-...", "reroute-blocked: ..."
 };
 
+enum class Transport { Car = 0, Walk = 1, Cycle = 2 };
+struct Match { double along = 0, lat = 0, lng = 0, distance = 0, score = 0; int seg = 0, step = -1; bool good = false; };   // step -1: from along
+/// Where on the route a fix is. Trips on foot and by bike use Apple's own rules for them (nav_matcher.cpp); a car uses NavEngine::match.
+class RouteMatcher {
+public:
+    virtual ~RouteMatcher() = default;
+    virtual std::optional<Match> match(const Fix& f) = 0;
+};
+/// null for a car. stepEnds = NavEngine::stepEnds(); startsHere: the route was asked for from where the person is now (reroute, refresh).
+std::unique_ptr<RouteMatcher> makeRouteMatcher(Transport transport, const std::vector<std::array<double, 2>>& line,
+                                               const std::vector<int>& stepEnds, const std::vector<int>& maneuvers, bool startsHere);
+
 class NavEngine {
 public:
     // polyline {lat, lng}; per step: polyline index of its maneuver (-1 unknown -> its distance is used), metres, seconds.
     NavEngine(const std::vector<std::array<double, 2>>& polyline, const std::vector<int>& stepEndIndex,
               const std::vector<double>& stepDistance, const std::vector<int>& stepSeconds, std::optional<Arrival> arrival,
               double originSuppressM);
+    /// Not by car: iOS on foot has no "bad accuracy keeps the match" rule and never moves the person on by itself (its walking tracker has no
+    /// tunnel projector); a bike keeps both (MNCyclingTurnByTurnLocationTracker, GEONavigationBicycleMapMatcher).
+    void useMatcher(Transport transport, std::unique_ptr<RouteMatcher> matcher) { transport_ = transport; matcher_ = std::move(matcher); }
+    const std::vector<int>& stepEnds() const { return stepEnd_; }
     double totalMeters() const { return total_; }
     int stepCount() const { return int(stepEnd_.size()); }
     double stepEndDistance(int i) const { return stepEndDist_[std::size_t(i)]; }
@@ -66,7 +83,6 @@ public:
     static double angleDiff(double a, double b);
 
 private:
-    struct Match { double along = 0, lat = 0, lng = 0, distance = 0, score = 0; int seg = 0; bool good = false; };
     std::optional<Match> match(const Fix& f) const;
     Status track(const Fix* f, const std::optional<Match>& m, bool projected);
     bool arrivedAt(const Fix& f, Status& s) const;
@@ -82,9 +98,11 @@ private:
     std::vector<double> stepEndDist_;
     std::vector<int> stepTime_;
     std::optional<Arrival> arrival_;
+    Transport transport_ = Transport::Car;
+    std::unique_ptr<RouteMatcher> matcher_;
     double total_ = 0, originSuppressM_ = 0;
     // tracker state
-    double prevAlong_ = -1; int prevSeg_ = -1, prevStep_ = 0;
+    double prevAlong_ = -1; int prevSeg_ = -1, prevStep_ = 0, shownStep_ = 0;
     int misses_ = 0; bool offRoute_ = false, arrived_ = false;
     std::vector<std::int64_t> rerouteTimes_;
     std::optional<std::array<double, 2>> lastReroute_;

@@ -35,6 +35,7 @@ static std::int64_t nowMs = 1'700'000'000'000;
 static std::string reply;                  // route text the source returns
 static std::vector<std::string> errors;    // scripted errors, used first (one per call)
 static int calls = 0;
+static std::string lastMode;                // drive / walk / cycle of the last request
 static Json state() { return Json::parse(nav::awaitState(-1))["state"]; }
 static void step(std::int64_t ms) { nowMs += ms; nav::testDrain(); }
 static std::string phase() { return state()["phase"].get<std::string>(); }
@@ -63,7 +64,8 @@ struct Drive {   // scripted GPS along route 0 (a NavEngine is used only for its
 
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: nav_session_check <dirport fx dir>\n"); return 2; }
-    nav::testHooks([](double, double, double, double, bool, bool, double) -> std::string {
+    nav::testHooks([](const std::string& mode, double, double, double, double, bool, bool, double) -> std::string {
+        lastMode = mode;
         ++calls;
         if (!errors.empty()) { const std::string e = errors.front(); errors.erase(errors.begin()); throw std::runtime_error(e); }
         return reply;
@@ -167,6 +169,63 @@ int main(int argc, char** argv) {
         nav::end("check"); step(0);
         s = state();
         CHECK(s["active"] == false && s["ended"] == true, "%s end: %s", name, s.dump().c_str());
+    }
+    // 8. on foot and by bike (nav_matcher.cpp -> navcam route_match.rs): a whole trip with a position 1 s apart that is a few metres off,
+    // then leaving the route, then no positions at all
+    {
+        std::ifstream in(std::string(argv[1]) + "/sf_walk.expected.json");
+        std::stringstream ss; ss << in.rdbuf(); reply = ss.str(); errors.clear();
+        const Json golden = Json::parse(reply);
+        const Json& r0 = golden["routes"][0];
+        Drive drive(r0);
+        const auto dest = drive.geo->pointAt(drive.total);
+        const nav::Settings set; nav::setSettings(set);
+        for (const auto by : {nav::Transport::Walk, nav::Transport::Cycle}) {
+            const bool walk = by == nav::Transport::Walk; const char* name = walk ? "walk" : "cycle"; const double v = walk ? 1.4 : 5.0;
+            const auto fix = [&](double a, int k, double side = 0) {   // up to 6 m off, course up to 25 degrees off
+                nav::Fix f = drive.at(std::min(a, drive.total), side); f.speed = v; f.accuracy = 8; f.courseAccuracy = 15;
+                f.lat += 6.0 * std::sin(k * 0.31) / 111320.0; f.lng += 6.0 * std::cos(k * 0.17) / (111320.0 * std::cos(f.lat * M_PI / 180));
+                if (side == 0) f.course = std::fmod(f.course + 25.0 * std::sin(k * 0.23) + 360, 360);
+                return f;
+            };
+            const auto geoStep = [&](double a) { int s = 0; while (s < drive.geo->stepCount() - 1 && a >= drive.geo->stepEndDistance(s)) ++s; return s; };
+            calls = 0; nav::start(dest[0], dest[1], name, false, by); step(0);
+            nav::onFix(fix(0, 0)); step(0);
+            Json s = state();
+            CHECK(s["phase"] == "GUIDING" && lastMode == name && s["transport"] == int(by), "%s start %s mode %s", name, s["phase"].dump().c_str(), lastMode.c_str());
+            int k = 1, off = 0, late = 0, back = 0, lastStep = 0; double worst = 0, arrivedAt = -1; std::size_t spoken = 0; std::int64_t lastSeq = 0;
+            for (double a = v; a < drive.total + 40; a += v, ++k) {
+                nav::onFix(fix(a, k)); step(1000); s = state();
+                for (const auto& p : s["prompts"]) if (p["seq"].get<std::int64_t>() > lastSeq) { lastSeq = p["seq"]; ++spoken; }
+                if (s["phase"] == "ARRIVED") { arrivedAt = a; break; }
+                const Json& t = s["status"]; const int st = t["step"];
+                if (t["misses"] != 0) ++off;
+                worst = std::max(worst, std::abs(t["along"].get<double>() - std::min(a, drive.total)));
+                if (st < lastStep) ++back;
+                lastStep = st;
+                if (st < geoStep(a - 30)) ++late;   // the turn is 30 m behind and still shown
+            }
+            std::printf("%s: %d positions, %d off, worst %.1f m, %zu lines spoken, arrived %.0f m before the end, %d requests\n", name, k, off, worst, spoken, drive.total - arrivedAt, calls);
+            // 25 m: where two turns are 15 m apart, Apple's weights put direction before distance and the match is already past both
+            CHECK(arrivedAt > drive.total - 40 && off == 0 && worst < 25 && late == 0 && back == 0, "%s: arrived %.0f of %.0f, off %d, worst %.1f, late %d, back %d", name, arrivedAt, drive.total, off, worst, late, back);
+            CHECK(spoken + 1 >= r0["steps"].size(), "%s only %zu lines for %zu steps", name, spoken, r0["steps"].size());
+
+            // leaves the route sideways: a new route within 30 s, asked for in the same mode
+            nav::start(dest[0], dest[1], name, false, by); step(0);
+            k = 0; for (double a = 0; a <= 300; a += v, ++k) { nav::onFix(fix(a, k)); step(1000); }
+            const int before = calls; int seconds = 0;
+            for (double side = 0; side < 200 && calls == before; side += v, ++k, ++seconds) { nav::onFix(fix(300, k, side)); step(1000); }
+            CHECK(calls == before + 1 && lastMode == name, "%s: no new route after leaving (%d s)", name, seconds);
+            std::printf("  new route %d s after turning off\n", seconds);
+
+            // no positions for 10 s: a bike moves on by itself, someone on foot does not
+            nav::start(dest[0], dest[1], name, false, by); step(0);
+            k = 0; for (double a = 0; a <= 400; a += v, ++k) { nav::onFix(fix(a, k)); step(1000); }
+            const double was = state()["status"]["along"];
+            for (int i = 0; i < 10; ++i) step(1000);
+            const double now = state()["status"]["along"];
+            CHECK(walk ? now == was : now > was + 20, "%s without positions: %.0f -> %.0f", name, was, now);
+        }
     }
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

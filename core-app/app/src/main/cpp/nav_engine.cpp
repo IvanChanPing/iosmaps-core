@@ -56,14 +56,15 @@ Status NavEngine::onFix(const Fix& f) {
         if (f.accuracy < 0 || f.accuracy > PROJECTION_EXIT_ACCURACY_M || f.course < 0 || f.speed < 0) return copyLast("projected-ignore-fix");
         projecting_ = false;
     }
-    if (f.accuracy > IGNORE_ACCURACY_ABOVE_M && last_) return copyLast("ignored-accuracy");
+    if (transport_ != Transport::Walk && f.accuracy > IGNORE_ACCURACY_ABOVE_M && last_) return copyLast("ignored-accuracy");
     // only an accepted fix counts as "GPS alive" (review B03: rejected fixes must not stop projection)
     lastRealMs_ = f.timeMs;
     if (f.speed >= 0) lastSpeed_ = f.speed;
-    return track(&f, match(f), false);
+    return track(&f, matcher_ ? matcher_->match(f) : match(f), false);
 }
 
 std::optional<Status> NavEngine::onTick(std::int64_t nowMs) {
+    if (transport_ == Transport::Walk) return std::nullopt;
     if (!last_ || arrived_ || !last_->onRoute || lastRealMs_ == 0 || !lastRealGood_) return std::nullopt;
     if (nowMs - lastRealMs_ < GPS_OVERDUE_MS) return std::nullopt;
     const double v = lastSpeed_ > 0 ? lastSpeed_ : 0;
@@ -102,7 +103,7 @@ std::optional<std::string> NavEngine::rerouteBlockedReason(const Fix& f) const {
 }
 
 // GEORouteMatcher: best of the segment candidates (none when no segment is within 1000 m).
-std::optional<NavEngine::Match> NavEngine::match(const Fix& f) const {
+std::optional<Match> NavEngine::match(const Fix& f) const {
     const int n = int(lat_.size());
     if (n < 2) return std::nullopt;
     // from the start of the step before the previous match's step, so a match that jumped past a turn too early can
@@ -171,6 +172,8 @@ Status NavEngine::track(const Fix* f, const std::optional<Match>& m, bool projec
     s.along = along;
     int st = 0;   // movement-driven step: the first maneuver still ahead of the car (can go back, review B18)
     while (st < int(stepEndDist_.size()) - 1 && along >= stepEndDist_[std::size_t(st)]) ++st;
+    if (m && m->good && m->step >= 0) shownStep_ = std::min(m->step, int(stepEndDist_.size()) - 1);
+    if (matcher_ && !projected && !stepEndDist_.empty()) st = shownStep_;   // Apple changes the step some metres after the turn
     prevStep_ = st;
     s.step = st;
     s.toManeuver = stepEndDist_.empty() ? 0 : std::max(0.0, stepEndDist_[std::size_t(st)] - along);

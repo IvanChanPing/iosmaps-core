@@ -26,7 +26,7 @@ constexpr std::int64_t ETA_UPDATE_INTERVAL_MS = 120'000;   // NavigationConfig E
 
 // ---- route data (NavRoute.parse port: only what the session/prompter need; screens read routesJson) ----
 struct Line { std::string type; int start = 0, end = 0, distanceMeters = -1; std::vector<std::string> texts; };
-struct Step { std::string maneuver, name0; int endIndex = -1, expectedTimeSec = 0; double distanceMeters = 0; std::vector<Line> spoken; };
+struct Step { std::string maneuver, name0; int endIndex = -1, expectedTimeSec = 0, maneuverNumber = 0; double distanceMeters = 0; std::vector<Line> spoken; };
 struct Route {
     Json json; std::string name; double distanceMeters = 0; int expectedTimeSec = 0;
     std::vector<std::array<double, 2>> polyline; std::vector<Step> steps; std::optional<Arrival> arrival;
@@ -82,7 +82,7 @@ std::vector<Route> parse(const Json& j) {
                 Step s; s.maneuver = optString(o, "maneuver");
                 if (o.contains("names") && o["names"].is_array() && !o["names"].empty()) s.name0 = o["names"][0].is_string() ? o["names"][0].get<std::string>() : "";
                 s.distanceMeters = optDouble(o, "distanceMeters", 0); s.expectedTimeSec = optInt(o, "expectedTime", 0);
-                s.endIndex = optInt(o, "endIndex", -1);
+                s.endIndex = optInt(o, "endIndex", -1); s.maneuverNumber = optInt(o, "maneuverNumber", 0);
                 if (o.contains("spoken") && o["spoken"].is_array())
                     for (const auto& x : o["spoken"]) {
                         if (!x.is_object()) continue;
@@ -118,8 +118,8 @@ struct Task { std::int64_t due; std::uint64_t order; std::function<void()> fn; }
 struct Loop {
     std::mutex m; std::condition_variable cv; std::deque<Task> tasks; std::uint64_t order = 0; bool threadStarted = false, testMode = false;
     Clock clock = [] { return std::int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()); };
-    RouteSource source = [](double fLat, double fLng, double tLat, double tLng, bool tolls, bool highways, double course) {
-        directions::Request r; r.fromLat = fLat; r.fromLng = fLng; r.toLat = tLat; r.toLng = tLng; r.mode = "drive";
+    RouteSource source = [](const std::string& mode, double fLat, double fLng, double tLat, double tLng, bool tolls, bool highways, double course) {
+        directions::Request r; r.fromLat = fLat; r.fromLng = fLng; r.toLat = tLat; r.toLng = tLng; r.mode = mode;
         r.avoidTolls = tolls; r.avoidHighways = highways; r.course = course;
         return directions::directions(r).dump();
     };
@@ -161,8 +161,9 @@ struct Prompt { std::int64_t seq; std::string text; std::vector<std::string> cla
 
 class Session {
 public:
-    Session(double lat, double lng, std::string name, bool steps) : destLat(lat), destLng(lng), destName(std::move(name)), stepsOnly(steps) {}
-    const double destLat, destLng; const std::string destName; const bool stepsOnly;
+    Session(double lat, double lng, std::string name, bool steps, Transport by)
+        : destLat(lat), destLng(lng), destName(std::move(name)), stepsOnly(steps), transport(by) {}
+    const double destLat, destLng; const std::string destName; const bool stepsOnly; const Transport transport;
     const std::uint64_t id = ++ids;
     int phase = LOCATING; std::string failReason;
     std::vector<Route> routes;              // [0] = route being driven, rest = alternates
@@ -220,7 +221,7 @@ public:
             if (gen != requestGen || ended) return;
             if (got) {
                 if (got->empty() || (*got)[0].steps.empty() || (*got)[0].polyline.size() < 2) { fail(reroute, "no route in the reply"); return; }
-                if (!install(std::move(*got), reroute ? "reroute" : "route")) { fail(reroute, "no route in the reply"); return; }
+                if (!install(std::move(*got), reroute ? "reroute" : "route", reroute)) { fail(reroute, "no route in the reply"); return; }
                 lastRefreshMs = loop().clock();
                 setPhase(GUIDING);
                 if (lastFix) apply(engine->onFix(*lastFix), nullptr);
@@ -245,11 +246,12 @@ public:
     void fetch(const Fix& from, std::function<void(std::optional<std::vector<Route>>, std::string)> done) {
         const auto me = id; const double fLat = from.lat, fLng = from.lng, tLat = destLat, tLng = destLng, course = courseFor(from);
         diag::log("DBG/navfix request from=%.6f,%.6f to=%.6f,%.6f course=%.1f", fLat, fLng, tLat, tLng, course);
-        const bool tolls = settings.avoidTolls, highways = settings.avoidHighways;
+        const bool car = transport == Transport::Car, tolls = car && settings.avoidTolls, highways = car && settings.avoidHighways;
+        const std::string mode = car ? "drive" : transport == Transport::Walk ? "walk" : "cycle";
         auto work = [=] {
             std::optional<std::vector<Route>> got; std::string error;
             try {
-                const Json j = Json::parse(loop().source(fLat, fLng, tLat, tLng, tolls, highways, course));
+                const Json j = Json::parse(loop().source(mode, fLat, fLng, tLat, tLng, tolls, highways, course));
                 if (j.contains("error")) error = j["error"].is_string() ? j["error"].get<std::string>() : "error";
                 else got = parse(j);
             } catch (const std::exception& e) { error = e.what(); }
@@ -272,7 +274,7 @@ public:
             if (gen != requestGen || ended || phase != GUIDING || got->empty() || !status) return;
             const bool same = sameWay((*got)[0], routes.empty() ? nullptr : &routes[0], status->step);
             diag::log("nav session refresh same=%d sec=%d (was %.0f)", same ? 1 : 0, (*got)[0].expectedTimeSec, status->remainingSec);
-            if (same && install(std::move(*got), "refresh") && lastFix) apply(engine->onFix(*lastFix), nullptr);
+            if (same && install(std::move(*got), "refresh", true) && lastFix) apply(engine->onFix(*lastFix), nullptr);
         });
     }
     static std::string key(const Step& s) { return s.maneuver + "|" + s.name0; }
@@ -289,18 +291,19 @@ public:
         order.push_back(routes[std::size_t(i) + 1]);
         order.push_back(routes[0]);
         for (std::size_t k = 1; k < routes.size(); ++k) if (k != std::size_t(i) + 1) order.push_back(routes[k]);
-        if (!install(std::move(order), "alternate picked")) return false;
+        if (!install(std::move(order), "alternate picked", false)) return false;
         lastRefreshMs = loop().clock();
         if (lastFix) apply(engine->onFix(*lastFix), nullptr); else notify();
         return true;
     }
-    bool install(std::vector<Route> rs, const char* why) {
+    bool install(std::vector<Route> rs, const char* why, bool startsHere) {
         const Route& r = rs[0];
         const std::size_t n = r.steps.size();
         if (n == 0 || r.polyline.size() < 2) { diag::log("nav session install %s rejected: empty route", why); return false; }
-        std::vector<int> ends(n), secs(n); std::vector<double> dist(n);
-        for (std::size_t i = 0; i < n; ++i) { ends[i] = r.steps[i].endIndex; dist[i] = r.steps[i].distanceMeters; secs[i] = r.steps[i].expectedTimeSec; }
+        std::vector<int> ends(n), secs(n), maneuvers(n); std::vector<double> dist(n);
+        for (std::size_t i = 0; i < n; ++i) { ends[i] = r.steps[i].endIndex; maneuvers[i] = r.steps[i].maneuverNumber; dist[i] = r.steps[i].distanceMeters; secs[i] = r.steps[i].expectedTimeSec; }
         auto fresh = std::make_unique<NavEngine>(r.polyline, ends, dist, secs, r.arrival, settings.rerouteOriginSuppressM);
+        fresh->useMatcher(transport, makeRouteMatcher(transport, r.polyline, fresh->stepEnds(), maneuvers, startsHere));
         if (engine) NavEngine::carryOver(*engine, *fresh);
         engine = std::move(fresh);
         routes = std::move(rs);
@@ -366,7 +369,7 @@ public:
 
     Json snapshot() const {
         Json s = {{"active", !ended}, {"ended", ended}, {"trip", id}, {"phase", phaseName(phase)}, {"failReason", failReason},
-                  {"destName", destName}, {"destLat", destLat}, {"destLng", destLng}, {"stepsOnly", stepsOnly}, {"precise", precise},
+                  {"destName", destName}, {"destLat", destLat}, {"destLng", destLng}, {"stepsOnly", stepsOnly}, {"transport", int(transport)}, {"precise", precise},
                   {"routeVersion", routeVersion}, {"alternates", routes.empty() ? 0 : routes.size() - 1}, {"lastFixMs", lastFixMs},
                   {"voiceEpoch", voiceEpoch}, {"status", nullptr}};
         if (status) {
@@ -412,11 +415,11 @@ std::string spokenDistance(float meters, bool metric) {   // IosNavView.spokenDi
     return v == "1.0" ? "1 mile" : v + " miles";
 }
 
-void start(double destLat, double destLng, const std::string& name, bool stepsOnly) {
+void start(double destLat, double destLng, const std::string& name, bool stepsOnly, Transport transport) {
     loop().post([=] {
         if (auto* s = active()) s->ended = true, diag::log("nav session end why=replaced trip=%llu", (unsigned long long)s->id);
-        currentSession = std::make_unique<Session>(destLat, destLng, name, stepsOnly);
-        diag::log("nav session start dest=%s trip=%llu steps=%d", name.c_str(), (unsigned long long)currentSession->id, stepsOnly ? 1 : 0);
+        currentSession = std::make_unique<Session>(destLat, destLng, name, stepsOnly, transport);
+        diag::log("nav session start dest=%s trip=%llu steps=%d transport=%d", name.c_str(), (unsigned long long)currentSession->id, stepsOnly ? 1 : 0, int(transport));
         { std::lock_guard<std::mutex> l(stateMutex); routesText = R"({"routeVersion":0,"routes":[],"voiceLines":[]})"; }
         currentSession->publish();
         currentSession->startTick();

@@ -135,7 +135,7 @@ object NavMapLayer {
         val c = NativeCore.navCameraUpdate(doubleArrayOf(st.optDouble("lat"), st.optDouble("lng"), st.optDouble("course"), st.optDouble("along"),
             st.optDouble("toManeuver"), st.optInt("step").toDouble(), if (s.phase == "ARRIVED") 1.0 else 0.0, if (flat) 1.0 else 0.0, cam[6], cam[7], cam[8],
             chromeTop.toDouble().coerceAtLeast(0.0), if (chromeBottom > chromeTop) (cam[7] - chromeBottom).coerceAtLeast(0.0) else 0.0, puckBox() / 2.0, cam[3],
-            0.0))   // by car: the only trips there are (nav_session asks for driving routes); the camera also knows 1 = on foot, 2 = bike
+            s.transport.toDouble()))
         if (c.size < 5) return
         val ms = if (!entered) r.dbl("NAV_ENTER_CAMERA_MS", 1000.0) else r.dbl("NAV_FOLLOW_GLIDE_MS", 1000.0)
         entered = true

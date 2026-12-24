@@ -151,8 +151,9 @@ object NativeCore {
                             avoidTolls: Boolean, avoidHighways: Boolean, course: Double): String
 
     // ---- live trip (C++ nav_session.cpp, owner 2026-12-19). Only com.iosmaps.core.nav.NavTrip calls these. ----
-    /** Starts a trip to [lat]/[lng] named [name] (replaces a running one); [stepsOnly] = iOS "Steps" trip, nothing spoken. */
-    external fun navStart(lat: Double, lng: Double, name: String, stepsOnly: Boolean)
+    /** Starts a trip to [lat]/[lng] named [name] (replaces a running one); [stepsOnly] = iOS "Steps" trip, nothing spoken;
+     *  [transport] 0 car, 1 on foot, 2 bike. */
+    external fun navStart(lat: Double, lng: Double, name: String, stepsOnly: Boolean, transport: Int)
     /** Trip settings: avoid tolls/highways (next route request), metric spoken distances, voice level 0 all / 1 alerts / 2 none. */
     external fun navSettings(avoidTolls: Boolean, avoidHighways: Boolean, metric: Boolean, voiceLevel: Int)
     /** One GPS fix; negative accuracy / course / courseAccuracy / speed = unknown; [timeMs] wall clock when it was taken. */

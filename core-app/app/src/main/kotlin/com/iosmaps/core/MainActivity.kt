@@ -273,6 +273,14 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         LaunchedEffect(navigating, MapDisplay.oblique, preferences) {
             if (preferences != null) NativeCore.setOblique(MapDisplay.oblique && !navigating)
         }
+        // Turn-by-turn starts in 3D (owner 2026-12-24) unless its own Map card was set to 2D; after the trip the browse map's choice is back.
+        var guided by remember { mutableStateOf(false) }
+        LaunchedEffect(navigating) {
+            if (navigating) {
+                guided = true
+                NativeCore.setBuildings3d(app.getSharedPreferences(com.iosmaps.core.nav.NavTrip.SETTINGS, Context.MODE_PRIVATE).getBoolean("nav3D", true))
+            } else if (guided) { guided = false; NativeCore.setBuildings3d(MapDisplay.oblique || com.iosmaps.rea.MapChromeState.buildings) }
+        }
         if (navigating) return@Box
         if (MapDisplay.statusBox) CoreStatus(Modifier.align(Alignment.TopStart))   // Preferences > Map > "Status box"
         // The 3D buildings / Satellite / Lanes & crosswalks switches moved to Profile > Preferences > Map (MapDisplay.kt,

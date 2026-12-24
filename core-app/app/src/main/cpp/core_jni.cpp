@@ -355,7 +355,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_awaitStatu
 // posts to the session thread except navAwaitState (blocks <= 1 s, called on NavTrip's own "nav-state" thread). ----
 namespace nav = iosmaps::core::nav;
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navStart(JNIEnv* env, jobject, jdouble lat, jdouble lng, jstring name,
-        jboolean stepsOnly) { nav::start(lat, lng, text(env, name), stepsOnly); }
+        jboolean stepsOnly, jint transport) {
+    nav::start(lat, lng, text(env, name), stepsOnly, transport == 1 ? nav::Transport::Walk : transport == 2 ? nav::Transport::Cycle : nav::Transport::Car);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navSettings(JNIEnv*, jobject, jboolean avoidTolls, jboolean avoidHighways,
         jboolean metric, jint voiceLevel) {
     nav::Settings s; s.avoidTolls = avoidTolls; s.avoidHighways = avoidHighways; s.metric = metric; s.voiceLevel = voiceLevel;

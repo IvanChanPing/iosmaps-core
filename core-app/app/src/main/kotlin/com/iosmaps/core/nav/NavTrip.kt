@@ -53,6 +53,8 @@ object NavTrip {
         val failReason: String get() = json.optString("failReason", "")
         val destName: String get() = json.optString("destName", "")
         val stepsOnly get() = json.optBoolean("stepsOnly")
+        /** 0 car, 1 on foot, 2 bike. */
+        val transport get() = json.optInt("transport")
         val routeVersion get() = json.optInt("routeVersion")
         val lastFixMs get() = json.optLong("lastFixMs")
         val status: JSONObject? get() = json.optJSONObject("status")
@@ -81,15 +83,16 @@ object NavTrip {
         app = ctx.applicationContext
     }
 
-    /** Starts a trip to [lat]/[lng] (replacing any running one). [stepsOnly] = iOS "Steps" trip: nothing is spoken. */
-    fun start(ctx: Context, lat: Double, lng: Double, name: String, stepsOnly: Boolean = false, preferRoute: Int = 0) {
+    /** Starts a trip to [lat]/[lng] (replacing any running one). [stepsOnly] = iOS "Steps" trip: nothing is spoken.
+     *  [transport] 0 car, 1 on foot, 2 bike. */
+    fun start(ctx: Context, lat: Double, lng: Double, name: String, stepsOnly: Boolean = false, preferRoute: Int = 0, transport: Int = 0) {
         init(ctx); observe()
         this.preferRoute = preferRoute
         pushSettings()
         app.getSharedPreferences(SAVE, Context.MODE_PRIVATE).edit()
             .putLong("lat", lat.toRawBits()).putLong("lng", lng.toRawBits()).putString("name", name).apply()
-        NativeCore.navStart(lat, lng, name, stepsOnly)
-        DiagLog.post("iosnav trip start dest=$name steps=$stepsOnly")
+        NativeCore.navStart(lat, lng, name, stepsOnly, transport)
+        DiagLog.post("iosnav trip start dest=$name steps=$stepsOnly transport=$transport")
         serviceAsked = true
         NavService.start(app)
     }

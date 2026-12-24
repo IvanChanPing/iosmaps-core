@@ -24,11 +24,11 @@ namespace iosmaps::core::nav {
 struct Settings { bool avoidTolls = false, avoidHighways = false, metric = false; int voiceLevel = 0; double rerouteOriginSuppressM = 0; int routeRetries = 2; };
 
 // Route source: (fromLat, fromLng, toLat, toLng, avoidTolls, avoidHighways, course) -> compact route JSON text, or throws.
-using RouteSource = std::function<std::string(double, double, double, double, bool, bool, double)>;
+using RouteSource = std::function<std::string(const std::string& mode, double, double, double, double, bool, bool, double)>;   // mode drive | walk | cycle
 using Clock = std::function<std::int64_t()>;   // wall-clock ms (the same clock Kotlin stamps fixes with)
 
 // Session control (any thread; work runs on the session thread).
-void start(double destLat, double destLng, const std::string& name, bool stepsOnly);
+void start(double destLat, double destLng, const std::string& name, bool stepsOnly, Transport transport = Transport::Car);
 void setSettings(const Settings& s);
 void onFix(const Fix& f);                // an accepted fix (Kotlin already dropped stale ones, > 10 s old)
 void setPrecise(bool precise);
