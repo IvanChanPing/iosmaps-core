@@ -46,7 +46,8 @@ void setGlass(const float* pieces, std::size_t count, float saturation);
 void userLocationLost();   // the dot stays and turns grey until the next setUserLocation
 // 3D switch: raised buildings, landmark models and (in satellite mode) Flyover only while on; tilt alone stays flat.
 void setBuildings3d(bool on);
-void setNavLook(bool on);   // during a trip: raised buildings white and 80 % opaque over the roads, as iOS navigation draws them
+void setNavLook(bool on);   // a trip is on: with the flag below, raised buildings are white and 80 % opaque over the roads, as iOS navigation draws them
+void setNavColours(bool on);   // flag "Navigation Colors": Apple's navigation look during a trip; off = the map stays exactly as it is while browsing
 // Purpose: persisted orthographic3D mode; invocation: Kotlin control, atomic camera update/wake only.
 // Contract: no tile rebuild/upload on mode change. Verification: Actions UI/camera/cache/solid draw phases.
 void setOblique(bool enabled);

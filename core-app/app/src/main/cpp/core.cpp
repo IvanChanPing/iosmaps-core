@@ -112,7 +112,8 @@ std::atomic<bool> markingsVisible{true}; // UI changes visibility only; immutabl
 // 3D switch (owner 2026-12-18 "u never fixed the 3d buildin always on prob"): raised buildings, landmark models and
 // Flyover only while it is on - a two-finger tilt with it off stays flat (REA app rule: Flyover = Satellite + 3D on).
 std::atomic<bool> buildings3d{false};
-std::atomic<bool> navLook{false};   // a trip is on: see-through buildings (setNavLook)
+std::atomic<bool> navLook{false};   // a trip is on (setNavLook)
+std::atomic<bool> navColours{true}; // "Navigation Colors" (the owner's flag, 2026-12-24): off = a trip changes nothing on the map, neither colours nor buildings
 float density = 1.f;  // screen pixels per point (AConfiguration dpi / 160), set in start()
 Camera camera((START_X + 0.5) / (1 << START_Z), (START_Y + 0.5) / (1 << START_Z), START_ZOOM);   // own mutex
 
@@ -186,10 +187,11 @@ std::atomic<std::uint64_t> transitLine{0};                 // the highlighted li
 constexpr std::uint64_t kNoLine = ~std::uint64_t{0};
 std::vector<std::shared_ptr<const MeshStyle>> transitShown;   // under mutex: the transit tiles on screen, for taps on lines
 int transitShownZoom = 0;                                  // under mutex: their style zoom
-// Style key of a tile's batches in the renderer: the style zoom, + kTransitLook for the look of the map in Transit. Both looks stay in the
-// renderer's small per-tile list, so the switch restyles tiles and never rebuilds them.
-constexpr int kTransitLook = 100;
-int lookKey(int zoom) { return transitOn.load() ? zoom + kTransitLook : zoom; }
+// Style key of a tile's batches in the renderer: the style zoom + kLookKeys x look (mesh.hpp kLook...). The looks stay in the
+// renderer's small per-tile list, so a switch restyles tiles and never rebuilds them.
+constexpr int kLookKeys = VkRenderer::kLookKeys;
+int currentLook() { return transitOn.load() ? kLookTransit : navLook.load() && navColours.load() ? kLookNav : kLookBrowse; }
+int lookKey(int zoom) { return zoom + kLookKeys * currentLook(); }
 struct TransitJob { Job job; std::vector<transit::Ground> ground; std::uint64_t line; };
 std::vector<TransitJob> transitJobs;                       // under mutex
 Clock::time_point trafficDue = Clock::time_point::max();   // under mutex: the next visible traffic tile that needs new speeds
@@ -923,12 +925,11 @@ void localWorker(bool textOnly) {
             svc = service; styles = sheet; raw = store[job.id].raw;
         }
         const int key = job.work == Work::Restyle ? job.zoom : [&]{ const CameraState s = camera.snapshot(); return lookKey(styleZoom(s.zoom + s.zoomShift)); }();
-        const int zoom = key % kTransitLook;
-        const bool inTransit = key >= kTransitLook;
+        const int zoom = key % kLookKeys, look = key / kLookKeys;
         const auto t0 = Clock::now();
         try {
             if (job.work == Work::Text) {
-                auto data = prepareLabels(*job.style, svc->stylesheetSha1, tileName(job.id), job.zoom % kTransitLook, job.text, job.zoom >= kTransitLook, float(camera.snapshot().density));
+                auto data = prepareLabels(*job.style, svc->stylesheetSha1, tileName(job.id), job.zoom % kLookKeys, job.text, job.zoom / kLookKeys, float(camera.snapshot().density));
                 {
                     std::lock_guard<std::mutex> l(mutex);
                     readyText.push_back({job.id, job.style, std::move(data), {}});
@@ -939,7 +940,7 @@ void localWorker(bool textOnly) {
             }
             if (job.work == Work::Restyle) {
                 StyledTile styled = job.id.layer == kTrafficLayer ? traffic::style(*job.style, zoom) : job.id.layer == kTransitLayer ? transit::style(*job.style, zoom)
-                                                                                                    : styleMesh(*job.style, zoom, inTransit);
+                                                                                                    : styleMesh(*job.style, zoom, look);
                 {
                     std::lock_guard<std::mutex> l(mutex);
                     ++counters.restyles;
@@ -973,7 +974,7 @@ void localWorker(bool textOnly) {
                 }
                 utimensat(AT_FDCWD, path.c_str(), nullptr, 0);   // least-recently-used order: this file was just used
                 colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: material colours (not stored in the disk mesh)
-                StyledTile styled = styleMesh(*mesh->style, zoom, inTransit);
+                StyledTile styled = styleMesh(*mesh->style, zoom, look);
                 {
                     std::lock_guard<std::mutex> l(mutex);
                     ++counters.diskHits; ++counters.loads;
@@ -990,7 +991,7 @@ void localWorker(bool textOnly) {
             StyledTile styled;
             double ms = 0;
             auto mesh = buildMesh(job.id, *raw, styles, zoom, styled, ms, job.id.layer == 2 ? detailGround(*svc, job.id.key) : 0);
-            if (inTransit) styled = styleMesh(*mesh->style, zoom, true);   // buildMesh styles and logs the normal look
+            if (look != kLookBrowse) styled = styleMesh(*mesh->style, zoom, look);   // buildMesh styles and logs the normal look
             bool saved = false;
             const std::string path = meshPath(job.id, *svc);
             if (!path.empty()) {
@@ -2111,7 +2112,29 @@ void renderLoop() {
             wasFlinging = still;
         }
         const CameraState cam = camera.snapshot();
-        const int targetKey = lookKey(styleZoom(cam.zoom + cam.zoomShift)), targetZoom = targetKey % kTransitLook;   // zoomShift: globe pan keeps the style zoom
+        const int targetKey = lookKey(styleZoom(cam.zoom + cam.zoomShift)), targetZoom = targetKey % kLookKeys;   // zoomShift: globe pan keeps the style zoom
+        // Entering and leaving navigation is a soft change (owner 2026-12-24 "what I don't want is some obvious transition"): the old look stays
+        // until every tile on screen has the new one (2 s at most), then the colours move over in 0.6 s. The raised buildings move with it.
+        {
+            static int look = kLookBrowse, from = -1; static bool trip = false; static float buildings = 0, buildingsFrom = 0;   // render thread only
+            static Clock::time_point asked, started, tripAt; static bool running = false;
+            const auto now = Clock::now(); const auto ease = [](double t) { t = std::clamp(t, 0.0, 1.0); return float(t * t * (3 - 2 * t)); };
+            const auto since = [&](Clock::time_point t) { return std::chrono::duration<double>(now - t).count(); };
+            if (const int want = targetKey / kLookKeys; want != look) {
+                from = want == kLookNav || look == kLookNav ? look : -1;   // Transit switches at once, as before
+                look = want; asked = now; running = false; renderer->expectLook();
+                diag::log("map look %d", look);
+            }
+            float mix = 1;
+            if (from >= 0) {
+                if (!running && (renderer->lookReady() || since(asked) > 2)) { running = true; started = now; }
+                mix = running ? ease(since(started) / 0.6) : 0;
+                if (mix >= 1) from = -1;
+            }
+            if (const bool on = navLook.load() && navColours.load(); on != trip) { trip = on; tripAt = now; buildingsFrom = buildings; }
+            buildings = buildingsFrom + ((trip ? 1.f : 0.f) - buildingsFrom) * ease(since(tripAt) / 0.6);
+            renderer->setLook(from, mix, buildings, from >= 0 || buildings != (trip ? 1.f : 0.f));
+        }
         // Purpose: the zoomed-out globe (owner 2026-12-16 "Mak it zoom out to the glob", GLOBE_SPEC slice S1).
         // Invocation: every frame, before both draw paths. Contract: iOS Standard type-2 camera (globe.cpp makeView);
         // globe drawing while the iOS centre zoom is <= 13 (daVinciGlobeSplinedMaxZoom), flat path above. OURS: the 3D
@@ -2146,7 +2169,7 @@ void renderLoop() {
             { std::lock_guard<std::mutex> l(mutex); styleSheet = sheet; }
             if (styleSheet && (styleSheet != capSheet || targetKey != capZoom)) {
                 capSheet = styleSheet; capZoom = targetKey; capArgb = 0xFF8DD5F6u;
-                const style::Attrs water{{3, 18}, {5, 2}, {65536, 0}, {65537, 0}, {65605, targetKey >= kTransitLook ? 0u : 2u}, {65617, 0}};
+                const style::Attrs water = lookAttrs({{3, 18}, {5, 2}, {65536, 0}, {65537, 0}, {65605, 2}, {65617, 0}}, targetKey / kLookKeys == kLookTransit ? kLookTransit : kLookBrowse);   // water as in the base layer
                 const int index = styleSheet->match(water);
                 if (index >= 0) styleSheet->resolve(index, water, targetZoom).colour(style::kFillColour, capArgb);
                 diag::log("globe cap water style=%d zoom=%d argb=%08x", index, targetZoom, capArgb);
@@ -2696,10 +2719,11 @@ void renderLoop() {
                     }
                     if (onGpu) {
                         const int labelZoom=std::clamp(int(std::floor(cam.zoom + cam.zoomShift)),0,23);
+                        const int textLook=targetKey/kLookKeys==kLookTransit?kLookTransit:kLookBrowse;   // navigation keeps the names as they are
                         if (auto owner = renderer->styleOf(id); owner && !owner->labels.empty() &&
-                            (!owner->text||owner->text->transit!=(targetKey>=kTransitLook)||!(owner->text->preparedZooms&(std::uint32_t{1}<<labelZoom))) &&
+                            (!owner->text||owner->text->look!=textLook||!(owner->text->preparedZooms&(std::uint32_t{1}<<labelZoom))) &&
                             !owner->textFailed && textPending.insert(owner.get()).second) {
-                            textJobs.push_back({id, Work::Text, targetKey >= kTransitLook ? labelZoom + kTransitLook : labelZoom, owner, owner->text});
+                            textJobs.push_back({id, Work::Text, labelZoom + textLook * kLookKeys, owner, owner->text});
                             queued = true;
                         }
                         // On screen: only its colours/widths for a new style zoom may be missing - restyle, never rebuild.
@@ -2708,7 +2732,7 @@ void renderLoop() {
                         // the renderer switches all of them in the same frame (vk_renderer drawTiles frameZoom, owner 2026-12-18).
                         if (e.work == Work::None)
                             for (const int z : {targetKey, renderer->frameStyleZoom(), targetKey + 1, targetKey - 1}) {
-                                if (z < 0 || z % kTransitLook > 23 || z / kTransitLook != targetKey / kTransitLook || renderer->hasStyle(id, z)) continue;
+                                if (z < 0 || z % kLookKeys > 23 || z / kLookKeys != targetKey / kLookKeys || renderer->hasStyle(id, z)) continue;
                                 if (auto st = renderer->styleOf(id)) {
                                     e.work = Work::Restyle;
                                     localJobs.push_back({id, Work::Restyle, z, std::move(st)});
@@ -3014,7 +3038,7 @@ void renderLoop() {
         { std::lock_guard<std::mutex> l(mutex); renderer->setGlass(glassPieces, glassSaturation); }
         double cpuMs = 0;
         VkRenderer::FrameStats stats;
-        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildings3d(buildings3d.load());renderer->setNavLook(navLook.load());renderer->setCamera(cam);
+        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildings3d(buildings3d.load());renderer->setCamera(cam);
         frameItems=fallback;
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetKey,
@@ -3731,6 +3755,11 @@ void setNavLook(bool on) {
     if(navLook.exchange(on)==on)return;
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map navigation look=%d",on?1:0);changed.notify_all();
+}
+void setNavColours(bool on) {
+    if(navColours.exchange(on)==on)return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    diag::log("map navigation colours=%d",on?1:0);changed.notify_all();
 }
 void setMarkingsVisible(bool visible) {
     if(markingsVisible.exchange(visible)==visible)return;

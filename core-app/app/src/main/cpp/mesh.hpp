@@ -250,8 +250,15 @@ struct StyledTile {
 // translucent ones get LineMask + LineCover over the same range.
 // transit: the look of the whole map in Map Modes > Transit. iOS: map type 8 sets client attribute 65549 = 2 (VKMapView
 // _applyMapDisplayStyle 0x1b674dba0) and the map is in the Muted emphasis (65605 = 0; water in the simulator's Transit map, 2026-12-23).
-StyledTile styleMesh(const MeshStyle& mesh, int zoom, bool transit = false);
-style::Attrs transitLook(style::Attrs attrs);   // a feature's attributes in that look
+// Navigation (owner 2026-12-24, switch "Navigation Colors"): iOS sets MapMode 65536 = 3 (DaVinciNavigationMapEngineMode::didBecomeActive
+// 0x1b75e40fc) with emphasis 65605 = 1. Here it changes the street detail (green areas) and the raised buildings; roads, water and names stay (why: styleMesh).
+inline constexpr int kLookBrowse = 0, kLookTransit = 1, kLookNav = 2;
+StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look = kLookBrowse);
+style::Attrs transitLook(style::Attrs attrs);   // a feature's attributes in Transit
+style::Attrs lookAttrs(style::Attrs attrs, int look);
+// Style and attributes of a feature in a look (-1 = not drawn there); own = its normal style. Navigation: Apple styles land cover only for
+// GroundMode 65617 = 1 (its detailed ground), so that is tried next; a feature with neither keeps its normal look (OURS), nothing disappears.
+std::pair<int, style::Attrs> lookStyle(const style::Sheet& sheet, int own, const style::Attrs& attrs, int look);
 
 // Disk form ("IMC2", little-endian, version 2), immutable UInt16 chunks plus required LBL1 for base/road labels-v1 producers.
 // Detail's existing payload stays compatible. writeMesh flushes and synchronizes the

@@ -24,6 +24,25 @@ style::Attrs transitLook(style::Attrs attrs) {
     }
     return attrs;
 }
+static void setAttr(style::Attrs& attrs, std::pair<std::uint32_t, std::uint32_t> kv) {
+    const auto i = std::lower_bound(attrs.begin(), attrs.end(), kv.first, [](const auto& a, auto key) { return a.first < key; });
+    if (i != attrs.end() && i->first == kv.first) i->second = kv.second;
+    else attrs.insert(i, kv);
+}
+style::Attrs lookAttrs(style::Attrs attrs, int look) {
+    if (look == kLookTransit) return transitLook(std::move(attrs));
+    if (look == kLookNav) for (const auto& kv : {std::pair<std::uint32_t, std::uint32_t>{65536, 3}, {65605, 1}}) setAttr(attrs, kv);
+    return attrs;
+}
+std::pair<int, style::Attrs> lookStyle(const style::Sheet& sheet, int own, const style::Attrs& attrs, int look) {
+    if (look == kLookBrowse) return {own, attrs};
+    auto changed = lookAttrs(attrs, look);
+    int s = sheet.match(changed);
+    if (look != kLookNav || s >= 0 || own < 0) return {s, std::move(changed)};
+    setAttr(changed, {65617, 1});
+    s = sheet.match(changed);
+    return s >= 0 ? std::pair{s, std::move(changed)} : std::pair{own, attrs};
+}
 
 namespace {
 // Client attributes for style matching: the values the earlier verified stylesheet test used (light map, standard, GroundMode
@@ -845,16 +864,18 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
 // Invocation: local restyle/build worker. Contract: rings distinguish feature geometry inside a base tile; all area
 // batches precede line passes, and Vulkan sorts casing/fill across both source layers by native PID104.
 // Verification: existing style fixtures plus mixed base restyle/disk checks; no new renderer or data source.
-StyledTile styleMesh(const MeshStyle& mesh, int zoom, bool transit) {
+StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
+    // Navigation changes the street detail only. Read from real New York tiles (2026-12-24): Apple's sheet has no navigation style for part of the
+    // base water (two blues side by side), and gives small roads zero width (its detailed ground draws them), which would erase them here.
+    if (look == kLookNav && mesh.kind != 2) look = kLookBrowse;
     StyledTile out;
     out.features = mesh.features.size();
     const style::Sheet& sheet = *mesh.sheet;
     std::map<std::pair<int, std::uint32_t>, style::Sheet::Values> cache;   // one resolve per distinct (style, attrs)
     // Values of a feature at a zoom in the wanted look; no style there = no values, so nothing is drawn.
     const auto valuesAt = [&](const MeshFeature& f, int z) {
-        if (!transit) return f.style < 0 ? style::Sheet::Values{} : sheet.resolve(f.style, mesh.attrs[f.attrs], z);
-        const auto attrs = transitLook(mesh.attrs[f.attrs]);
-        const int s = sheet.match(attrs);
+        if (look == kLookBrowse) return f.style < 0 ? style::Sheet::Values{} : sheet.resolve(f.style, mesh.attrs[f.attrs], z);
+        const auto [s, attrs] = lookStyle(sheet, f.style, mesh.attrs[f.attrs], look);
         return s < 0 ? style::Sheet::Values{} : sheet.resolve(s, attrs, z);
     };
     const auto resolve = [&](const MeshFeature& f) -> const style::Sheet::Values& {
@@ -936,7 +957,7 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, bool transit) {
             if (!f.rings) continue;
             const auto& v = resolve(f);
             std::uint32_t argb = 0;
-            const bool hidden = transit && v.has(91) && !v.integer(91);   // PID 91 as for lines: station areas start at style zoom 13
+            const bool hidden = look != kLookBrowse && v.has(91) && !v.integer(91);   // PID 91 as for lines: station areas start at style zoom 13
             if (hidden || !v.colour(style::kFillColour, argb) || !visible(argb)) { ++out.invisible; continue; }
             areas.push_back({v.integer(style::kOrder), argb, f.firstIndex, f.indexCount});
         }

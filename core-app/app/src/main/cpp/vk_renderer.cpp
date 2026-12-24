@@ -964,7 +964,8 @@ bool VkRenderer::setStyle(const TileId& id, const MeshStyle* owner, int styleZoo
     // Invocation: render-thread upload completion; contract: nearest-zoom fallback and pruning keep them paired.
     // Verification: content_check production selector/replacement parity and both upload entry points.
     styled[styleZoom] = sharePreparedBatches(std::move(batches), id.layer == 3, styled);
-    while (styled.size() > 4) {   // keep the 4 style zooms nearest this one
+    const std::size_t keep = styled.begin()->first / kLookKeys == styled.rbegin()->first / kLookKeys ? 4 : 6;   // 6 while two looks are in use
+    while (styled.size() > keep) {   // keep the style zooms nearest this one
         auto far = styled.begin();
         for (auto s = styled.begin(); s != styled.end(); ++s)
             if (std::abs(s->first - styleZoom) > std::abs(far->first - styleZoom)) far = s;
@@ -1205,6 +1206,30 @@ float VkRenderer::GroundSampler::at(double lat, double lon) const {
     return NAN;
 }
 
+// Batches between two looks of the same geometry: shared shapes move from their old colour and width to the new ones, shapes only one look has
+// fade out or in. Old-only batches go first and pairs (mask + cover) stay neighbours, as the draw code needs.
+static void mixBatches(const std::vector<DrawBatch>& a, const std::vector<DrawBatch>& b, float t, std::vector<DrawBatch>& out) {
+    const auto key = [](const DrawBatch& d) { return std::uint64_t(d.first) << 16 | std::uint64_t(d.pass) << 8 | std::uint64_t(d.kind); };
+    const auto alpha = [](std::uint32_t c, float f) { return (c & 0xffffffu) | std::uint32_t(std::lround(float(c >> 24) * f)) << 24; };
+    std::unordered_map<std::uint64_t, const DrawBatch*> old; old.reserve(a.size());
+    for (const auto& d : a) old.emplace(key(d), &d);
+    out.clear(); out.reserve(a.size() + b.size());
+    std::vector<DrawBatch> fresh; fresh.reserve(b.size());
+    for (DrawBatch d : b) {
+        const auto it = old.find(key(d));
+        if (it == old.end()) d.argb = alpha(d.argb, t);
+        else {
+            std::uint32_t c = 0;
+            for (int s = 0; s < 32; s += 8) c |= std::uint32_t(std::lround(float(it->second->argb >> s & 255) * (1 - t) + float(d.argb >> s & 255) * t)) << s;
+            d.argb = c; d.halfWidthPt = it->second->halfWidthPt * (1 - t) + d.halfWidthPt * t;
+            old.erase(it);
+        }
+        fresh.push_back(d);
+    }
+    for (DrawBatch d : a) if (old.count(key(d))) { d.argb = alpha(d.argb, 1 - t); out.push_back(d); }
+    out.insert(out.end(), fresh.begin(), fresh.end());
+}
+
 VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int styleZoom, std::uint32_t background,
                                          std::string& error, double& cpuMs, FrameStats& stats,bool sceneChanged) {
     const auto start = std::chrono::steady_clock::now();
@@ -1439,6 +1464,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // while that tile catches up. A cache majority can vote roads out of existence
         // (trace 50397963500 frame 139: zoom 1 won over 2, losing all 104 road batches).
         const int frameZoom = styleZoom;
+        bool lookMissing = false; std::size_t mixedCount = 0;
+        if (lookFrom_ >= 0 && mixed_.size() < paintItems_.size()) mixed_.resize(paintItems_.size());   // before any pointer into it
+        if (lookFrom_ < 0 && !mixed_.empty()) std::vector<std::vector<DrawBatch>>().swap(mixed_);
         // Globe (slice S1): each drawn tile gets one record (bending data, globe.cpp tileRecord) in this frame's storage
         // buffer, after a 16-byte header holding the horizon plane (globeHorizon). Record index = index in `live`.
         // OURS: detail streets (layer 2) and buildings (layer 3) stay off the globe; no flat screen-rectangle clip.
@@ -1465,20 +1493,36 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 std::memcpy(globeBytes + kGlobeHeaderBytes + live.size() * sizeof record, &record, sizeof record);
             }
             const auto& styled = it->second.styled;
-            auto pick = styled.find(frameZoom);
-            if (pick == styled.end()) {
-                pick = styled.begin();
-                for (auto s = styled.begin(); s != styled.end(); ++s)
-                    if (std::abs(s->first - frameZoom) < std::abs(pick->first - frameZoom)) pick = s;
+            const auto nearest = [&](int key) {
+                auto pick = styled.find(key);
+                if (pick == styled.end()) {
+                    pick = styled.begin();
+                    for (auto s = styled.begin(); s != styled.end(); ++s)
+                        if (std::abs(s->first - key) < std::abs(pick->first - key)) pick = s;
+                }
+                return pick;
+            };
+            auto pick = nearest(frameZoom);
+            const bool oneLook = item.id.layer != 2;   // navigation changes the street detail only (styleMesh)
+            const bool hasLook = oneLook || pick->first / kLookKeys == frameZoom / kLookKeys;
+            lookMissing = lookMissing || !hasLook;
+            const std::vector<DrawBatch>* batches = &pick->second->batches;
+            if (lookFrom_ >= 0 && !oneLook) {
+                const auto before = nearest(lookFrom_ * kLookKeys + frameZoom % kLookKeys);
+                if (before->first / kLookKeys == lookFrom_ && before != pick) {
+                    if (lookMix_ <= 0) { pick = before; batches = &pick->second->batches; }
+                    else if (lookMix_ < 1) { auto& m = mixed_[mixedCount++]; mixBatches(before->second->batches, pick->second->batches, lookMix_, m); batches = &m; }
+                }
             }
             it->second.lastFrame = frameNumber_;
             if (item.id.layer <= 1 && pick->first >= 0 && pick->first < 32) frameStyles |= 1u << pick->first;
             if (item.id.layer == 6 && pick->second->batches.empty() && emptyRoadDraws_++ == 0) {
                 emptyRoadKey_ = item.id.key; emptyRoadPicked_ = pick->first; emptyRoadFrame_ = frameZoom;
             }
-            live.push_back({&it->second, &item, sc, &pick->second->batches, &pick->second->visibility});
+            live.push_back({&it->second, &item, sc, batches, &pick->second->visibility});
             ++stats.tiles;
         }
+        lookReady_ = !lookMissing;
         ++styleFrames_; if (__builtin_popcount(frameStyles) > 1) ++styleMixedFrames_;
         lastFrameZoom_ = frameZoom;
         // Globe ground (item 5): one record per resident ground tile, after the map records (ground_gpu.hpp).
@@ -1903,7 +1947,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Each building tile already has its record (live index, written above); walls rise along the tile's geodetic up (globe::upClip) by heightScale metres.
             // iOS navigation (submitRenderItems 0x1b7228e6c, layoutMaterialRenderables 0x1b75106a4): depth of all buildings first, then their colour
             // blended (nav colours, alpha 0.8): roads show through a building, other buildings never do.
-            const bool seeThrough=navLook_&&rise==1.0&&solidGlobeDepthPipe_;
+            const bool seeThrough=navBuildings_>0&&rise==1.0&&solidGlobeDepthPipe_;
             auto& drawn=solidDrawn_;
             for(int step=seeThrough?0:1;step<2;++step){
             drawn.clear();const VkPipeline pipe=step==0?solidGlobeDepthPipe_:solidGlobePipe_;
@@ -1917,7 +1961,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale*rise);
                 push.extra[1]=terrainG_;   // solid_globe.vert G (terrain-on in the 3D-button view; 0 = flat ground as before)
                 push.extra[2]=flatTurned?1.f:0.f;   // solid_globe.vert: 1 = flat footprint style colour, unshaded
-                push.extra[3]=seeThrough?1.f:0.f;   // solid_globe.vert: navigation colours
+                push.extra[3]=seeThrough?navBuildings_:0.f;   // solid_globe.vert: share of the navigation colours
                 std::uint32_t color=0xffd8d5cfu;
                 for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=b.argb;break;}
                 colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;

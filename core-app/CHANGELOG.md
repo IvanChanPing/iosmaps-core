@@ -4,7 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
-- 2026-12-24 15:20 — Navigation: buildings now look as on iOS. They are white with a light tint of their own, and the streets behind them show through a little. Another building behind them never does.
+- 2026-12-24 15:55 — Navigation: the map takes the colours the iPhone uses while navigating. Buildings are white and the streets behind them show through a little, and green areas in detailed cities are lighter. The change is a soft fade. "Navigation Colors" in Preferences under Driving, or on the trip's Map card, turns all of it off: then nothing on the map changes when a trip starts.
 - 2026-12-24 15:06 — Navigation: Add Stop now works. Search for a place, or pick gas stations, restaurants, coffee, parking, groceries, pharmacies or a recent place, look at it on a card and add it. The route then goes through it, and you can take stops out again in the arrival card.
 - 2026-12-24 15:06 — Navigation: tap a place on the map while driving to see it and add it as a stop.
 - 2026-12-24 15:06 — At a stop the trip waits. It goes on by itself once you drive away, or when you tap Continue. Live traffic alerts pause while a stop is still ahead.

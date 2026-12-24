@@ -440,11 +440,11 @@ std::shared_ptr<GlyphCell> requestGlyph(const Word& run,PositionedGlyph glyph,in
 // thread alone publishes the result; geometry/cache bytes stay unchanged. No GPU or UI-thread work.
 // Verification: actual upload-before-text trace gate, platform contracts and real UI tour.
 std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::array<std::uint8_t,20>& digest,const std::string& tileId,
-                                             int zoom,std::shared_ptr<const LabelData> previous,bool transit,float density){
+                                             int zoom,std::shared_ptr<const LabelData> previous,int look,float density){
     static constexpr std::array<std::uint8_t,20> expected={0x6c,0xa4,0x2c,0x4a,0xf1,0xf1,0xc5,0x2e,0xa3,0xcf,0xb4,0x9c,0xa5,0xfe,0xb8,0x6c,0x47,0xf8,0xb6,0xd4};
     if(mesh.labels.empty())return {};
     if(digest!=expected||!mesh.sheet||mesh.sheet->styleCount()!=std::size_t(sourceStyleCount))throw std::runtime_error("label stylesheet identity/count");
-    auto* e=workerEnv();auto ready=std::make_shared<LabelData>();ready->labels.resize(mesh.labels.size());ready->tileId=tileId;ready->transit=transit;
+    auto* e=workerEnv();auto ready=std::make_shared<LabelData>();ready->labels.resize(mesh.labels.size());ready->tileId=tileId;ready->look=look;
     if(zoom<0||zoom>23)throw std::runtime_error("label demand zoom");
     // Memory list item 3 (owner 2026-12-14): keep shaped text for the CURRENT zoom row only. Before, every visited row's
     // variants were carried forward (prepareLabels held 20.4 MB in heapprofd r49289087627). The previous payload stays on
@@ -458,9 +458,10 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
     for(std::size_t i=0;i<mesh.labels.size();++i){const auto& source=mesh.labels[i];auto& dest=ready->labels[i];
         if(source.attrs>=mesh.attrs.size())throw std::runtime_error("label attrs range");
         // Transit: the feature's style with that look's attributes; a label that has a style only outside Transit is not shown.
-        const style::Attrs changed=transit&&mesh.kind!=8?transitLook(mesh.attrs[source.attrs]):style::Attrs{};
-        const auto& attrs=changed.empty()?mesh.attrs[source.attrs]:changed;
-        const int sourceStyle=changed.empty()?source.style:mesh.sheet->match(attrs);
+        const bool own=look==kLookBrowse||mesh.kind==8;
+        const auto changed=own?std::pair<int,style::Attrs>{}:lookStyle(*mesh.sheet,source.style,mesh.attrs[source.attrs],look);
+        const auto& attrs=own?mesh.attrs[source.attrs]:changed.second;
+        const int sourceStyle=own?source.style:changed.first;
         if(sourceStyle<0&&source.style>=0){dest.minZoom=252;continue;}
         auto retain=[&](int font,float stretch,const std::string& text,int kind,bool uppercase=false,int pointBucket=12,int wrap=0,float expansion=0,float lineFactor=0){bool made=false;auto w=word(e,font,stretch,text,kind,made,uppercase,pointBucket,wrap,expansion,lineFactor);
             if(w){if(kind==0)distinct.insert(w.get());if(made){if(kind==0)++shaped;bytes+=w->pixels.size();}}return w;};

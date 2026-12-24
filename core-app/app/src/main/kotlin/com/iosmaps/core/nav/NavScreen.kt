@@ -662,6 +662,12 @@ fun NavScreen(onEnd: () -> Unit) {
                         threeD = !threeD; prefs.edit().putBoolean("nav3D", threeD).apply(); NativeCore.setBuildings3d(threeD)
                         NavMapLayer.flat = !threeD; NavMapLayer.recenter(); mapBump++; DiagLog.post("iosnav map 3D=$threeD")
                     }
+                    // navColorsRow — green switch: Apple's navigation colours on the map; off = the normal map colours. Same value as in Preferences.
+                    var navColors by remember { mutableStateOf(prefs.getBoolean(NavTrip.KEY_NAV_COLORS, true)) }
+                    SwitchRow("mapstd", "Navigation Colors", navColors, label) {
+                        navColors = !navColors; prefs.edit().putBoolean(NavTrip.KEY_NAV_COLORS, navColors).apply(); NativeCore.setNavColours(navColors)
+                        mapBump++; DiagLog.post("iosnav map colors=$navColors")
+                    }
                     SwitchRow("glass", "iOS Glass", glassIos, label) {
                         glassIos = !glassIos; prefs.edit().putBoolean("navGlassIos", glassIos).apply(); mapBump++; DiagLog.post("iosnav glass ios=$glassIos")
                     }

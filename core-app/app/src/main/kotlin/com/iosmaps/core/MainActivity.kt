@@ -276,6 +276,7 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         // Turn-by-turn starts in 3D (owner 2026-12-24) unless its own Map card was set to 2D; after the trip the browse map's choice is back.
         var guided by remember { mutableStateOf(false) }
         LaunchedEffect(navigating) {
+            NativeCore.setNavColours(app.getSharedPreferences(com.iosmaps.core.nav.NavTrip.SETTINGS, Context.MODE_PRIVATE).getBoolean(com.iosmaps.core.nav.NavTrip.KEY_NAV_COLORS, true))
             NativeCore.setNavLook(navigating)
             if (navigating) {
                 guided = true

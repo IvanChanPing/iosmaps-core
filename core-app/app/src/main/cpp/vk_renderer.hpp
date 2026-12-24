@@ -44,10 +44,15 @@ public:
     bool detachSurface(std::string& error);
     bool attachSurface(ANativeWindow* window, std::string& error);
     bool hasSurface() const { return swapchain_ != VK_NULL_HANDLE; }
-    bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active(); }
+    bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||lookBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
-    void setNavLook(bool on) { navLook_ = on; }          // a trip is on: buildings see-through over the roads
+    // Looks of the map (mesh.hpp kLook...): a style key = style zoom + kLookKeys x look. from >= 0: tiles still show look `from`, moving to the
+    // drawn key's look by mix 0..1; buildings 0..1 = navigation colours of raised buildings. lookReady: every tile drawn since expectLook had it.
+    static constexpr int kLookKeys = 100;
+    void setLook(int from, float mix, float buildings, bool busy) { lookFrom_ = from; lookMix_ = mix; navBuildings_ = buildings; lookBusy_ = busy; }
+    void expectLook() { lookReady_ = false; }
+    bool lookReady() const { return lookReady_; }
     void setBuildings3d(bool on) { buildings3d_ = on; }   // 3D switch: walls/landmarks rise only while on
     void setCamera(const CameraState& camera) { camera_=camera; }
     // Purpose: the zoomed-out globe (owner 2026-12-16). Invocation: core, every drawn frame, before drawTiles: the frame's
@@ -230,7 +235,8 @@ private:
     CameraState layoutCamera_;
     bool labelRetry_=true,fadeWasActive_=false;
     bool markingsVisible_ = true; // render-owned display option; skips only style58 lane/crosswalk passes
-    bool navLook_ = false;       // core.cpp navLook, copied each frame
+    int lookFrom_ = -1; float lookMix_ = 1, navBuildings_ = 0; bool lookBusy_ = false, lookReady_ = false;   // setLook, each frame
+    std::vector<std::vector<DrawBatch>> mixed_;   // this frame's tiles between two looks
     bool buildings3d_ = false;    // 3D switch (core.cpp buildings3d), copied each frame
     VkInstance instance_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;

@@ -318,6 +318,10 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         val saved = ctx.getSharedPreferences(trip.SETTINGS, Context.MODE_PRIVATE)
         var alerts by androidx.compose.runtime.remember { mutableStateOf(saved.getBoolean(trip.KEY_TRAFFIC_ALERTS, true)) }
         SwitchRow("Traffic Alerts", alerts) { alerts = it; saved.edit().putBoolean(trip.KEY_TRAFFIC_ALERTS, it).apply(); trip.pushSettings() }
+        RowDivider()
+        // navColorsRow — green switch: Apple's navigation colours on the map during a trip; off = the normal map colours. Same value as on the trip's Map card.
+        var navColors by androidx.compose.runtime.remember { mutableStateOf(saved.getBoolean(trip.KEY_NAV_COLORS, true)) }
+        SwitchRow("Navigation Colors", navColors) { navColors = it; saved.edit().putBoolean(trip.KEY_NAV_COLORS, it).apply(); com.iosmaps.core.NativeCore.setNavColours(it) }
     }
     // iOS sim frames 2026-12-06: Walking / Cycling avoid switches, Transit kind checkmarks, then Maps Settings +
     // Enable Notifications links. Only Transit changes Google routes (see RoutePrefs).
