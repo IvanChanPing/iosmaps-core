@@ -50,10 +50,10 @@ pub struct Line { pub system: u32, pub rgb: [u8; 3], pub muid: u64, pub attrs: V
 pub struct Link { pub sections: Range, pub lines: Vec<u32> }
 
 /// A station. `xy` None = not in this tile. `lines`: the lines that stop here. `interchange`: drawn as one white mark instead of a dot per line.
-/// `parent`: id of the station it belongs to, 0 = none. `from`..`to`: the zooms it is shown at, `to` 100 = no end (a big station hands over
+/// `name`: where its name starts in the string chapter (10). `parent`: id of the station it belongs to, 0 = none. `from`..`to`: the zooms it is shown at, `to` 100 = no end (a big station hands over
 /// to its parts).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Station { pub xy: Option<[f32; 2]>, pub muid: u64, pub parent: u64, pub attrs: Vec<(u32, u32)>, pub lines: Vec<u32>, pub interchange: bool, pub from: f32, pub to: f32 }
+pub struct Station { pub xy: Option<[f32; 2]>, pub muid: u64, pub parent: u64, pub attrs: Vec<(u32, u32)>, pub lines: Vec<u32>, pub interchange: bool, pub from: f32, pub to: f32, pub name: Option<u32> }
 
 /// A walk between two stations of one interchange, drawn as a line of its own. `xy` in tile units, y up; shown from zoom `from` to `to`.
 #[derive(Clone, Debug, PartialEq)]
@@ -168,12 +168,11 @@ fn badges(b: &mut Bits, lines: &mut [Line]) -> Option<()> {
 }
 
 /// Offsets of names in the string chapter: skipped.
-fn labels(b: &mut Bits, n: usize) -> Option<()> {
-    if !b.flag()? { return Some(()); }
+fn labels(b: &mut Bits, n: usize) -> Option<Vec<Option<u32>>> {
+    if !b.flag()? { return Some(vec![None; n]); }
     let w = b.width()?;
     b.sized()?;
-    for _ in 0..n { if b.flag()? { b.get(w)?; } }
-    Some(())
+    (0..n).map(|_| Some(if b.flag()? { Some(b.get(w)?) } else { None })).collect()
 }
 
 fn zoom_ranks(b: &mut Bits, n: usize) -> Option<Vec<f32>> {
@@ -215,10 +214,10 @@ fn stations_of(b: &mut Bits, n: usize, net: &Network, used: usize, first: &[usiz
             section += 1;
             Some([net.xy[2 * r.first as usize], net.xy[2 * r.first as usize + 1]])
         } else { None };
-        out.push(Station { xy, muid: 0, parent: 0, attrs: Vec::new(), lines: Vec::new(), interchange: false, from: 0.0, to: 100.0 });
+        out.push(Station { xy, muid: 0, parent: 0, attrs: Vec::new(), lines: Vec::new(), interchange: false, from: 0.0, to: 100.0, name: None });
     }
     if n > 0 { for (s, a) in out.iter_mut().zip(attributes(b, n, 3)?) { s.attrs = a; } }
-    labels(b, n)?;
+    for (s, name) in out.iter_mut().zip(labels(b, n)?) { s.name = name; }
     for (s, id) in out.iter_mut().zip(b.ids(n)?) { s.muid = id; }
     // A station by its number, or an id.
     let either = |b: &mut Bits, station: u32, id: u32| if b.flag()? { b.get(station).map(|_| ()) } else { b.get64(id).map(|_| ()) };

@@ -23,7 +23,14 @@
 #include <condition_variable>
 #include <memory>
 namespace iosmaps::core {
+// A label the user can tap (icons with their names, station names): anchor in degrees, box in pixels around it.
+struct LabelTap { double lat=0,lon=0;std::array<float,4> box{};std::string name;std::uint64_t place=0; };
 class VkLabels {
+public:
+    std::vector<LabelTap> taps() const;   // render thread; the labels shown now
+    std::uint64_t layouts() const { return layouts_; }   // counts committed layouts: taps() changed
+private:
+    std::uint64_t layouts_=0;
 public:
     // globe: set while the globe is drawn (slice S4, owner 2026-12-17 "continent + ocean labels"): anchors are projected
     // through the globe view (tile point -> latitude/longitude -> WGS84 at height 0, GLOBE_SPEC L239) instead of transform.
@@ -76,7 +83,7 @@ private:
     // layout) instead of moving the label by flat-Mercator camera deltas, and skips it behind the horizon
     // (MapLibre projection.ts: anchors projected from tile units every frame; collision_index.ts: occluded = unplaceable).
     struct Unit { LabelFade fade;bool wanted=false,inheritTile=false;CameraState camera;TileKey family;std::uint64_t revision=0;float tileAlpha=1,anchorX=0,anchorY=0;std::vector<unsigned> quads;
-        std::vector<std::string> images;unsigned kind=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0; };   // h: raised ground metres (3D-button view)
+        std::vector<std::string> images;unsigned kind=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{}; };   // h: raised ground metres (3D-button view)
     std::array<QuadSlot,4096> quads_{};
     FreeLabelSlots<4096> freeSlots_; // rebuilt from quads_.used once per layout; preserves lowest-index allocation
     std::map<std::string,Unit> units_;
@@ -97,7 +104,7 @@ private:
     // worst 22 ms): layout runs on layoutThread_ from a LayoutJob snapshot; prepare() only submits jobs and commits results.
     struct LayoutQuad { float x[4],y[4],u0,u1,v0,v1;const Word* image;float edge; };
     struct PlannedUnit { std::string identity;unsigned kind=0;std::uint32_t fill=0,halo=0;TileKey family;std::uint64_t revision=0;float opacity=1;
-        float anchorX=0,anchorY=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::vector<LayoutQuad> quads;
+        float anchorX=0,anchorY=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{};std::vector<LayoutQuad> quads;
         std::shared_ptr<const LabelData> text; };
     struct LayoutJob { std::uint64_t frame=0,generation=0;std::vector<Tile> tiles;CameraState camera;bool globeOn=false;globe::View globeView{};
         std::vector<Elevation> elevation;float elevationLift=0; };

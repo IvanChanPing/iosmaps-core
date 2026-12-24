@@ -458,6 +458,10 @@ abstract class ReaActivity : ComponentActivity() {
                 if (result != null) { if (PlaceSearch.results.any { it.id == result.id }) PlaceSearch.select(result) else PlaceSearch.openPlace(result); true } else false
             }
         }
+        // The map's own icons, station dots and names open their place card (owner 2026-12-24), as in iOS; not during a trip or in Directions.
+        map.onPlaceTap = { id, name, at ->
+            if (navigating || Directions.place != null) false else { PlaceSearch.openFromMap(id, name, at.latitude, at.longitude); true }
+        }
         map.setOnMapLongClickListener { position ->
             if (LiveTune.markMyLocation && !navigating && Directions.place == null) {
                 PlaceSearch.markLocation(this, position.latitude, position.longitude)

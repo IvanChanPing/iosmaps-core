@@ -411,13 +411,15 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             // textOriginOffsetForPosition 0x1b67bda88: 0 right, 1 up-right, 2 above, 3 up-left, 4 left, 5 down-left,
             // 6 below, 7 down-right, 8 on the icon (VectorKit y is up: its +y edge "8" with bottomAlignInset = our top).
             // OURS: the 3-point gap on every side (iOS's vertical gap/insets were not recoverable from the decompile).
-            else if(artwork){
+            else if(artwork||source.dotPoints>0){   // station names: beside the dot, which is drawn as a pin (core.cpp)
                 constexpr std::array<std::array<std::uint8_t,2>,9> iconAnchors={{{2,3},{2,8},{3,8},{1,8},{1,3},{1,5},{3,5},{2,5},{3,3}}};
-                const float radius=artwork->advance*density/4,gap=3*density,textWidth=run->advance*scale;
+                const float radius=artwork?artwork->advance*density/4:source.dotPoints*density,gap=artwork?3*density:1*density,textWidth=run->advance*scale;
                 const float ascent=run->baseline*scale,descent=(run->lineHeight*float(std::max(1u,run->lines))-run->baseline)*scale;
                 std::array<std::uint8_t,10> spots{};std::size_t spotCount=0;
                 const std::uint8_t primary=ready.ranks?ready.ranks->position[zoom]:9;
-                if(primary>8)spots[spotCount++]=0;   // no PID224 default: the former right-of-icon spot only
+                if(!artwork){   // PID 224 = 0x11 on stations: right or left of the dot; PID 225 bit 6: below it as well
+                    spots[spotCount++]=0;spots[spotCount++]=4;if(ready.ranks&&(ready.ranks->allowed[zoom]&0x40)&&!(ready.ranks->allowed[zoom]&0x8000))spots[spotCount++]=6;
+                }else if(primary>8)spots[spotCount++]=0;   // no PID224 default: the former right-of-icon spot only
                 else{spots[spotCount++]=primary;
                     CaptionPolicy policy;policy.hasIcon=true;policy.current={1,1,primary};policy.primaryPosition=primary;
                     policy.allowed=ready.ranks->allowed[zoom];
@@ -478,6 +480,8 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         planned.fill=look.fill;planned.halo=look.halo;planned.family=t.family;planned.revision=t.revision;planned.opacity=t.opacity;
         planned.anchorX=anchorX;planned.anchorY=anchorY;planned.globe=t.globe!=nullptr;
         if(planned.globe){planned.lat=firstLat;planned.lon=firstLon;planned.h=groundH;planned.offX=anchorX-path[0][0];planned.offY=anchorY-path[0][1];}
+        if(planned.kind==2||source.place){planned.name=source.text;planned.place=source.place;   // these answer a tap
+            planned.box={bounds[0]-anchorX,bounds[1]-anchorY,bounds[2]-anchorX,bounds[3]-anchorY};}
         planned.quads.assign(quads.begin(),quads.end());planned.text=t.text;
         out.held.insert(out.held.end(),held.begin(),held.end());plannedQuads+=quads.size();
         seen.insert(displayIdentity);
@@ -502,6 +506,7 @@ bool VkLabels::commit(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,Layo
         return Vertex{std::int16_t(std::lround(std::clamp(x/width-.5f,-1.f,1.f)*32767)),std::int16_t(std::lround(std::clamp(y/height-.5f,-1.f,1.f)*32767)),
             std::uint16_t(std::lround(u/1024*65535)),std::uint16_t(std::lround(v/1024*65535))};};
     freeSlots_.reset([&](unsigned index){return quads_[index].used;});
+    ++layouts_;
     for(auto& [key,unit]:units_)unit.wanted=false;
     stats.pending+=result.pending;stats.alternates+=result.alternates;stats.layoutWorkerMs=result.ms;
     std::vector<Region> regions;
@@ -520,7 +525,7 @@ bool VkLabels::commit(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,Layo
         unit.wanted=true;unit.camera=result.camera;unit.anchorX=planned.anchorX;unit.anchorY=planned.anchorY;unit.images.clear();
         unit.globe=planned.globe;
         if(unit.globe){unit.lat=planned.lat;unit.lon=planned.lon;unit.h=planned.h;unit.offX=planned.offX;unit.offY=planned.offY;}
-        unit.kind=planned.kind;
+        unit.kind=planned.kind;unit.name=planned.name;unit.place=planned.place;unit.box=planned.box;
         while(unit.quads.size()>planned.quads.size()){const auto i=unit.quads.back();quads_[i].used=false;freeSlots_.release(i);unit.quads.pop_back();}
         while(unit.quads.size()<planned.quads.size()){const auto i=freeSlots_.take();quads_[i].used=true;quads_[i].dirty=3;unit.quads.push_back(i);}
         for(std::size_t i=0;i<planned.quads.size();++i){const auto& q=planned.quads[i];const auto& r=regions[i];const auto index=unit.quads[i];auto& dest=quads_[index];
@@ -578,6 +583,18 @@ float VkLabels::groundMetres(const Tile& t,LabelPoint p,const std::vector<Elevat
     float metres=0;
     if(!best||!best->metresAt(bu,bv,metres))return 0;
     return metres;
+}
+std::vector<LabelTap> VkLabels::taps()const{
+    constexpr double pi=3.14159265358979323846;
+    std::vector<LabelTap> out;
+    for(const auto& [key,unit]:units_){if(!unit.wanted||(unit.kind!=2&&!unit.place)||unit.camera.widthPx<=0)continue;
+        LabelTap t;t.box=unit.box;t.name=unit.name;t.place=unit.place;
+        if(unit.globe){t.lat=unit.lat*180/pi;t.lon=unit.lon*180/pi;}
+        else{const auto& c=unit.camera;   // as draw(): the anchor's place on the map
+            const double x=c.cx+(unit.anchorX-c.widthPx/2)/c.pixelsPerWorld(),y=c.cy+(unit.anchorY-c.heightPx/2)/(c.pixelsPerWorld()*c.groundCos());
+            t.lon=x*360-180;t.lat=std::atan(std::sinh(pi*(1-2*y)))*180/pi;}
+        out.push_back(std::move(t));}
+    return out;
 }
 std::size_t VkLabels::activeCount()const{std::size_t count=0;for(const auto& [key,unit]:units_)if(unit.fade.active())++count;return count;}
 bool VkLabels::fading()const{{std::lock_guard<std::mutex> lock(layoutMutex_);if(nextJob_||layoutBusy_||doneLayout_)return true;}return activeCount()!=0;}   // item 7: a pending layout keeps frames coming

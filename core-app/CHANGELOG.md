@@ -3,6 +3,12 @@
 Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/native-map-build2-vulkan. Task journal:
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
+## 2026-12-24
+- 2026-12-24 00:16 — Map Modes > Transit: train lines stay on the map when you zoom out (they disappeared below a certain zoom while their dots stayed).
+- 2026-12-24 00:16 — Tap a station, its dot or its name to open its card. Shop and place icons on the map open their card too.
+- 2026-12-24 00:16 — Map Modes > Transit: station names beside the dots, and shops and road names in the look iOS uses there.
+- 2026-12-24 00:16 — Map Modes > Transit: lighter train-line tiles when zoomed out, so they are no longer thrown away and rebuilt while you move the map.
+
 ## 2026-12-14
 - 2026-12-23 23:33 — Map Modes > Transit: the map under the lines is paler and station areas are shaded light red, like iOS.
 - 2026-12-23 23:33 — Map Modes > Transit: walks between two connected stations are drawn as a white line with a grey edge, like iOS.

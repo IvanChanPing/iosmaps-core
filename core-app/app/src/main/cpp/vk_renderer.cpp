@@ -1289,7 +1289,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     if(layoutChanged){textTiles_.clear();textTiles_.reserve(items.size());
         // Near perspective (tilted/rotated above the globe zooms): detail and POI labels too, never buildings/geolines.
         const bool globeNear=globeOn_&&!globe::splined(globeView_);
-        for(const auto& item:items){if(globeOn_&&(globeNear?item.id.layer==3||item.id.layer==5:item.id.layer>=2))continue;
+        for(const auto& item:items){if(globeOn_&&(globeNear?item.id.layer==3||item.id.layer==5:item.id.layer>=2&&item.id.layer!=8))continue;   // 8: station names
             auto it=tiles_.find(item.id);if(it==tiles_.end()||!it->second.style->text)continue;
             const auto& t=it->second;VkLabels::Tile text{t.style.get(),{t.quant[0],t.quant[1],t.quant[2],t.quant[3]},
                 {item.transform[0],item.transform[1],item.transform[2],item.transform[3]},
@@ -1413,7 +1413,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Layer 5 (globe latitude lines) draws only on the globe; the flat map never shows it.
             // Items 11/12 near perspective (not splined): detail streets and POIs draw too; buildings (flat solid
             // pipeline) and the globe latitude lines do not.
-            if (globeOn_ ? (globeNearDraw ? item.id.layer == 5 : item.id.layer >= 2 && item.id.layer != 5 && item.id.layer != 7)
+            if (globeOn_ ? (globeNearDraw ? item.id.layer == 5 : item.id.layer >= 2 && item.id.layer != 5 && item.id.layer != 7 && item.id.layer != 8)
                          : item.id.layer == 5) continue;
             auto it = tiles_.find(item.id);
             if (it == tiles_.end() || !it->second.buffer || it->second.styled.empty()) continue;

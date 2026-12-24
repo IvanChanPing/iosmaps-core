@@ -114,6 +114,8 @@ object NativeCore {
     external fun projectLine(latLon: DoubleArray, margin: Float): FloatArray
     /** Map-surface pixel -> {lat, lon} on the ground of the last frame on screen, or null (sky / no frame yet). */
     external fun unproject(x: Float, y: Float): DoubleArray?
+    /** "id, lat, lon, name" on lines of UTF-8: the place icon, station dot or name under a tap; null = none. */
+    external fun placeAt(x: Float, y: Float): ByteArray?
     /** {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density} of the last frame. */
     external fun mapCamera(): DoubleArray
     /** App pins / route lines, drawn by the map renderer in the same frame as the map (marks_gpu.hpp). Push only changes.

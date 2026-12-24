@@ -11,7 +11,7 @@ struct TransitLine { std::uint32_t system, rgb, first, count, badge, text; std::
 struct TransitPlace { std::uint32_t piece, line; float offset; };
 struct TransitLook { float width, gap, outline; std::uint32_t group, mergeColour, mergeOver; };
 struct TransitStrip { std::uint32_t line, first, count; float ends[4]; };
-struct TransitStation { std::uint64_t muid; float x, y, from, to; std::uint32_t first, count; };
+struct TransitStation { std::uint64_t muid; float x, y, from, to; std::uint32_t first, count, name; std::uint64_t parent; };
 struct TransitTransfer { std::uint32_t point, points; float from, to; std::uint32_t first, count; };
 struct TransitMark { std::uint32_t station, white, line; float dir[2], offset, length; };
 TransitTile* transit_read(const std::uint8_t* systems, std::size_t systemsBytes, const std::uint8_t* network, std::size_t networkBytes, std::uint32_t* curves);
@@ -76,7 +76,8 @@ bool groundAt(const std::vector<Ground>& ground, const TileKey& key, float x, fl
 // How a station looks: icon size per label zoom (0 = no dot) and rank. iOS LabelIconStyleGroup::update 0x1b68ebaf0: PID 170 = what is shown
 // (6 = dots, 7 = badge), 189 = size step; TransitNodeLabelFeature::newIconPart 0x1b73c7a84 adds the step (table 0x1b7739d30) to the normal
 // size 4 (LabelManager). The dot art starts at size 2.
-void stationLook(const style::Sheet& sheet, std::map<std::uint32_t, std::uint32_t> a, StationMark& out) {
+// `named`: bit z = the name is shown at label zoom z (PID 214, default on, only where a dot is drawn).
+void stationLook(const style::Sheet& sheet, std::map<std::uint32_t, std::uint32_t> a, StationMark& out, std::uint32_t& named) {
     for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65594, 0}, {65605, 2}, {65612, 1}, {65617, 0}}) a[k] = v;
     const style::Attrs attrs(a.begin(), a.end());
     const int s = sheet.match(attrs);
@@ -87,10 +88,12 @@ void stationLook(const style::Sheet& sheet, std::map<std::uint32_t, std::uint32_
         const auto v = sheet.resolve(s, attrs, z);
         if (v.has(157)) out.rank = v.integer(157);
         if (v.integer(170) != 6 || (v.has(91) && v.integer(91) == 0)) continue;
+        if (!v.has(214) || v.integer(214)) named |= 1u << z;
         const auto step = v.integer(189);
         out.size[std::size_t(z)] = std::uint8_t(std::clamp(4 + (step >= 1 && step <= 9 ? kSteps[step - 1] : 0), 2, 5));
     }
 }
+struct StationName { std::string text; style::Attrs attrs; float x = 0, y = 0, from = 0, to = 0, reach = 0; std::uint64_t place = 0; };
 struct Free { void operator()(TransitTile* t) const { transit_free(t); } void operator()(TransitLayout* l) const { transit_layout_free(l); } };
 }  // namespace
 
@@ -101,6 +104,7 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
     std::vector<float> xy, z, offset;
     std::vector<StationMark> marks;
     std::vector<BadgeRow> rows;
+    std::vector<StationName> stationNames;
     std::uint32_t curves = 0;
     std::unique_ptr<TransitTile, Free> read;
     stats.readable = systems.empty() || network.empty();
@@ -126,15 +130,17 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
         std::size_t stops = 0;
         const TransitStation* stations = transit_stations(read.get(), &stops);
         std::vector<StationMark> looksOf(stops);
-        std::map<std::vector<std::uint32_t>, StationMark> known;   // many stations share their attributes
+        std::map<std::vector<std::uint32_t>, std::pair<StationMark, std::uint32_t>> known;   // many stations share their attributes
+        std::vector<std::pair<std::size_t, std::uint32_t>> named;   // stations with a name, and the zooms it is shown at
         for (std::size_t i = 0; i < stops; ++i) {
             const auto& s = stations[i];
             const std::uint32_t* at = numbers + s.first;
             const auto [it, fresh] = known.try_emplace(std::vector<std::uint32_t>(at, at + 2 * std::size_t{s.count}));
-            if (fresh) { std::map<std::uint32_t, std::uint32_t> a; for (std::uint32_t k = 0; k < s.count; ++k) a[at[2 * k]] = at[2 * k + 1]; stationLook(*sheet, std::move(a), it->second); }
-            auto& m = looksOf[i] = it->second;
+            if (fresh) { std::map<std::uint32_t, std::uint32_t> a; for (std::uint32_t k = 0; k < s.count; ++k) a[at[2 * k]] = at[2 * k + 1]; stationLook(*sheet, std::move(a), it->second.first, it->second.second); }
+            auto& m = looksOf[i] = it->second.first;
+            if (s.name != 0xFFFFFFFFu && it->second.second && s.x >= 0 && s.x < 1 && s.y >= 0 && s.y < 1) named.push_back({i, it->second.second});
             const double n = std::exp2(key.z);
-            m.muid = s.muid; m.from = s.from; m.to = s.to;
+            m.muid = s.muid; m.place = s.parent ? s.parent : s.muid; m.from = s.from; m.to = s.to;
             m.lon = (key.x + double(s.x)) / n * 360 - 180;
             m.lat = std::atan(std::sinh(3.141592653589793 * (1 - 2 * (key.y + 1 - double(s.y)) / n))) * 180 / 3.141592653589793;
             ++stats.stations; stats.plain += std::all_of(m.size.begin(), m.size.end(), [](auto v) { return v == 0; });
@@ -146,6 +152,25 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             for (std::size_t k = at; k < names.size() && names[k] && s.size() < 64; ++k) s.push_back(char(names[k]));
             return s;
         };
+        for (const auto& [i, zooms] : named) {
+            const auto& s = stations[i];
+            StationName n;
+            n.text = textAt(s.name);
+            if (n.text.empty()) continue;
+            std::map<std::uint32_t, std::uint32_t> a;
+            for (std::uint32_t k = 0; k < s.count; ++k) a[numbers[s.first + 2 * k]] = numbers[s.first + 2 * k + 1];
+            for (const auto& [k, v] : {std::pair<std::uint32_t, std::uint32_t>{65536, 0}, {65537, 0}, {65549, 2}, {65550, 0}, {65605, 0}, {65617, 0}}) a[k] = v;
+            n.attrs.assign(a.begin(), a.end());
+            n.x = s.x; n.y = s.y; n.place = s.parent ? s.parent : s.muid;
+            int first = 0, end = 24;
+            while (!(zooms >> first & 1)) ++first;
+            for (end = first; end < 24 && (zooms >> end & 1);) ++end;
+            n.from = std::max(float(first), s.from); n.to = std::min(float(end), s.to);
+            constexpr float kReach[] = {2.5f, 3, 3.5f, 6};   // white mark with its edge, points (picture()); the largest at these zooms
+            n.reach = kReach[std::clamp(int(*std::max_element(looksOf[i].size.begin(), looksOf[i].size.end())), 2, 5) - 2];
+            if (n.from < n.to) stationNames.push_back(std::move(n));
+        }
+        stats.names = stationNames.size();
         std::vector<std::uint32_t> badgeZooms(count), badgeRank(count);
         for (std::size_t i = 0; i < count; ++i) {
             if (styles[i].first < 0 || lines[i].badge == 0xFFFFFFFFu) continue;
@@ -183,9 +208,11 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
             };
             for (std::uint32_t k = 0; k < n; ++k) {
                 const float *b = points + 2 * std::size_t{k}, ob = side ? side[k] : 0;
-                if (k > 0 && !ground.empty()) {   // more points on long straight pieces, so that they follow the hills (about 20 m; OURS)
+                // More points on long straight pieces, so that they follow the hills: about every 20 m, 200 m in the tiles for a whole city
+                // (those were up to 5 MB each and kept being dropped and built again, phone log 2026-12-24; OURS).
+                if (k > 0 && !ground.empty()) {
                     const float *a = b - 2, oa = side ? side[k - 1] : 0;
-                    const int steps = std::min(256, int(std::hypot(b[0] - a[0], b[1] - a[1]) * float(metres) / 20));
+                    const int steps = std::min(256, int(std::hypot(b[0] - a[0], b[1] - a[1]) * float(metres) / (key.z < 13 ? 200 : 20)));
                     for (int j = 1; j < steps; ++j) { const float t = float(j) / float(steps); add(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, oa + (ob - oa) * t); }
                 }
                 add(b[0], b[1], ob);
@@ -277,7 +304,24 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
         }
     }
     auto mesh = buildOffsetStrokeMesh(8, std::move(sheet), xy, z, offset, runs);
-    if (!marks.empty() || !rows.empty()) { auto own = std::make_shared<MeshStyle>(*mesh.style); own->stations = std::move(marks); own->badges = std::move(rows); mesh.style = std::move(own); }
+    if (!marks.empty() || !rows.empty()) {
+        auto own = std::make_shared<MeshStyle>(*mesh.style);
+        own->stations = std::move(marks); own->badges = std::move(rows);
+        for (auto& n : stationNames) {   // written by the map's own label engine, beside the dot (label_gpu.cpp)
+            const auto at = [](float v, float scale, float middle) { return std::int16_t(std::lround(std::clamp((v - middle) / scale, -1.f, 1.f) * 32767)); };
+            MeshLabel label;
+            label.text = std::move(n.text); label.point = 1;
+            for (const auto& [k, v] : n.attrs) { if (k == 6) label.type = v; if (k == 10) label.rank = v; }
+            label.attrs = std::uint32_t(own->attrs.size());
+            label.style = own->sheet->match(n.attrs);
+            own->attrs.push_back(std::move(n.attrs)); own->roadClass.push_back(0);
+            label.path = {std::uint32_t(own->labelPoints.size()), 1};
+            own->labelPoints.push_back({at(n.x, mesh.quant[0], mesh.quant[2]), at(n.y, mesh.quant[1], mesh.quant[3])});
+            label.fromZoom = n.from; label.toZoom = n.to; label.dotPoints = n.reach; label.place = n.place;
+            own->labels.push_back(std::move(label));
+        }
+        mesh.style = std::move(own);
+    }
     return mesh;
 }
 

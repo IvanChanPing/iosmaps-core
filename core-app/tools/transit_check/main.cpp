@@ -101,7 +101,7 @@ int main(int argc, char** a) {
         for (int y = 0; y < b.picture->h; ++y) for (int x = 0; x < b.picture->w; ++x) if (x + x0 >= 0 && y + y0 >= 0 && x + x0 < size && y + y0 < size)
             for (int i = 0; i < 3; ++i) img[3 * (std::size_t(y + y0) * size + std::size_t(x + x0)) + i] = b.picture->rgba[4 * (std::size_t(y) * b.picture->w + x) + i];
     }
-    std::printf("badge rows %zu, badges shown %zu, transfers %zu\n", s.rows, badges.size(), s.transfers);
+    std::printf("badge rows %zu, badges shown %zu, transfers %zu, names %zu\n", s.rows, badges.size(), s.transfers, s.names);
     std::printf("stations %zu, no dots at any zoom %zu, marks %zu, shown %zu (white %zu)\n", s.stations, s.plain, m.style->stations.size(), shown.size(), white);
     std::ofstream out(a[8], std::ios::binary); out << "P6\n" << size << ' ' << size << "\n255\n"; out.write(reinterpret_cast<char*>(img.data()), std::streamsize(img.size()));
     return !s.readable || bad;

@@ -381,11 +381,11 @@ std::shared_ptr<GlyphCell> requestGlyph(const Word& run,PositionedGlyph glyph,in
 // thread alone publishes the result; geometry/cache bytes stay unchanged. No GPU or UI-thread work.
 // Verification: actual upload-before-text trace gate, platform contracts and real UI tour.
 std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::array<std::uint8_t,20>& digest,const std::string& tileId,
-                                             int zoom,std::shared_ptr<const LabelData> previous){
+                                             int zoom,std::shared_ptr<const LabelData> previous,bool transit){
     static constexpr std::array<std::uint8_t,20> expected={0x6c,0xa4,0x2c,0x4a,0xf1,0xf1,0xc5,0x2e,0xa3,0xcf,0xb4,0x9c,0xa5,0xfe,0xb8,0x6c,0x47,0xf8,0xb6,0xd4};
     if(mesh.labels.empty())return {};
     if(digest!=expected||!mesh.sheet||mesh.sheet->styleCount()!=std::size_t(sourceStyleCount))throw std::runtime_error("label stylesheet identity/count");
-    auto* e=workerEnv();auto ready=std::make_shared<LabelData>();ready->labels.resize(mesh.labels.size());ready->tileId=tileId;
+    auto* e=workerEnv();auto ready=std::make_shared<LabelData>();ready->labels.resize(mesh.labels.size());ready->tileId=tileId;ready->transit=transit;
     if(zoom<0||zoom>23)throw std::runtime_error("label demand zoom");
     // Memory list item 3 (owner 2026-12-14): keep shaped text for the CURRENT zoom row only. Before, every visited row's
     // variants were carried forward (prepareLabels held 20.4 MB in heapprofd r49289087627). The previous payload stays on
@@ -398,13 +398,17 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
     std::set<const Word*> distinct;std::size_t shaped=0,bytes=0,styleMisses=0;
     for(std::size_t i=0;i<mesh.labels.size();++i){const auto& source=mesh.labels[i];auto& dest=ready->labels[i];
         if(source.attrs>=mesh.attrs.size())throw std::runtime_error("label attrs range");
-        const auto& attrs=mesh.attrs[source.attrs];
+        // Transit: the feature's style with that look's attributes; a label that has a style only outside Transit is not shown.
+        const style::Attrs changed=transit&&mesh.kind!=8?transitLook(mesh.attrs[source.attrs]):style::Attrs{};
+        const auto& attrs=changed.empty()?mesh.attrs[source.attrs]:changed;
+        const int sourceStyle=changed.empty()?source.style:mesh.sheet->match(attrs);
+        if(sourceStyle<0&&source.style>=0){dest.minZoom=252;continue;}
         auto retain=[&](int font,float stretch,const std::string& text,int kind,bool uppercase=false,int pointBucket=12,int wrap=0,float expansion=0,float lineFactor=0){bool made=false;auto w=word(e,font,stretch,text,kind,made,uppercase,pointBucket,wrap,expansion,lineFactor);
             if(w){if(kind==0)distinct.insert(w.get());if(made){if(kind==0)++shaped;bytes+=w->pixels.size();}}return w;};
         // iOS rank knobs (see LabelRanks): the label style's text query (LabelStyle::styleQueryForComponent boundary, as looks),
         // falling back to the feature style; one resolve per zoom per distinct (style, attrs), shared across tiles.
         {const auto rankAttrs=style::Sheet::textAttributes(attrs);const int matched=mesh.sheet->match(rankAttrs);
-            const int rankStyle=matched>=0?matched:source.style;
+            const int rankStyle=matched>=0?matched:sourceStyle;
             std::string rankKey=std::to_string(rankStyle);for(auto [k,v]:rankAttrs)rankKey+=":"+std::to_string(k)+"="+std::to_string(v);
             bool made=false;dest.ranks=labelRanks.get(rankKey,[&](){auto r=std::make_shared<LabelRanks>();
                 for(int z=0;z<24;++z){r->priority[z]=0x7fffffffu;r->tie[z]=0;r->position[z]=9;r->allowed[z]=0x8000;if(rankStyle<0)continue;
@@ -422,8 +426,8 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             // (UniLineLabelFeature::newShieldPart 0x1b68ed65c), shown only at zooms where the road style's PID91 is on
             // (LabelLineStyleGroup+0x38, prepareStyleGroup<LabelLineStyleGroup> 0x1b6911148). Shields had no style range
             // at all, so every route showed from its tile min zoom (sim run 50792429493: iOS z10 = 0 shields, ours ~50).
-            {std::string visibleKey="v:"+std::to_string(source.style);for(auto [k,v]:attrs)visibleKey+=":"+std::to_string(k)+"="+std::to_string(v);
-                bool made=false;const auto range=roadIntervals.get(visibleKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->visibleBounds(source.style,attrs));},made);
+            {std::string visibleKey="v:"+std::to_string(sourceStyle);for(auto [k,v]:attrs)visibleKey+=":"+std::to_string(k)+"="+std::to_string(v);
+                bool made=false;const auto range=roadIntervals.get(visibleKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->visibleBounds(sourceStyle,attrs));},made);
                 dest.minZoom=std::max(dest.minZoom,(*range)[0]);dest.endZoom=std::min(dest.endZoom,(*range)[1]);}
             dest.captionOffset={recipe->x,recipe->baseline};
             if(recipe->caption&&recipe->height>0&&!source.text.empty()){
@@ -442,18 +446,19 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             // Item 2: raised-road (DaVinci mesh road, kind 6) names skip the road style's PID91, like iOS isOnMeshRoad; without it
             // every style-66 name ended at z16 (7th Ave style 10014 [11,16)) and the 3D view drew no road names (emulator 50829762508).
             const bool onMeshRoad=mesh.kind==6;
-            std::string intervalKey=std::string(onMeshRoad?"m:":"")+std::to_string(source.style);for(auto [k,v]:attrs)intervalKey+=":"+std::to_string(k)+"="+std::to_string(v);
-            bool made=false;const auto interval=roadIntervals.get(intervalKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->labelBounds(source.style,attrs,onMeshRoad));},made);
+            std::string intervalKey=std::string(onMeshRoad?"m:":"")+std::to_string(sourceStyle);for(auto [k,v]:attrs)intervalKey+=":"+std::to_string(k)+"="+std::to_string(v);
+            bool made=false;const auto interval=roadIntervals.get(intervalKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->labelBounds(sourceStyle,attrs,onMeshRoad));},made);
             dest.minZoom=std::max(dest.minZoom,(*interval)[0]);dest.endZoom=(*interval)[1];
         }else{   // point labels: style PID91 zoom range (Sheet::visibleBounds), max with the tile's own min zoom (attr 85)
-            std::string visibleKey="v:"+std::to_string(source.style);for(auto [k,v]:attrs)visibleKey+=":"+std::to_string(k)+"="+std::to_string(v);
-            bool made=false;const auto range=roadIntervals.get(visibleKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->visibleBounds(source.style,attrs));},made);
+            std::string visibleKey="v:"+std::to_string(sourceStyle);for(auto [k,v]:attrs)visibleKey+=":"+std::to_string(k)+"="+std::to_string(v);
+            bool made=false;const auto range=roadIntervals.get(visibleKey,[&](){return std::make_shared<std::array<float,2>>(mesh.sheet->visibleBounds(sourceStyle,attrs));},made);
             dest.minZoom=std::max(dest.minZoom,(*range)[0]);dest.endZoom=std::min(dest.endZoom,(*range)[1]);
         }
+        dest.minZoom=std::max(dest.minZoom,source.fromZoom);dest.endZoom=std::min(dest.endZoom,source.toZoom);
         if(dest.minZoom>=std::min(24.f,dest.endZoom))continue;
         const auto textAttrs=style::Sheet::textAttributes(attrs);
         const int matchedText=mesh.sheet->match(textAttrs);
-        dest.resolvedStyle=matchedText>=0?matchedText:source.style;
+        dest.resolvedStyle=matchedText>=0?matchedText:sourceStyle;
         if(dest.resolvedStyle<0&&++styleMisses<=3){std::string observed;
             for(const auto& [key,value]:textAttrs)observed+=(observed.empty()?"":",")+std::to_string(key)+"="+std::to_string(value);
             diag::log("text style miss tile=%s kind=%u type=%u attrs=%s",tileId.c_str(),unsigned(mesh.kind),source.type,observed.c_str());}

@@ -330,6 +330,8 @@ class CoreMap internal constructor(private val context: Context) {
     fun setOnCameraMoveListener(l: OnCameraMoveListener?) { moveListener = l }
     fun setOnCameraIdleListener(l: OnCameraIdleListener?) { idleListener = l }
     fun setOnMapClickListener(l: OnMapClickListener?) { clickListener = l }
+    /** A place icon, station dot or name of the map itself was tapped: Apple place id (0 = known by name only), name, position. True = handled. */
+    var onPlaceTap: ((Long, String, LatLng) -> Boolean)? = null
     fun setOnMapLongClickListener(l: OnMapLongClickListener?) { longClickListener = l }
     fun setOnMarkerClickListener(l: OnMarkerClickListener?) { markerClick = l }
     fun setOnPolylineClickListener(l: OnPolylineClickListener?) { polylineClick = l }
@@ -354,6 +356,11 @@ class CoreMap internal constructor(private val context: Context) {
         val hit = markerAt(x, y)
         if (hit != null && markerClick?.onMarkerClick(hit) == true) return
         polylineAt(x, y)?.let { pl -> polylineClick?.onPolylineClick(pl); return }
+        onPlaceTap?.let { open ->
+            val hitPlace = NativeCore.placeAt(x, y)?.toString(Charsets.UTF_8)?.split('\n', limit = 4)
+            if (hitPlace != null && hitPlace.size == 4 &&
+                open(hitPlace[0].toULong().toLong(), hitPlace[3], LatLng(hitPlace[1].toDouble(), hitPlace[2].toDouble()))) return
+        }
         NativeCore.unproject(x, y)?.let { clickListener?.onMapClick(LatLng(it[0], it[1])) }
     }
 

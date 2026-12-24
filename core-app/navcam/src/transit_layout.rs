@@ -410,9 +410,9 @@ pub fn layout(net: &Network, looks: &[Look], point: f32, slide: f32) -> Layout {
 /// A line for the stylesheet: `attrs` numbers (key, value pairs) start at `first` in the list `transit_lines` hands out.
 #[repr(C)]
 pub struct LineInfo { pub system: u32, pub rgb: u32, pub first: u32, pub count: u32, pub badge: u32, pub text: u32, pub muid: u64 }
-/// A station; its attributes as in LineInfo. x, y in tile units, y up.
+/// A station; its attributes as in LineInfo, `name` as `text` there. x, y in tile units, y up.
 #[repr(C)]
-pub struct StationInfo { pub muid: u64, pub x: f32, pub y: f32, pub from: f32, pub to: f32, pub first: u32, pub count: u32 }
+pub struct StationInfo { pub muid: u64, pub x: f32, pub y: f32, pub from: f32, pub to: f32, pub first: u32, pub count: u32, pub name: u32, pub parent: u64 }
 /// A walk between stations: `points` in the list `transit_transfers` hands out (x, y in tile units, y up); its attributes as in LineInfo.
 #[repr(C)]
 pub struct TransferInfo { pub points: Range, pub from: f32, pub to: f32, pub first: u32, pub count: u32 }
@@ -436,7 +436,7 @@ pub unsafe extern "C" fn transit_read(systems: *const u8, systems_bytes: usize, 
         let first = attrs.len() as u32;
         for (k, v) in &s.attrs { attrs.extend([*k, *v]); }
         let [x, y] = s.xy.unwrap_or([0.0; 2]);
-        StationInfo { muid: s.muid, x, y, from: s.from, to: s.to, first, count: s.attrs.len() as u32 }
+        StationInfo { muid: s.muid, x, y, from: s.from, to: s.to, first, count: s.attrs.len() as u32, name: s.name.filter(|_| s.xy.is_some()).unwrap_or(u32::MAX), parent: s.parent }
     }).collect();
     let mut walks = Vec::new();
     let transfers = net.transfers.iter().map(|t| {
@@ -557,7 +557,7 @@ mod tests {
         let e = &o.list[0].ends[2..];
         assert!(e[0] == 0.0 && (e[1] - 1.118).abs() < 1e-3, "{e:?}");
     }
-    fn station(xy: V, lines: &[u32], interchange: bool) -> crate::transit::Station { crate::transit::Station { xy: Some(xy), muid: 1, parent: 0, attrs: vec![], lines: lines.to_vec(), interchange, from: 0.0, to: 100.0 } }
+    fn station(xy: V, lines: &[u32], interchange: bool) -> crate::transit::Station { crate::transit::Station { xy: Some(xy), muid: 1, parent: 0, attrs: vec![], lines: lines.to_vec(), interchange, from: 0.0, to: 100.0, name: None } }
     #[test] fn a_station_has_a_dot_on_every_line_that_stops() {
         let mut n = net(vec![line(0, 1), line(0, 2), line(0, 3)], &[(EAST, &[0, 1, 2]), (&[[0.5, 0.5], [0.9, 0.5]], &[0, 1, 2])]);
         n.stations = vec![station([0.5, 0.5], &[0, 2], false), station([0.5, 0.5], &[0, 1, 2], true), station([0.3, 0.3], &[1], false)];

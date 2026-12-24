@@ -230,6 +230,7 @@ std::deque<std::vector<std::pair<double, double>>> routeHeightRoutes;
 std::map<int, MarkImageState> markImages;
 std::vector<int> markImageChanges;   // ids set or released since the renderer took them (released = absent from markImages)
 std::uint64_t markVersion = 0;
+std::vector<LabelTap> labelTaps, dotTaps;   // under mutex: what answers a tap (placeAt); written by the render thread
 std::uint64_t markImageLogs = 0;
 // Defined with project() below: one lat/lon -> map-surface pixels for a given camera (NaN when not visible).
 void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y);
@@ -893,7 +894,7 @@ void localWorker(bool textOnly) {
         const auto t0 = Clock::now();
         try {
             if (job.work == Work::Text) {
-                auto data = prepareLabels(*job.style, svc->stylesheetSha1, tileName(job.id), job.zoom, job.text);
+                auto data = prepareLabels(*job.style, svc->stylesheetSha1, tileName(job.id), job.zoom % kTransitLook, job.text, job.zoom >= kTransitLook);
                 {
                     std::lock_guard<std::mutex> l(mutex);
                     readyText.push_back({job.id, job.style, std::move(data), {}});
@@ -1347,9 +1348,9 @@ void transitWorker() {
             }, stats));
             const int zoom = [] { const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
             auto styled = transit::style(*mesh->style, zoom);
-            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu badge rows=%zu badges without art=%zu transfers=%zu",
+            diag::log("transit tile %d/%u/%u bytes=%zu readable=%d curves=%d lines=%zu unstyled=%zu strips=%zu looks=%zu zoom=%d ground tiles=%zu raised points=%zu gpu=%zuKB again=%d ms=%.0f stations=%zu without dots=%zu marks=%zu badge rows=%zu badges without art=%zu transfers=%zu names=%zu",
                       id.key.z, id.key.x, id.key.y, raw->size(), stats.readable ? 1 : 0, stats.curves ? 1 : 0, stats.lines, stats.unstyled, stats.strips, styled.batches.size(), zoom,
-                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size(), stats.rows, stats.noPicture, stats.transfers);
+                      work.ground.size(), stats.raised, mesh->gpuBytes() >> 10, known ? 1 : 0, msSince(t0), stats.stations, stats.plain, mesh->style->stations.size(), stats.rows, stats.noPicture, stats.transfers, stats.names);
             {
                 std::lock_guard<std::mutex> l(mutex);
                 auto style = mesh->style;
@@ -1869,6 +1870,16 @@ void releaseResults(std::deque<Built>& pending) {
     pending.clear();
 }
 
+// Hands the labels shown now to placeAt() (taps) after a new label layout. Render thread, no lock held.
+void publishLabelTaps(const VkRenderer& renderer) {
+    static const VkRenderer* from = nullptr;
+    static std::uint64_t seen = 0;
+    if (from == &renderer && seen == renderer.labelLayouts()) return;
+    from = &renderer; seen = renderer.labelLayouts();
+    auto taps = renderer.labelTaps();
+    std::lock_guard<std::mutex> l(mutex);
+    labelTaps = std::move(taps);
+}
 void renderLoop() {
     pthread_setname_np(pthread_self(), "core-render");
     std::unique_ptr<VkRenderer> renderer;
@@ -2129,6 +2140,7 @@ void renderLoop() {
         if(!sceneChanged&&pendingUploads.empty()&&renderer->fading()){
             std::string error;double cpu=0;VkRenderer::FrameStats stats;
             const auto result=renderer->drawTiles(satelliteMode?kNoItems:frameItems,targetKey,satelliteMode?0xFF7F7F7Fu:0xFFF9F5EDu,error,cpu,stats,false);
+            publishLabelTaps(*renderer);
             redraw=renderer->fading()||stats.labels.retry;
             if(result==VkRenderer::Result::Failed){fail("fade draw: "+error);renderer.reset();releaseResults(pendingUploads);}
             else if(result==VkRenderer::Result::Recreate){refreshFadeScene=true;if(!renderer->recreateSwapchain(error)){fail("fade swapchain: "+error);renderer.reset();}redraw=true;}
@@ -2639,9 +2651,9 @@ void renderLoop() {
                     if (onGpu) {
                         const int labelZoom=std::clamp(int(std::floor(cam.zoom + cam.zoomShift)),0,23);
                         if (auto owner = renderer->styleOf(id); owner && !owner->labels.empty() &&
-                            (!owner->text||!(owner->text->preparedZooms&(std::uint32_t{1}<<labelZoom))) &&
+                            (!owner->text||owner->text->transit!=(targetKey>=kTransitLook)||!(owner->text->preparedZooms&(std::uint32_t{1}<<labelZoom))) &&
                             !owner->textFailed && textPending.insert(owner.get()).second) {
-                            textJobs.push_back({id, Work::Text, labelZoom, owner, owner->text});
+                            textJobs.push_back({id, Work::Text, targetKey >= kTransitLook ? labelZoom + kTransitLook : labelZoom, owner, owner->text});
                             queued = true;
                         }
                         // On screen: only its colours/widths for a new style zoom may be missing - restyle, never rebuild.
@@ -2815,6 +2827,7 @@ void renderLoop() {
             static std::map<int, std::array<float, 2>> dotSizes;            // by image number, pixels
             static std::map<std::shared_ptr<const Picture>, int> badgeImages;   // keeps the pictures alive while their numbers are in use
             std::vector<MarkPinState> mapPins;
+            std::vector<LabelTap> shownDots;
             if (newRenderer) { dotImages.clear(); badgeImages.clear(); }
             if (transitOn.load() && !satelliteMode) {
                 std::vector<std::shared_ptr<const MeshStyle>> owners;
@@ -2844,6 +2857,7 @@ void renderLoop() {
                     p.u = .5f - float(right * m.offset * density) / image[0]; p.v = .5f - float(down * m.offset * density) / image[1];
                     p.rot = m.white ? float(std::atan2(down, right) * 180 / 3.141592653589793) : 0;
                     mapPins.push_back(p);
+                    if (m.place) { LabelTap t; t.lat = p.lat; t.lon = p.lon; t.place = m.place; const float r = 6 * density; t.box = {-r, -r, r, r}; shownDots.push_back(std::move(t)); }
                     white += m.white;
                 }
                 const std::size_t dotCount = mapPins.size();
@@ -2864,6 +2878,7 @@ void renderLoop() {
                     diag::log("transit dots tiles=%zu dots=%zu interchanges=%zu badges=%zu pictures=%zu zoom=%.2f", now[0], now[1], now[2], now[3], dotImages.size() + badgeImages.size(), cam.zoom + cam.zoomShift);
                 }
             }
+            { std::lock_guard<std::mutex> l(mutex); dotTaps = std::move(shownDots); }
             mapPins.insert(mapPins.end(), pinSnap.begin(), pinSnap.end());
             mf.pins.reserve(mapPins.size());
             for (const auto& p : mapPins) {
@@ -2906,6 +2921,7 @@ void renderLoop() {
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetKey,
                                                 satelliteMode ? 0xFF7F7F7Fu : 0xFFF9F5EDu, error, cpuMs, stats);
+        publishLabelTaps(*renderer);
         // Upload backlog draws another frame; all other arrivals and touches wake the condition variable.
         redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts
         if (result == VkRenderer::Result::Failed) { fail("draw: " + error); renderer.reset(); releaseResults(pendingUploads); continue; }
@@ -3363,6 +3379,27 @@ std::vector<float> projectLine(const double* ll, std::size_t count, float margin
     globe::View view;
     if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
     return projectLineWith(c, v.globe, view, ll, count, margin);
+}
+
+bool placeAt(float x, float y, TappedPlace& out) {
+    const PresentedView v = presentedCopy();
+    const CameraState& c = v.cam;
+    if (!v.id || !(c.widthPx > 0)) return false;
+    globe::View view;
+    if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
+    float best = 12 * c.density;   // a finger may miss by this much (OURS)
+    bool found = false;
+    std::lock_guard<std::mutex> l(mutex);
+    for (const auto* list : {&dotTaps, &labelTaps}) for (const auto& t : *list) {
+        float px = NAN, py = NAN;
+        projectWith(c, v.globe, view, t.lat, t.lon, px, py);
+        if (!std::isfinite(px) || !std::isfinite(py)) continue;
+        const float dx = std::max({px + t.box[0] - x, x - px - t.box[2], 0.f}), dy = std::max({py + t.box[1] - y, y - py - t.box[3], 0.f});
+        const float away = std::hypot(dx, dy);
+        if (away < best) { best = away; out.id = t.place; out.name = t.name; out.lat = t.lat; out.lon = t.lon; found = true; }
+    }
+    diag::log("map tap x=%.0f y=%.0f hit=%d id=%d dots=%zu labels=%zu", x, y, found ? 1 : 0, found && out.id ? 1 : 0, dotTaps.size(), labelTaps.size());
+    return found;
 }
 
 bool unproject(float x, float y, double& lat, double& lon) {

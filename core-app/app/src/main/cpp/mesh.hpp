@@ -62,12 +62,15 @@ struct MeshLabel {
     std::uint64_t shield = 0; // original tag31 kind; isShield alone distinguishes references, including numerical kind0
     bool isShield = false; // source reference presence is distinct from the numerical kind, including0
     ShapeRange path;  // range in MeshStyle::labelPoints; multilingual refs share the same source shape
+    // Station names of a transit tile (kind 8, never on disk): map zooms the name is shown at, and the radius in points of the dot it stands beside.
+    float fromZoom = 0, toZoom = 252, dotPoints = 0;
+    std::uint64_t place = 0;   // Apple place id a tap on the name opens, 0 = found by name
 };
 // The zoom-independent description styleMesh needs. Kept with the GPU tile after the vertices are uploaded.
 // A station dot of a transit tile (kind 8 only, transit.hpp), at one whole zoom of the lines.
 struct StationMark {
     double lat = 0, lon = 0;
-    std::uint64_t muid = 0;
+    std::uint64_t muid = 0, place = 0;        // place: what a tap opens, the station it belongs to or itself (parts have no place of their own)
     std::int32_t zoom = 0;                    // style zoom the place beside the track belongs to
     std::uint32_t argb = 0, rank = 0;         // rank: Apple PID 157, lower first
     bool white = false;                       // the one mark of an interchange, else a dot in the line's colour
@@ -215,6 +218,7 @@ struct StyledTile {
 // transit: the look of the whole map in Map Modes > Transit. iOS: map type 8 sets client attribute 65549 = 2 (VKMapView
 // _applyMapDisplayStyle 0x1b674dba0) and the map is in the Muted emphasis (65605 = 0; water in the simulator's Transit map, 2026-12-23).
 StyledTile styleMesh(const MeshStyle& mesh, int zoom, bool transit = false);
+style::Attrs transitLook(style::Attrs attrs);   // a feature's attributes in that look
 
 // Disk form ("IMC2", little-endian, version 2), immutable UInt16 chunks plus required LBL1 for base/road labels-v1 producers.
 // Detail's existing payload stays compatible. writeMesh flushes and synchronizes the

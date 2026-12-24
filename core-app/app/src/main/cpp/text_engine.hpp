@@ -64,6 +64,7 @@ struct PreparedLabel {
 };
 struct LabelData {
     std::vector<PreparedLabel> labels;
+    bool transit=false; // prepared for Map Modes > Transit (mesh.hpp transitLook)
     std::uint32_t preparedZooms=0; // source rows already shaped; visited rows retain their immutable variants
     std::string tileId;
     std::size_t distinctWords=0,shaped=0,nativeBytes=0;
@@ -82,5 +83,5 @@ std::size_t trimTextCaches(); // onTrimMemory: drop decoded artwork + memoised l
 // share their Word objects; the worker receives that immutable snapshot instead of reading MeshStyle.text.
 // Verification: CI actual upload-before-text ordering, existing text contracts and UI tour.
 std::shared_ptr<const LabelData> prepareLabels(const MeshStyle&,const std::array<std::uint8_t,20>&,const std::string& tileId,
-                                             int zoom,std::shared_ptr<const LabelData> previous);
+                                             int zoom,std::shared_ptr<const LabelData> previous,bool transit=false);
 }

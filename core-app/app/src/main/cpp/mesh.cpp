@@ -15,6 +15,16 @@
 #include <unistd.h>
 
 namespace iosmaps::core {
+// Changes a feature's client attributes to the Transit look (styleMesh in mesh.hpp).
+style::Attrs transitLook(style::Attrs attrs) {
+    for (const auto& kv : {std::pair<std::uint32_t, std::uint32_t>{65549, 2}, {65605, 0}}) {
+        const auto i = std::lower_bound(attrs.begin(), attrs.end(), kv.first, [](const auto& a, auto key) { return a.first < key; });
+        if (i != attrs.end() && i->first == kv.first) i->second = kv.second;
+        else attrs.insert(i, kv);
+    }
+    return attrs;
+}
+
 namespace {
 // Client attributes for style matching: the values the earlier verified stylesheet test used (light map, standard, GroundMode
 // 0 = not the DaVinci detail mode, normal). Meanings inferred from style names (JOURNAL "SLICE 2 FACTS"). Moved from scene.cpp.
@@ -33,16 +43,6 @@ style::Attrs withClient(const AttrList& feature, std::uint32_t ground = 0) {
         else out.insert(i, kv);
     }
     return out;
-}
-
-// Changes a feature's client attributes to the Transit look (styleMesh in mesh.hpp).
-style::Attrs transitLook(style::Attrs attrs) {
-    for (const auto& kv : {std::pair<std::uint32_t, std::uint32_t>{65549, 2}, {65605, 0}}) {
-        const auto i = std::lower_bound(attrs.begin(), attrs.end(), kv.first, [](const auto& a, auto key) { return a.first < key; });
-        if (i != attrs.end() && i->first == kv.first) i->second = kv.second;
-        else attrs.insert(i, kv);
-    }
-    return attrs;
 }
 
 std::vector<std::vector<std::uint32_t>> shapesByFeature(const ShapeLayer& layer) {

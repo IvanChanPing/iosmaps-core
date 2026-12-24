@@ -15,7 +15,7 @@
 #include <vector>
 namespace iosmaps::core::transit {
 struct Ground { TileKey key; std::shared_ptr<const ElevationRaster> raster; };   // street tiles whose ground height is known
-struct Stats { std::size_t lines = 0, unstyled = 0, strips = 0, raised = 0, stations = 0, plain = 0, rows = 0, transfers = 0, noPicture = 0; bool readable = false, curves = false; };
+struct Stats { std::size_t lines = 0, unstyled = 0, strips = 0, raised = 0, stations = 0, plain = 0, rows = 0, transfers = 0, names = 0, noPicture = 0; bool readable = false, curves = false; };
 // Draws a badge: type, text, colour 0xAARRGGBB; null = no art for it.
 using BadgeArt = std::function<std::shared_ptr<const Picture>(std::uint32_t type, const std::string& text, std::uint32_t argb)>;
 // A tile without transit chapters gives an empty mesh (readable = true).

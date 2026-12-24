@@ -229,6 +229,17 @@ extern "C" JNIEXPORT jfloatArray JNICALL Java_com_iosmaps_core_NativeCore_projec
     if (out && size) env->SetFloatArrayRegion(out, 0, size, xy.data());
     return out;
 }
+// placeAt(x, y): "id\nlat\nlon\nname" in UTF-8 for the place icon, station dot or name under a tap, or null.
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_placeAt(JNIEnv* env, jobject, jfloat x, jfloat y) {
+    iosmaps::core::TappedPlace p;
+    if (!iosmaps::core::placeAt(x, y, p)) return nullptr;
+    char head[96];
+    std::snprintf(head, sizeof head, "%llu\n%.7f\n%.7f\n", static_cast<unsigned long long>(p.id), p.lat, p.lon);
+    const std::string s = head + p.name;
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(s.size()));
+    if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(s.size()), reinterpret_cast<const jbyte*>(s.data()));
+    return out;
+}
 // unproject(x, y): {lat, lon}, or null when the point is not on the ground.
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_unproject(JNIEnv* env, jobject, jfloat x, jfloat y) {
     double ll[2];

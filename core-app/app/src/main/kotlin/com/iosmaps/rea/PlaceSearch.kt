@@ -452,6 +452,26 @@ object PlaceSearch {
         }.start()
     }
 
+    /** A tap on the map's own icon, station or name. `muid` 0 = only the name is known: the nearest place Apple finds for that name
+     * within 250 m. Nothing found = a card with the name at that point, so a tap never does nothing. */
+    fun openFromMap(muid: Long, name: String, lat: Double, lon: Double) {
+        DiagLog.post("map place tap byId=${muid != 0L} named=${name.isNotBlank()}")
+        val gen = ++generation
+        Thread {
+            val byId = if (muid != 0L) AppleSearch.lookup(muid) else null
+            val d = FloatArray(1)
+            fun metres(p: PlaceResult): Float { android.location.Location.distanceBetween(lat, lon, p.lat, p.lon, d); return d[0] }
+            val byName = if (byId == null && name.isNotBlank())
+                AppleSearch.search(name, AppleSearch.Region(lat - 0.004, lon - 0.005, lat + 0.004, lon + 0.005), 10)?.places?.minByOrNull { metres(it) }?.takeIf { metres(it) <= 250f } else null
+            val place = byId ?: byName ?: name.takeIf { it.isNotBlank() }?.let { PlaceResult("${AppleSearch.ADDRESS_PREFIX}$lat,$lon", it.replace('\n', ' '), null, null, lat, lon) }
+            main.post {
+                if (gen != generation) return@post
+                DiagLog.post("map place tap result=${if (byId != null) "id" else if (byName != null) "name" else if (place != null) "point" else "none"}")
+                if (place != null) openPlace(place)
+            }
+        }.start()
+    }
+
     /** Purpose: select a real place and record its exact ID in history, preserving same-name places.
      * Invocation: results, map POI and saved-place reopening. Contract: invalidate outstanding search/details replies,
      * consume any Places row Home/Work/Add choice once, then retain existing selection/prefetch callbacks.

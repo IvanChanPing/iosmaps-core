@@ -75,6 +75,9 @@ std::uint64_t project(const double* latLon, std::size_t count, float* xy);
 std::vector<float> projectLine(const double* ll, std::size_t count, float margin);
 // unproject: screen point -> lat/lon on the ground of the last presented frame; false off the ground or before any frame.
 bool unproject(float x, float y, double& lat, double& lon);
+// What a tap at x, y hits: a place icon or its name, a station dot or its name. id 0 = known by name only.
+struct TappedPlace { std::uint64_t id = 0; std::string name; double lat = 0, lon = 0; };
+bool placeAt(float x, float y, TappedPlace& out);
 // mapCamera: {frame id, centre lat, centre lon, zoom, bearing deg, pitch deg, width px, height px, density, daVinciHere} of
 // the last presented frame (frame id 0 = nothing presented yet). daVinciHere 1 = Apple marks the view centre as a detailed
 // city (style-61 bit1), so iOS would offer its 3D button there; 0 = no 3D there (or coverage not loaded yet).

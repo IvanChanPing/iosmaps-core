@@ -138,6 +138,8 @@ public:
                     const char* source, std::string& error);
     bool hasTile(const TileId& id) const { return tiles_.count(id) != 0; }
     bool hasStyle(const TileId& id, int styleZoom) const;   // batches for exactly this style zoom exist
+    std::uint64_t labelLayouts() const { return labels_ ? labels_->layouts() : 0; }
+    std::vector<LabelTap> labelTaps() const { return labels_ ? labels_->taps() : std::vector<LabelTap>{}; }   // render thread
     int frameStyleZoom() const { return lastFrameZoom_; }   // style zoom the last frame drew all tiles with (-1 = none yet)
     std::shared_ptr<const MeshStyle> styleOf(const TileId& id) const;
     // Stores batches for another style zoom; ignored (false) when the tile is gone or was replaced by a different mesh.
