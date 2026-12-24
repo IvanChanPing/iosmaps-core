@@ -56,7 +56,11 @@ void main() {
     float G = pc.extra.y;
     float elevation = elevationBase.x - elevationBase.y * (1.0 - G);
     if (footprint.x > 0.5) elevation = max(elevation, G * elevationBase.x);
-    vec4 clip = r.mvp * vec4(P, 1.0) + pc.stripe * elevation;
+    vec4 clip = r.mvp * vec4(P, 1.0);
+    if (pc.extra.z > 0.5) {   // turned flat map: a flat footprint with the depth of its real height, like the streets (map_globe.vert extra.x = 2)
+        vec4 raised = clip + pc.stripe * elevationBase.x;
+        clip.z = raised.z / raised.w * clip.w;
+    } else clip += pc.stripe * elevation;
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
     float shade = dot(normal, normal) < 0.001 ? 1.0 : 0.62 + 0.22 * abs(normal.y) - 0.08 * normal.x;
     // Turned flat map (pc.extra.z = 1): the flat footprint colour as-is, like the unturned flat map's stencil/cover fill.

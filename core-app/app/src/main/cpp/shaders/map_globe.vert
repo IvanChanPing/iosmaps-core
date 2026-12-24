@@ -17,7 +17,7 @@ layout(push_constant) uniform Push {
     vec4 stripe;      // crosswalk stripe mapping (map.frag), same as map.vert
     vec4 view;        // x = record index, yz = child column/row, w = child scale (0 for a whole tile)
     vec4 lift;        // terrain-on (3D-button view): clip offset per unit of height.x = upClip * heightMetres * G; 0 = flat
-    vec4 extra;       // x = 1: write real perspective depth (globeGroundDepthPipe_), else the horizon z below; y = tile units per unit of height.y (map.vert)
+    vec4 extra;       // x = 1: write real perspective depth (globeGroundDepthPipe_), 2: stay flat, the height sets the depth only, 0: the horizon z below; y = tile units per unit of height.y (map.vert)
 } pc;
 struct TileRecord {
     mat4 mvp;                 // Tile::View.modelViewProjectionMatrix: normalized tile frame -> Vulkan clip
@@ -63,8 +63,13 @@ void main() {
     }
     // iOS terrain-on street ground (DaVinci ground_base_vertex, z = localZ * T * G * W) under the perspective camera:
     // raised along the tile's geodetic up, the same direction solid_globe.vert raises walls (owner 2026-12-21 3D button).
-    vec4 clip = r.mvp * vec4(P, 1.0) + pc.lift * height.x;
+    vec4 clip = r.mvp * vec4(P, 1.0), raised = clip + pc.lift * height.x;
     // The depth-writing raised ground keeps real perspective z so solid_globe buildings compare against it (step 4).
-    if (pc.extra.x < 0.5) clip.z = clip.w - dot(horizon, clip);
+    // Flat map: the point stays where it is and takes the depth of its real height, so the higher of two roads is on top.
+    if (pc.extra.x > 1.5) clip.z = raised.z / raised.w * clip.w;
+    else {
+        clip = raised;
+        if (pc.extra.x < 0.5) clip.z = clip.w - dot(horizon, clip);
+    }
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
 }

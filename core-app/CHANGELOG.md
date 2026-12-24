@@ -4,6 +4,9 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 21:01 — Highway interchanges: the upper road now covers the lower one, also on the flat and the turned map, so you can see which ramp goes over which.
+- 2026-12-24 21:01 — The round dots on top of highways are gone: they were the bridge pillars, which now stay hidden under the road.
+- 2026-12-24 21:01 — Zoomed out a little, white bridge pieces no longer cover the roads.
 - 2026-12-24 20:45 — Transit map: zoomed out, only the big stations have their name, like on the iPhone; the others are just a dot until you zoom in.
 - 2026-12-24 19:45 — Arrows and words painted on the road now show up close, as in Apple Maps: turn arrows, STOP, ONLY, KEEP CLEAR, BUS, TAXI, bike signs and more. They use Apple's own shapes and places and lie on the road, also on hills in 3D.
 - 2026-12-24 18:38 — Lane lines now use Apple's own colours, widths and patterns: thin double yellow lines instead of one thick one, dashed lines between lanes, and short dashes where a line crosses a driveway or side street.

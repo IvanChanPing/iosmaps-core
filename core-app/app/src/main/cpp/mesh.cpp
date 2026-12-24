@@ -984,6 +984,9 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
                     // Visual: roads remain visible inside parks when zooming into detailed tiles.
                     // Verification: captured17/38676/49274 --road-cover regression at zoom16..19.
                     else if (material && *material == 10) pass = 6;
+                    // Zoomed out Apple's road surface is hidden (material 11020000000000012e, first shown at style zoom 16) but its bridge decks and
+                    // pavements are not: the roads there are the line roads, which iOS draws above this ground. So these go first in the lowest road pass.
+                    if (pass == 3 && zoom < 16) { pass = 1; order = order >= 0xfff0 ? 2 : order ? 1 : 0; }
                 }
             }
             if (!visible(color)) { ++out.invisible; continue; }

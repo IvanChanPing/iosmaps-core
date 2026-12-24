@@ -1584,10 +1584,14 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             stats.batches += fd.size();
             bound = VK_NULL_HANDLE; havePush = false;
         }
+        // Turned or tilted map without standing buildings (no 3D button): everything lies flat.
+        const bool flatTurned=globeNearDraw&&!(buildings3d_&&camera_.tilted());
         const Live* current = nullptr;
         float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
         float globeTileEastPx = 1.f;   // globe: pixels per tile-x unit there (dash period along tile x)
         // Terrain-on step 4: depth scale for the raised street ground of the current paint stage (0 = no depth written).
+        // The flat map uses it too (owner 2026-12-24, Kew Gardens interchange): iOS tests this ground by height at every camera angle, so an upper
+        // bridge covers the road and the pillars under it. There the heights only decide what is on top, nothing moves on the screen.
         float groundDepthW = 0.f;
         const auto use = [&](const Live& l) {
             if (current == &l) return;
@@ -1617,9 +1621,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 // Terrain-on in the 3D-button view: street ground (layer 2) and style-66 roads (layer 6) rise along this
                 // tile's geodetic up, like solid_globe's walls: clip += lift * height.x, lift = upClip * heightMetres * G.
                 std::fill(push.lift, push.lift + 4, 0.f);
-                if (l.tile->heightMetres > 0 && terrainG_ > 0) {
+                const float lift = flatTurned ? (l.item->id.layer == 2 ? 1.f : 0.f) : terrainG_;   // flat: for the height test alone (map_globe.vert)
+                if (l.tile->heightMetres > 0 && lift > 0) {
                     double up[4]; globe::upClip(l.item->id.key, globeView_, up);
-                    for (int i = 0; i < 4; ++i) push.lift[i] = static_cast<float>(up[i] * l.tile->heightMetres * terrainG_);
+                    for (int i = 0; i < 4; ++i) push.lift[i] = static_cast<float>(up[i] * l.tile->heightMetres * lift);
                 }
                 return;
             }
@@ -1630,10 +1635,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // iOS terrain-on street ground (map.vert): view.z = heightMetres * G * logical pixels per metre at this tile's
             // latitude (the same metre scale as the 3D-building pass below); 0 for tiles without heights.
             push.view[2] = 0.f;
-            if (l.tile->heightMetres > 0 && terrainG_ > 0) {
+            const float lift = camera_.oblique ? terrainG_ : l.item->id.layer == 2 ? 1.f : 0.f;   // seen from straight above it only sets the depth
+            if (l.tile->heightMetres > 0 && lift > 0) {
                 const double n = std::exp2(l.item->id.key.z);
                 const double metres = 40075016.686 / n / std::cosh(3.141592653589793 * (1 - 2 * (l.item->id.key.y + 0.5) / n));
-                push.view[2] = static_cast<float>(l.tile->heightMetres * terrainG_ * camera_.pixelsPerWorld() / n / metres);
+                push.view[2] = static_cast<float>(l.tile->heightMetres * lift * camera_.pixelsPerWorld() / n / metres);
             }
         };
         const auto drawBatch = [&](const DrawBatch& b,bool claim=false) {
@@ -1656,10 +1662,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             const VkPipeline globeDirect[]={globeStencilPipe_,globeCoverPipe_,globeLinePipe_,globeLineMaskPipe_};
             // Opaque street-detail fills/lines write the raised ground's depth so buildings behind decks are hidden (step 4).
             // 3D-button view: the same rule through map_globe (globeGroundDepthPipe_, real perspective depth via extra.x).
-            const VkPipeline pipe=globeOn_?(mode==2&&globeNearDraw&&terrainG_>0&&current->item->id.layer==2?globeGroundDepthPipe_:globeDirect[mode]):
+            const VkPipeline pipe=globeOn_?(mode==2&&globeNearDraw&&(flatTurned||terrainG_>0)&&current->item->id.layer==2?globeGroundDepthPipe_:globeDirect[mode]):
                 claim?fadeSurfacePipe_:mode==2&&groundDepthW>0&&current->item->id.layer==2?groundDepthPipe_:direct[mode];
             if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
-            push.extra[0] = pipe == globeGroundDepthPipe_ ? 1.f : 0.f;
+            push.extra[0] = flatTurned && current->item->id.layer == 2 ? 2.f : pipe == globeGroundDepthPipe_ ? 1.f : 0.f;
             colorOf(b.argb, push.color);push.line[3]=current->item->opacity;
             const bool line = b.kind == DrawBatch::Kind::Line || b.kind == DrawBatch::Kind::LineMask || b.kind == DrawBatch::Kind::LineCover;
             // Purpose: reuse the flat shader for metre-width lane paint and source-mapped crosswalk stripes.
@@ -1731,10 +1737,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // One depth scale per stage, shared by the raised street ground (map.vert) and the buildings (solid.vert) so their
             // view distances compare (step 4). Same range as the building pass always used.
             double stageDepthRange=std::max(w,h)*8.0;
-            for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3){const double n=std::exp2(l.item->id.key.z);
+            for(const auto& l:live)if(l.item->paintStage==paintStage&&(l.item->id.layer==3||l.item->id.layer==2)){const double n=std::exp2(l.item->id.key.z);
                 const double metres=40075016.686/n/std::cosh(3.141592653589793*(1-2*(l.item->id.key.y+0.5)/n));
-                stageDepthRange=std::max(stageDepthRange,l.tile->heightScale*(camera_.pixelsPerWorld()/n/metres)*4);}
-            groundDepthW=!globeOn_&&camera_.oblique&&terrainG_>0?static_cast<float>(1/stageDepthRange):0.f;
+                stageDepthRange=std::max(stageDepthRange,(l.item->id.layer==3?l.tile->heightScale:l.tile->heightMetres)*(camera_.pixelsPerWorld()/n/metres)*4);}
+            groundDepthW=!globeOn_&&(!camera_.oblique||terrainG_>0)?static_cast<float>(1/stageDepthRange):0.f;
         for (const auto& l : live) {
             if(l.item->paintStage!=paintStage)continue;
             if (l.item->id.layer != 2) continue;
@@ -1827,7 +1833,6 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // footprint style colour (buildFootprintMesh gives every footprint the same style + attrs, so one PID163 colour per
         // tile) instead of per-building source colours. Drawing the per-building footprint batches here instead (f9c794f)
         // cost up to 41862 draws and 100 ms per frame on the phone (owner 2026-12-21 "It lags intensely").
-        const bool flatTurned=globeNearDraw&&!(buildings3d_&&camera_.tilted());
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.
         // 7 = live traffic, over every road pass (kind 7, traffic.cpp); 6 = land cover, drawn above.
@@ -1943,15 +1948,14 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         } else if(globeNearDraw&&solidGlobePipe_) {
             // Items 11-13: 3D buildings under the TILTED camera. Only rotated (pitch 0) = flat like the flat map: this path is
             // the only one that draws buildings on the rotated globe (the footprint pass above skips globeOn_), so walls are
-            // squashed to 1% of their height (roofs = footprints, kept a hair above the ground for the depth test) and
+            // drawn as flat footprints (solid_globe.vert; their real height only decides what covers them, so a bridge hides its pillars) and
             // landmark models are left out (owner 2026-12-18: "3D buildings stay on even when I turn them off").
             // Owner 2026-12-18 ("u never fixed the 3d buildin always on prob"): a tilt with the 3D switch OFF raised them too;
             // now they stand only while the 3D switch is on (buildings3d_) AND the camera is really tilted.
-            const double rise=(buildings3d_&&camera_.tilted())?1.0:0.01;
             // Each building tile already has its record (live index, written above); walls rise along the tile's geodetic up (globe::upClip) by heightScale metres.
             // iOS navigation (submitRenderItems 0x1b7228e6c, layoutMaterialRenderables 0x1b75106a4): depth of all buildings first, then their colour
             // blended (nav colours, alpha 0.8): roads show through a building, other buildings never do.
-            const bool seeThrough=navBuildings_>0&&rise==1.0&&solidGlobeDepthPipe_;
+            const bool seeThrough=navBuildings_>0&&!flatTurned&&solidGlobeDepthPipe_;
             auto& drawn=solidDrawn_;
             for(int step=seeThrough?0:1;step<2;++step){
             drawn.clear();const VkPipeline pipe=step==0?solidGlobeDepthPipe_:solidGlobePipe_;
@@ -1962,7 +1966,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 vkCmdBindVertexBuffers(f.cmd,0,2,streams,offsets);
                 vkCmdBindIndexBuffer(f.cmd,l.tile->buffer,l.tile->solidIndexOffset,VK_INDEX_TYPE_UINT16);
                 double up[4];globe::upClip(l.item->id.key,globeView_,up);
-                for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale*rise);
+                for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale);
                 push.extra[1]=terrainG_;   // solid_globe.vert G (terrain-on in the 3D-button view; 0 = flat ground as before)
                 push.extra[2]=flatTurned?1.f:0.f;   // solid_globe.vert: 1 = flat footprint style colour, unshaded
                 push.extra[3]=seeThrough?navBuildings_:0.f;   // solid_globe.vert: share of the navigation colours
