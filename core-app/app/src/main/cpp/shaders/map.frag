@@ -11,14 +11,20 @@ layout(push_constant) uniform Push {
 layout(location = 0) in float stripePhase;
 layout(location = 1) in vec2 regionUV;
 layout(location = 0) out vec4 outColor;
-// Purpose: use the legacy flat crosswalk's exact 1:1 stripe coverage, without a generated bitmap.
-// Invocation: mapped crosswalk draws only; contract: masks disable stripe, ordinary material colours are unchanged.
-// Visual: source-aligned alternating white bars. Verification: shader compilation and tour screenshots on Actions.
+// Purpose: Apple's stripe pictures without a texture: crosswalks 60 x 32 px, painted marks 100 x 80 px, both plain rows with only the last part
+// (50 % / 10 %) painted. stripe.w = that share, 0 = plain colour. Invocation: mapped crosswalks and marks, dashed lines.
+// Coverage = the painted share inside this pixel (box filter), as the picture's smaller copies give on iOS, so thin marks fade instead of flicker.
 void main() {
     // A coarse tile must not repaint neighbouring roads when a finer tile arrives.
     if (any(lessThan(regionUV, vec2(0.0))) || any(greaterThanEqual(regionUV, vec2(1.0)))) discard;
-    if (pc.stripe.w != 0.0 && fract(stripePhase) >= 0.5) discard;
+    float covered = 1.0;
+    if (pc.stripe.w != 0.0) {
+        float share = pc.stripe.w, size = max(fwidth(stripePhase), 1e-5), a = stripePhase - size * 0.5, b = stripePhase + size * 0.5;
+        // painted length up to p: whole periods + the part past (1 - share) of the last one
+        covered = clamp(((floor(b) - floor(a)) * share + max(fract(b) - (1.0 - share), 0.0) - max(fract(a) - (1.0 - share), 0.0)) / size, 0.0, 1.0);
+        if (covered <= 0.0) discard;
+    }
     // Purpose: apply family opacity after stripe rejection. Invocation: every map draw.
     // Contract: straight alpha with intrinsic material coverage. Verification: Vulkan road pixel check.
-    outColor = vec4(pc.color.rgb,pc.color.a * pc.line.w);
+    outColor = vec4(pc.color.rgb,pc.color.a * pc.line.w * covered);
 }

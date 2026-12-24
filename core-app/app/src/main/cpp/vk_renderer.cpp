@@ -1682,7 +1682,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (line && b.dashPeriodPt > 0 && b.kind != DrawBatch::Kind::LineMask) {
                 const float tilePx = globeOn_ ? globeTileEastPx : std::abs(current->item->transform[0]) * w / 2;
                 const float k = tilePx / (b.dashPeriodPt * density_);
-                push.stripe[0] = k * q[0]; push.stripe[1] = 0.f; push.stripe[2] = k * q[2]; push.stripe[3] = 1.f;
+                push.stripe[0] = k * q[0]; push.stripe[1] = 0.f; push.stripe[2] = k * q[2] + 0.5f; push.stripe[3] = 0.5f;   // + 0.5: the painted half comes first
             }
             if (havePush && std::memcmp(&push, &pushed, sizeof push) == 0) ++stats.commandsSkipped;
             else { vkCmdPushConstants(f.cmd, globeOn_ ? globeLayout_ : layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);

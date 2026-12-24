@@ -825,7 +825,7 @@ std::map<std::pair<std::uint64_t, int>, BuildingColour> buildingColours;   // (m
 std::set<std::uint64_t> buildingColourFailed;                              // fetch failed this run: no retry per tile
 
 // One DvMt file from the disk cache or Apple; empty = not readable now (noted, not asked again this run). what = for the log.
-std::vector<std::uint8_t> materialBytes(const apple::Manifest& svc, std::uint64_t id, const char* what) {
+std::vector<std::uint8_t> materialBytes(const apple::Manifest& svc, std::uint64_t id, const char* what, const std::function<bool()>& cancel = {}) {
     char name[160];
     std::snprintf(name, sizeof name, "/dvmt-%s-%016llx.bin", svc.materials.version.c_str(), static_cast<unsigned long long>(id));
     const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
@@ -833,7 +833,8 @@ std::vector<std::uint8_t> materialBytes(const apple::Manifest& svc, std::uint64_
     if (!bytes.empty()) return bytes;
     const auto request = apple::materialRequest(svc, id);
     char label[64]; std::snprintf(label, sizeof label, "%s dvmt %016llx", what, static_cast<unsigned long long>(id));
-    auto r = getWithRetry(request.url, request.headers, label, kTileRefusalsBeforeNewManifest);
+    auto r = getWithRetry(request.url, request.headers, label, kTileRefusalsBeforeNewManifest, cancel);
+    if (r.cancelled) return {};   // asked again with the next tile
     if (r.status == 200) bytes = ground::gunzipIfNeeded(std::move(r.body));
     if (bytes.size() < 4 || std::memcmp(bytes.data(), "DvMt", 4) != 0) {
         diag::log("%s HTTP %ld %s (%zu bytes): not used", label, r.status, r.error.c_str(), bytes.size());
@@ -908,62 +909,122 @@ void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
     }
 }
 
-// ---- painted lanes of the street detail (owner 2026-12-24 "those yellow thick lines on the street") ----------------------
-// APPLE: every street area names a DvMt material; bus lanes 11020000000000d9 = f1b6b4 (pink), bike lanes ..d8 = 51a495, both hidden below style zoom 17,
-// alpha 0.5 below 18, then 0.85. The stylesheet's one colour for them (e9c62d) is only the fallback of areas without a material. Client: browse
-// {emphasis 69 = 2}, navigation {MapMode 3, 69 = 1, 135 = 1}. Checked against iOS daylight pictures, mixed in linear light over the road's own material
-// (110200000000012e): bike 7da49d / iOS 7ea49d, bus ccaeac / iOS ceaead; navigation road 767d7e / iOS 767a7d.
-// OURS: our framebuffer blends in sRGB, so the lane gets that finished mix as a solid colour. A material that cannot be read leaves the lane out.
-const ground::Client kLaneNavClient = {{0, 3}, {1, 0}, {69, 1}, {81, 1}, {135, 1}};
-using LanePaint = std::array<std::array<std::uint32_t, 24>, 2>;
-LanePaint lanePaintOf(const std::vector<std::uint8_t>& lane, const std::vector<std::uint8_t>& road) {
-    LanePaint out{};
-    for (int look = 0; look < 2; ++look) for (int z = 0; z < 24; ++z) {
-        const auto& client = look ? kLaneNavClient : ground::kGlobeClient;
-        const auto m = ground::resolve(lane.data(), lane.size(), client, z);
-        if (!m.visible) continue;
-        const float a = road.empty() ? 1.f : std::clamp(m.alpha, 0.f, 1.f);
-        const auto under = road.empty() ? m : ground::resolve(road.data(), road.size(), client, z);
-        std::uint32_t c = 0xff;
-        for (std::size_t i = 0; i < 3; ++i) c = c << 8 | std::uint32_t(std::lround(ground::srgbFromLinear(m.rgb[i] * a + under.rgb[i] * (1 - a)) * 255.f));
-        out[std::size_t(look)][std::size_t(z)] = c;
+// ---- colours of the street detail (owner 2026-12-24: yes to all street colours, "It needs to come from REA") ------------------------------
+// APPLE, read from VectorKit 24B156 (JOURNAL 2026-12-24 "STREET MATERIALS"):
+// - every street area names a DvMt material; the variant with the most matching selectors wins (gms::LinearResolver::matchAttributes 0x1b666e974);
+// - style state, printed by iOS itself (log StyleLogic ClientStateDidChange): browse MapMode 0, Emphasis 2, GroundMode 1, IncreaseContrast 0;
+// - layoutMaterialRenderables 0x1b75106a4: not drawn when key 11 is set and 0; colour key 27, alpha key 26, picture key 1; solid = alpha 1 and no
+//   see-through picture; order within the layer: solid without key 9 first, then 2 * key 9 + (1 solid, 2 see-through), see-through without key 9 last;
+// - _buildTileMeshes 0x1b65efb38: pattern position = dot(p - origin, direction) / |direction|^2, the same as our stripe mapping.
+// OURS: iOS mixes in linear light, our framebuffer in sRGB: paint on the road gets the finished mix over the road as a solid colour, everything else
+// the alpha that gives iOS's mix over the ground material. Navigation: the parks take Apple's navigation variant; streets keep the browse colours,
+// because which variant iOS shows for them there is not traced yet. A material that cannot be read keeps the stylesheet's colour (lanes: not drawn).
+const ground::Client kStreetNavClient = {{0, 3}, {1, 0}, {69, 1}, {81, 1}};
+const ground::Client kStreetTransitClient = {{0, 0}, {1, 0}, {69, 0}, {81, 1}};   // Map Modes > Transit: iOS logs "Set emphasis: Muted"
+using StreetPaint = MeshStyle::StreetPaint;
+// Painted share of the stripe picture inside a material file: 0 = no picture, -1 = a picture we do not draw. Apple's pictures seen so far: crosswalk
+// 60 x 32 (rows 16-31 painted), marks 100 x 80 (rows 72-79), and a rare 64 x 64 grid.
+float stripeShareOf(const std::vector<std::uint8_t>& file) {
+    static constexpr std::uint8_t kPng[] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    const auto at = std::search(file.begin(), file.end(), std::begin(kPng), std::end(kPng));
+    if (at == file.end()) return 0;
+    if (file.end() - at < 24) return -1;
+    const auto side = [&](int k) { return at[k] << 24 | at[k + 1] << 16 | at[k + 2] << 8 | at[k + 3]; };
+    const int w = side(16), h = side(20);
+    return w == 60 && h == 32 ? 0.5f : w == 100 && h == 80 ? 0.1f : -1.f;
+}
+StreetPaint streetPaintOf(const std::vector<std::uint8_t>& own, const std::vector<std::uint8_t>& under, bool onRoad, bool landCover) {
+    StreetPaint out;
+    out.stripe = stripeShareOf(own);
+    if (out.stripe < 0) { out.stripe = 0; return out; }
+    for (int look = 0; look < 3; ++look) for (int z = 0; z < 24; ++z) {
+        const auto& client = look == kLookTransit ? kStreetTransitClient : look == kLookNav && landCover ? kStreetNavClient : ground::kGlobeClient;
+        const auto m = ground::resolve(own.data(), own.size(), client, z);
+        const float a = std::clamp(m.alpha, 0.f, 1.f);
+        if (!m.visible || !(a > 0)) continue;
+        const bool solid = a >= 0.999999f && out.stripe == 0;
+        out.order[std::size_t(look)][std::size_t(z)] = std::uint16_t(m.zIndex > 0 ? std::min(2 * m.zIndex + (solid ? 1 : 2), 0xffe) : solid ? 0 : 0xfff);
+        const auto u = a < 1 ? ground::resolve(under.data(), under.size(), client, z) : m;
+        std::uint32_t c = 0;
+        float moved = 0, whole = 0;
+        for (std::size_t i = 0; i < 3; ++i) {
+            const float mix = ground::srgbFromLinear(m.rgb[i] * a + u.rgb[i] * (1 - a)), full = ground::srgbFromLinear(m.rgb[i]);
+            const float below = ground::srgbFromLinear(u.rgb[i]);
+            moved += std::abs(mix - below); whole += std::abs(full - below);
+            c = c << 8 | std::uint32_t(std::lround((onRoad ? mix : full) * 255.f));
+        }
+        const float alpha = onRoad ? 1.f : whole > 0.02f ? std::min(1.f, moved / whole) : a;
+        out.argb[std::size_t(look)][std::size_t(z)] = std::uint32_t(std::lround(alpha * 255.f)) << 24 | c;
     }
     return out;
 }
-std::mutex lanePaintMutex;
-std::map<std::uint64_t, LanePaint> lanePaints;   // by lane material
+std::mutex streetPaintMutex;
+std::map<std::uint64_t, StreetPaint> streetPaints;   // by material
+Clock::time_point streetPaintPause{};                 // no network for materials until then: tiles from the disk must not wait for it
 
-void colourLanes(TileMesh& mesh, const apple::Manifest& svc) {
+void colourStreets(TileMesh& mesh, const apple::Manifest& svc) {
     if (!mesh.style || mesh.style->kind != 2 || svc.materials.endpoint.empty()) return;
-    constexpr std::uint64_t kRoad = 0x110200000000012eull;   // Apple's road surface under the lanes
-    std::map<std::uint64_t, LanePaint> found;
-    for (std::size_t i = 0; i < mesh.style->features.size() && i < mesh.style->materials.size(); ++i) {
-        const auto id = mesh.style->materials[i];
-        if (!id || found.count(id) || !lanePavement(mesh.style->attrs[mesh.style->features[i].attrs])) continue;
-        {
-            std::lock_guard<std::mutex> l(lanePaintMutex);
-            if (const auto it = lanePaints.find(id); it != lanePaints.end()) { found.emplace(id, it->second); continue; }
+    constexpr std::uint64_t kRoad = 0x110200000000012eull, kGround = 0x11020000000000dfull;   // what lies under see-through areas
+    std::map<std::uint64_t, StreetPaint> found;
+    struct Where { bool onRoad, landCover; };
+    std::map<std::uint64_t, Where> missing;
+    bool online;
+    {
+        std::scoped_lock l(streetPaintMutex, buildingColourMutex);
+        online = Clock::now() >= streetPaintPause;
+        for (std::size_t i = 0; i < mesh.style->features.size() && i < mesh.style->materials.size(); ++i) {
+            const auto id = mesh.style->materials[i];
+            if (!id || !mesh.style->features[i].rings || found.count(id) || buildingColourFailed.count(id)) continue;
+            const auto kind = attrValue(mesh.style->attrs[mesh.style->features[i].attrs], 100);
+            if (const auto it = streetPaints.find(id); it != streetPaints.end()) found.emplace(id, it->second);
+            else missing.emplace(id, Where{kind && (*kind == 18 || *kind == 11), kind && *kind == 10});
         }
-        {
-            std::lock_guard<std::mutex> l(buildingColourMutex);
-            if (buildingColourFailed.count(id) || buildingColourFailed.count(kRoad)) continue;
+    }
+    if (!missing.empty()) {
+        // About 30 small files on the first street tile ever, side by side; later ones come from the disk or the table above.
+        std::map<std::uint64_t, std::vector<std::uint8_t>> files;
+        for (const auto& m : missing) files[m.first];
+        files[kRoad]; files[kGround];
+        std::vector<std::pair<std::uint64_t, std::vector<std::uint8_t>*>> list;
+        for (auto& [id, bytes] : files) list.emplace_back(id, &bytes);
+        const auto deadline = Clock::now() + (online ? std::chrono::seconds(6) : std::chrono::seconds(0));
+        std::atomic<std::size_t> next{0};
+        const auto fetch = [&] {
+            for (std::size_t k; (k = next++) < list.size();) {
+                try { *list[k].second = materialBytes(svc, list[k].first, "street", [&] { return Clock::now() >= deadline; }); }
+                catch (const std::exception& ex) { diag::log("street dvmt %016llx: %s", static_cast<unsigned long long>(list[k].first), ex.what()); }
+            }
+        };
+        std::vector<std::thread> helpers;
+        for (std::size_t k = 1; k < std::min<std::size_t>(8, list.size()); ++k) helpers.emplace_back(fetch);
+        fetch();
+        for (auto& t : helpers) t.join();
+        if (online && Clock::now() >= deadline) {
+            diag::log("street materials: no answer in 6 s, next try in 30 s");
+            std::lock_guard<std::mutex> l(streetPaintMutex);
+            streetPaintPause = Clock::now() + std::chrono::seconds(30);
         }
-        const auto lane = materialBytes(svc, id, "lane"), road = materialBytes(svc, kRoad, "road");
-        if (lane.empty() || road.empty()) continue;
-        try {
-            const auto paint = lanePaintOf(lane, road);
-            diag::log("lane dvmt %016llx colour z17 %08x z18 %08x navigation %08x %08x", static_cast<unsigned long long>(id),
-                      paint[0][17], paint[0][18], paint[1][17], paint[1][18]);
-            std::lock_guard<std::mutex> l(lanePaintMutex);
-            lanePaints[id] = paint;
-            found.emplace(id, paint);
-        } catch (const std::exception& ex) {
-            diag::log("lane dvmt %016llx unreadable: %s", static_cast<unsigned long long>(id), ex.what());
+        for (const auto& [id, where] : missing) {
+            const auto& own = files[id];
+            const auto& under = files[where.onRoad ? kRoad : kGround];
+            if (own.empty() || under.empty()) continue;
+            try {
+                const auto paint = streetPaintOf(own, under, where.onRoad, where.landCover);
+                diag::log("street dvmt %016llx road=%d stripe=%.1f order z18 %u colour z16 %08x z17 %08x z18 %08x navigation z18 %08x", static_cast<unsigned long long>(id),
+                          where.onRoad ? 1 : 0, double(paint.stripe), unsigned(paint.order[0][18]), paint.argb[0][16], paint.argb[0][17], paint.argb[0][18], paint.argb[kLookNav][18]);
+                std::lock_guard<std::mutex> l(streetPaintMutex);
+                streetPaints[id] = paint;
+                found.emplace(id, paint);
+            } catch (const std::exception& ex) {
+                diag::log("street dvmt %016llx unreadable: %s", static_cast<unsigned long long>(id), ex.what());
+                std::lock_guard<std::mutex> l(buildingColourMutex);
+                buildingColourFailed.insert(id);
+            }
         }
     }
     if (found.empty()) return;
     auto style = std::make_shared<MeshStyle>(*mesh.style);   // the shared table is read-only once other threads can see it
-    style->lanePaint = std::move(found);
+    style->streetPaint = std::move(found);
     mesh.style = std::move(style);
 }
 
@@ -1038,7 +1099,7 @@ void localWorker(bool textOnly) {
                 }
                 utimensat(AT_FDCWD, path.c_str(), nullptr, 0);   // least-recently-used order: this file was just used
                 colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: material colours (not stored in the disk mesh)
-                colourLanes(*mesh, *svc);
+                colourStreets(*mesh, *svc);
                 StyledTile styled = styleMesh(*mesh->style, zoom, look);
                 {
                     std::lock_guard<std::mutex> l(mutex);
@@ -1056,8 +1117,8 @@ void localWorker(bool textOnly) {
             StyledTile styled;
             double ms = 0;
             auto mesh = buildMesh(job.id, *raw, styles, zoom, styled, ms, job.id.layer == 2 ? detailGround(*svc, job.id.key) : 0);
-            colourLanes(*mesh, *svc);
-            if (look != kLookBrowse || !mesh->style->lanePaint.empty()) styled = styleMesh(*mesh->style, zoom, look);   // buildMesh styles and logs the normal look
+            colourStreets(*mesh, *svc);
+            if (look != kLookBrowse || !mesh->style->streetPaint.empty()) styled = styleMesh(*mesh->style, zoom, look);   // buildMesh styles and logs the normal look
             bool saved = false;
             const std::string path = meshPath(job.id, *svc);
             if (!path.empty()) {

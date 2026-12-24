@@ -107,8 +107,9 @@ int main(int argc, char** argv) {
             require(mesh.style->features.size() == 2 && mesh.style->materials == std::vector<std::uint64_t>{0x11020000000000d9ull, 0x110200000000012eull}, "lane material lost");
             require(styleMesh(*mesh.style, 18).batches.size() == 1, "a lane without its material must not be drawn");
             MeshStyle painted = *mesh.style;
-            painted.lanePaint[0x11020000000000d9ull][0][18] = 0xffe5b0aeu;
-            painted.lanePaint[0x11020000000000d9ull][1][18] = 0xffe2abaau;
+            painted.streetPaint[0x11020000000000d9ull].argb[0][18] = 0xffe5b0aeu;
+            painted.streetPaint[0x11020000000000d9ull].argb[kLookNav][18] = 0xffe2abaau;
+            painted.streetPaint[0x11020000000000d9ull].order[0][18] = painted.streetPaint[0x11020000000000d9ull].order[kLookNav][18] = 0xfff;
             const auto a = styleMesh(painted, 18), b = styleMesh(painted, 18, kLookNav);
             require(a.batches.size() == 2 && a.batches[1].argb == 0xffe5b0aeu && b.batches.size() == 2 && b.batches[1].argb == 0xffe2abaau, "lane colour, over the road");
             require(styleMesh(painted, 16).batches.size() == 1, "a lane must be hidden below its zoom");
@@ -136,7 +137,7 @@ int main(int argc, char** argv) {
         for (const auto& b : styled.batches) {
             if (b.pass == 4) require(b.widthInTileUnits && std::abs(b.halfWidthPt - 0.002f) < 1e-7f &&
                                      b.argb == 0xfffffb00u, "lane metre width/palette changed");
-            if (b.pass == 5) require(b.stripe == std::array<float, 4>{4, 0, -1, 1}, "crosswalk mapping changed");
+            if (b.pass == 5) require(b.stripe == std::array<float, 4>{4, 0, -1, 0.5f}, "crosswalk mapping changed");
         }
         roundtrip(synthetic, argv[5]);
         auto live = sheet(argv[2]);

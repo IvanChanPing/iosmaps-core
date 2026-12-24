@@ -4,6 +4,9 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-24
+- 2026-12-24 17:55 — Streets now take all their colours from Apple's own street files, not only the bus and bike lanes: blue-grey roads that get darker as you zoom in, white see-through sidewalks (pale green where a path crosses a park), cream blocks, softer crosswalks and faint driveways.
+- 2026-12-24 17:55 — Painted road marks (the slanted white or yellow lines next to turn lanes and medians) are drawn with Apple's own pattern. They were hidden before.
+- 2026-12-24 17:55 — Crosswalks and painted marks fade smoothly when they get small instead of flickering.
 - 2026-12-24 16:47 — Navigation: the turn sign, the arrival card and the round buttons no longer show a lighter shape inside them.
 - 2026-12-24 16:36 — Bus lanes are pink and bike lanes green, as in Apple Maps, instead of thick yellow bands; they are now also drawn on the flat map.
 - 2026-12-24 15:55 — Navigation: the map takes the colours the iPhone uses while navigating. Buildings are white and the streets behind them show through a little, and green areas in detailed cities are lighter. The change is a soft fade. "Navigation Colors" in Preferences under Driving, or on the trip's Map card, turns all of it off: then nothing on the map changes when a trip starts.

@@ -727,7 +727,7 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         st->features.push_back(f);
         st->materials.push_back(s.material_id);
         std::array<float, 4> stripe{};
-        if (crosswalk && s.has_mapping) {
+        if (s.has_mapping) {   // crosswalks and painted marks: where the material's stripe picture repeats
             for (float v : s.mapping) if (!std::isfinite(v)) throw style::StyleError("detail: nonfinite mapping");
             const double length = double(s.mapping[2]) * s.mapping[2] + double(s.mapping[3]) * s.mapping[3];
             if (length > 0) {
@@ -919,7 +919,12 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
             std::uint32_t color = 0, order = 0;
             float half = 0;
             std::uint8_t pass = 3;
-            if (crosswalk) { color = 0xffffffffu; pass = 5; }
+            // Owner 2026-12-24: every street area takes the colour of its own Apple material (streetPaint); the stylesheet's is the spare one.
+            const auto own = f.rings && i < mesh.materials.size() ? mesh.streetPaint.find(mesh.materials[i]) : mesh.streetPaint.end();
+            const bool painted = own != mesh.streetPaint.end();
+            const auto at = std::size_t(std::clamp(zoom, 0, 23));
+            const std::uint32_t paintColor = painted ? own->second.argb[std::size_t(look)][at] : 0;
+            if (crosswalk) { color = painted ? paintColor : 0xffffffffu; pass = 5; }
             else if (f.style >= 0) {
                 const auto& value = resolve(f);
                 order = value.integer(style::kOrder);
@@ -932,12 +937,14 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
                     if (!(half > 0)) color = 0;
                 } else {
                     value.colour(style::kFillColour, color);
-                    if (lanePavement(attrs)) {
-                        const auto paint = i < mesh.materials.size() ? mesh.lanePaint.find(mesh.materials[i]) : mesh.lanePaint.end();
-                        color = paint == mesh.lanePaint.end() ? 0 : paint->second[look == kLookNav][std::size_t(std::clamp(zoom, 0, 23))];
-                        order = std::max(order, 2u);   // the sheet has lanes at 0 and the road at 1: sorted by that, the road hid every lane on the flat map
-                    }
+                    if (painted) color = paintColor;
+                    else if (lanePavement(attrs)) color = 0;
+                    // iOS draws the ground kinds {3, 10, 20, 21, 23} as one layer and every other street area as the next one, each by the material's
+                    // own order (core.cpp streetPaintOf); the sheet's order only breaks ties. Marks with stripes go with the crosswalks.
+                    if (painted) order = std::uint32_t(own->second.order[std::size_t(look)][at]) << 4 | std::min(material && *material == 18 ? std::max(order, 2u) : order, 15u);   // 18 = painted areas: at a tie over the road (sheet order 1)
                     if (material && *material == 3) pass = 0;
+                    else if (painted && own->second.stripe > 0) pass = 5;
+                    else if (painted && material && (*material == 20 || *material == 21 || *material == 23)) pass = 6;
                     // Purpose: prevent high-order PINE land-cover fills from painting over low-order road beds.
                     // Invocation: detailed-tile build/restyle; renderer consumes pass6 before all road passes.
                     // Contract: preserve source triangles, colour, and within-land-cover PID104 order.
@@ -949,8 +956,9 @@ StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
             if (!visible(color)) { ++out.invisible; continue; }
             DrawBatch b{DrawBatch::Kind::Line, f.firstIndex, f.indexCount, color, half, order, pass};
             b.stripe = mesh.stripes[i];
+            if (b.stripe[3] != 0) b.stripe[3] = painted ? own->second.stripe : crosswalk ? 0.5f : 0.f;   // painted share, 0 = plain
             b.widthInTileUnits = !f.rings;
-            if ((color >> 24) != 255) {
+            if ((color >> 24) != 255 && !painted) {   // a material area's triangles never overlap: drawn once, no mask
                 auto mask = b; mask.kind = DrawBatch::Kind::LineMask; mask.argb = 0;
                 out.batches.push_back(mask);
                 b.kind = DrawBatch::Kind::LineCover;
@@ -1078,7 +1086,7 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 12;  // 12 (2026-12-24): street detail (kind 2) keeps each area's material number; version 10 and 11 files of the other kinds still read
+constexpr std::uint32_t kVersion = 13;  // 13 (2026-12-24): street detail (kind 2) keeps the stripe mapping of painted marks; 12: each area's material number; version 10 and 11 files of the other kinds still read
                                          // 11 (2026-12-23): base tiles (kind 0) keep the areas only Transit shows; version-10 files of every other kind still read
                                          // 10 (2026-12-21): 512ccab (reverted) gave many tiles the same downloaded bytes; every cache < 10 may hold a wrong tile
                                          // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
@@ -1253,7 +1261,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 12 && h.kind != 2) && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.version < 10) { error = "cache before v10 (512ccab era: may hold another tile's data)"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
