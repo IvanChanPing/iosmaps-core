@@ -16,6 +16,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * "format" = how the file is written: a number above FORMAT means this app is too old for it, so the whole file is skipped
  * and what is loaded stays (owner 2026-12-25). "tiles" = newest version per Apple style (1 streets, 7 satellite, 98/100 Flyover), "stylesheet" = the map's style file.
  * The JSON supplies georeference markers, version pins/fallbacks and numeric tuning values.
+ * Settings are permanent (owner 2026-12-25): the app runs on its built-in values without the file; every file it reads is
+ * saved in the app's own storage and loaded at each start before GitHub is asked, and a "tune" setting received once stays
+ * until a later file gives it another value (keepSaved).
  * Verification: public JSON parsed before publication; GitHub compilation checks the app integration.
  */
 object FlyoverRules {
@@ -112,14 +115,26 @@ object FlyoverRules {
         c.connectTimeout = 4000; c.readTimeout = 4000
         try {
             if (c.responseCode != 200) error("HTTP ${c.responseCode}")
-            val text = c.inputStream.bufferedReader().use { it.readText() }
-            val r = parse(text, "repository")            // validate before saving
+            val received = c.inputStream.bufferedReader().use { it.readText() }
+            parse(received, "repository")                // validate before saving
+            val text = keepSaved(received, File(filesDir, "flyover-rules.json"))
+            val r = parse(text, "repository")
             apply(r)
             fetchedAt = System.nanoTime()
             val tmp = File(filesDir, "flyover-rules.json.tmp"); tmp.writeText(text); tmp.renameTo(File(filesDir, "flyover-rules.json"))
             "ok"
         } finally { c.disconnect() }
     }.getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
+
+    /** The received file plus every "tune" setting that only the saved one has. Versions, pins and markers are not kept: leaving
+     *  one out of the file means it no longer applies. An unreadable saved file adds nothing. */
+    private fun keepSaved(received: String, saved: File): String {
+        val old = runCatching { org.json.JSONObject(saved.readText()).optJSONObject("tune") }.getOrNull() ?: return received
+        val o = org.json.JSONObject(received)
+        val tune = o.optJSONObject("tune") ?: org.json.JSONObject().also { o.put("tune", it) }
+        for (k in old.keys()) if (!tune.has(k)) tune.put(k, old.get(k))
+        return o.toString()
+    }
 
     /** Cache is applied first, then the validated repository copy, including intentional rule rollbacks. */
     private fun apply(r: Rules) { current = r }
