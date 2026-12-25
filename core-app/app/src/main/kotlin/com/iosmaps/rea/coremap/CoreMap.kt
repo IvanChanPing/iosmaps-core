@@ -160,6 +160,8 @@ class Polyline internal constructor(private val map: CoreMap, o: PolylineOptions
     var color: Int = o.color; set(v) { field = v; map.polylineChanged(this) }
     var zIndex: Float = o.zIndex; set(v) { field = v; map.polylineChanged(this) }
     var isVisible: Boolean = o.visible; set(v) { field = v; map.polylineChanged(this) }
+    /** Slow parts in the traffic colours (NativeCore.markLine); shown with the next change of the line. */
+    var traffic: IntArray? = null
     var isClickable: Boolean = o.clickable
     var tag: Any? = null
     internal var packed: DoubleArray? = null   // lat/lon pairs for NativeCore, rebuilt when points change
@@ -341,7 +343,7 @@ class CoreMap internal constructor(private val context: Context) {
     internal fun polylineChanged(p: Polyline) {
         if (p.removed) return
         if (!p.isVisible || p.points.size < 2) NativeCore.markRemove(p.nativeId)
-        else NativeCore.markLine(p.nativeId, p.packedPoints(), p.width, p.color, p.zIndex)
+        else NativeCore.markLine(p.nativeId, p.packedPoints(), p.width, p.color, p.zIndex, traffic = p.traffic)
     }
     // Pin images: uploaded once per BitmapDescriptor while a marker uses it, released with the last user.
     private fun acquire(icon: BitmapDescriptor?) {
@@ -490,7 +492,11 @@ class CoreMap internal constructor(private val context: Context) {
         val c = NativeCore.mapCamera(); val w = c[6].toFloat(); val h = c[7].toFloat()
         val b = LatLngBounds.builder()
         var any = false
-        for ((x, y) in listOf(0f to 0f, w to 0f, 0f to h, w to h, w / 2 to h / 2)) NativeCore.unproject(x, y)?.let { b.include(LatLng(it[0], it[1])); any = true }
+        for (x in listOf(0f, w, w / 2)) {
+            NativeCore.unproject(x, h)?.let { b.include(LatLng(it[0], it[1])); any = true }
+            // On a tilted map the top can be sky: down the edge to where the ground begins.
+            for (k in 0..16) { val at = NativeCore.unproject(x, h * k / 20) ?: continue; b.include(LatLng(at[0], at[1])); any = true; break }
+        }
         return if (any) b.build() else LatLngBounds(LatLng(c[1], c[2]), LatLng(c[1], c[2]))
     }
 

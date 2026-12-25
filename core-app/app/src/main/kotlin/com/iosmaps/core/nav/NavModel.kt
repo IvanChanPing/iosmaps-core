@@ -14,8 +14,14 @@ class NavModel(val version: Int, val routes: List<Route>) {
 
     class Route(val name: String, val distanceMeters: Double, val expectedTimeSec: Int, val lat: DoubleArray, val lng: DoubleArray,
                 val steps: List<Step>, val signals: List<DoubleArray>, val cameraMarks: List<DoubleArray>,   // cameraMarks: apple_directions.cpp, 4 numbers each
-                val next: List<Route>) {   // the stretches after the next stop
+                val next: List<Route>,   // the stretches after the next stop
+                val traffic: IntArray?) {
         val size get() = lat.size
+        /** Metres from the start at every point (WGS84, like Apple's traffic offsets). */
+        val along: DoubleArray by lazy {
+            val step = FloatArray(1)
+            DoubleArray(size).also { a -> for (i in 1 until size) { android.location.Location.distanceBetween(lat[i - 1], lng[i - 1], lat[i], lng[i], step); a[i] = a[i - 1] + step[0] } }
+        }
     }
     class Step(val maneuver: String, val names: List<String>, val sign: String, val list: String, val exit: String,
                val distanceMeters: Double, val endIndex: Int, val lanes: List<LaneSet>, val signs: List<SignEvent>,
@@ -45,7 +51,14 @@ class NavModel(val version: Int, val routes: List<Route>) {
                 List(st.length()) { step(st.getJSONObject(it)) },
                 List(sg.length()) { i -> sg.getJSONArray(i).let { a -> DoubleArray(a.length()) { a.optDouble(it) } } },
                 List(cf.length()) { i -> cf.getJSONArray(i).let { a -> DoubleArray(a.length()) { a.optDouble(it) } } },
-                r.optJSONArray("next").let { a -> List(a?.length() ?: 0) { route(a!!.getJSONObject(it)) } })
+                r.optJSONArray("next").let { a -> List(a?.length() ?: 0) { route(a!!.getJSONObject(it)) } }, trafficOf(r))
+        }
+        /** Apple's traffic along a route: class (0 dark red, 1 red, 2 yellow, else free) and first metre, in pairs; null = nothing slow. */
+        fun trafficOf(r: JSONObject): IntArray? {
+            val c = r.optJSONArray("trafficColors") ?: return null; val o = r.optJSONArray("trafficColorOffsets") ?: return null
+            val n = minOf(c.length(), o.length())
+            if ((0 until n).none { c.optInt(it, 4) in 0..2 }) return null
+            return IntArray(2 * n) { if (it % 2 == 0) c.optInt(it / 2, 4) else o.optInt(it / 2) }
         }
         private fun step(o: JSONObject): Step {
             val ls = o.optJSONArray("lanes") ?: JSONArray()

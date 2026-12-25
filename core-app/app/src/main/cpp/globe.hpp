@@ -126,7 +126,8 @@ void project(const View&, double lat, double lon, double h, float& px, float& py
 // Same, with each point raised `heightM[i]` metres above WGS84 (null = all 0). `depth` (if not null) gets one Vulkan depth
 // (clip z / w) per output pair, NaN on the NaN separators: route lines on the raised roads (owner 2026-12-21 item 22).
 std::vector<float> projectLineDegrees(const View&, const double* latLon, const float* heightM, std::size_t count, float margin,
-                                      std::vector<float>* depth);
+                                      std::vector<float>* depth,
+                                      const float* value = nullptr, std::vector<float>* values = nullptr);   // value: one number per point, values: the same per xy pair (cut ends in between)
 // Route lines, the car and flat pins lie exactly on ground that writes depth, so rounding and coarse ground would hide parts of them.
 // liftDepth: the depth of the same pixel (row py) moved towards the eye by what `metres` of height is worth there, plus what ground
 // sloping 12 % does to a mark reaching halfPx from its centre, plus 0.1 % of the distance (coarser ground far away). Buildings and

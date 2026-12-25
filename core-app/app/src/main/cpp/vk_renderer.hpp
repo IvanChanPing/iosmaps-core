@@ -47,7 +47,7 @@ public:
     bool detachSurface(std::string& error);
     bool attachSurface(ANativeWindow* window, std::string& error);
     bool hasSurface() const { return swapchain_ != VK_NULL_HANDLE; }
-    bool fading() const { return landmarkFading_||floorFade_<1||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||paintFade_.active()||outlineFade_.active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
+    bool fading() const { return nameWait_>=0||landmarkFading_||floorFade_<1||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||paintFade_.active()||outlineFade_.active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
     void setBuildingLines(bool on) { buildingLines_ = on; }   // outlines around flat buildings; the iPhone shows none
@@ -111,6 +111,10 @@ public:
     void setGlass(std::vector<GlassPiece> pieces, float saturation) { glassPieces_ = std::move(pieces); glassSaturation_ = saturation; }
     // Terrain-on factor G of the last drawn frame (route lines rise by height * G like the raised roads; one frame behind).
     float terrainG() const { return terrainG_; }
+    // The height that is drawn at zero in the 3D street view: the ground under the middle of the screen, metres above the sea (0 = flat map).
+    double streetZero() const { return streetZero_; }
+    bool streetZeroKnown() const { return streetZeroKnown_; }
+    bool streetZeroMoving() const { return streetZeroMoving_; }
     // Ground metres at lat/lon (degrees) from the finest loaded street-detail elevation raster (the one point labels use), NaN
     // where none is loaded (0 is a real height: sea level). Render thread, this frame only. Pins / the location dot / route lines
     // follow the raised ground with it (height audit: iOS MercatorTerrainAnchor::followsTerrain, DrapingLogic).
@@ -261,6 +265,7 @@ private:
     std::vector<TileId> solidDrawn_;
     CameraState layoutCamera_;
     bool labelRetry_=true,fadeWasActive_=false;double fadeLogAt_=0;
+    double nameWait_=-1;   // since when changed names wait for their next layout (navcam name_timer.rs), -1 = nothing waits
     bool buildingLines_ = false;
     bool markingsVisible_ = true; // render-owned display option; skips only style58 lane/crosswalk passes
     int lookFrom_ = -1; float lookMix_ = 1, navBuildings_ = 0; bool lookBusy_ = false, lookReady_ = false;   // setLook, each frame
@@ -442,6 +447,11 @@ private:
     // iOS terrain-on factor G = e * g * f for this frame (Tile::Transform field 9): street-detail ground lift and building
     // base. e = street-detail layer fade (OURS staging until the coarse ground is raised too), g = groundElevationScale, f = 1.
     float terrainG_ = 0.f;
+    // Apple gives its camera the height of the ground (md::CameraLogic::runBeforeLayout 0x1b65af5e0 stores ElevationContext + 0x178 in the camera).
+    // Ours lowers everything raised by that height instead, as the satellite view does (sat_heights.hpp): the flat pieces then lie at street height
+    // too. Before 2026-12-25 the camera stayed at sea level, so in Denver (1600 m) the streets were above it from zoom 17 on.
+    double streetZero_ = 0; bool streetZeroKnown_ = false, streetZeroMoving_ = false;
+    void updateStreetZero(const std::vector<DrawItem>& items);
     float streetLit_ = 0.f;   // 0 = flat map, plain colours; 1 = 3D view, street areas fully lit (Apple: 1 - StyleTransitionToFlat)
     float labelLift_ = 0.f;   // G * sin(pitch) used by the last label layout (point labels on raised ground, label_gpu)
     std::string description_;

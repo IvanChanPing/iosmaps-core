@@ -994,6 +994,10 @@ Json tripUpdateFromResponse(const std::vector<std::uint8_t>& raw, const Json& as
     const Json& w = object(a, "waypointRoute");
     Json steps = Json::array();
     const auto legs = objects(w, "routeLegs");
+    // Slow parts of the way ahead: here Apple counts their metres from the car (asked 0, 3 and 8 km into a route: 30313, 27313, 22313).
+    Json slow = nullptr;
+    if (!legs.empty() && opt(*legs[0], "trafficColors").is_array() && opt(*legs[0], "trafficColorOffsets").is_array())
+        slow = {{"colors", opt(*legs[0], "trafficColors")}, {"offsets", opt(*legs[0], "trafficColorOffsets")}};
     if (!legs.empty()) for (const Json* s : objects(*legs[0], "steps")) steps.push_back(Json::array({numberL(*s, "stepID", 0), numberL(*s, "expectedTime", 0)}));
     const Json state = truth(opt(a, "sessionState")) ? opt(a, "sessionState") : opt(object(ask, "route"), "sessionState");
     // The other ways from here have the form of a directions reply; later updates on them go on with this trip's ids.
@@ -1001,7 +1005,7 @@ Json tripUpdateFromResponse(const std::vector<std::uint8_t>& raw, const Json& as
                   {"directionsResponseID", opt(object(ask, "route"), "directionsResponseID")}};
     for (Json* n : objects(other, "waypointRoutes")) for (Json* r : objects(*n, "routeLegs")) enrich(*r, true);
     const Json routes = compact(other, alignPhonetic(other, nullptr), true).at("routes");
-    return {{"status", numberL(a, "status", 0)}, {"last", opt(a, "responseId")}, {"sessionState", state}, {"steps", steps}, {"alerts", alerts(w, "trafficBannerTexts")},
+    return {{"status", numberL(a, "status", 0)}, {"last", opt(a, "responseId")}, {"sessionState", state}, {"steps", steps}, {"traffic", slow}, {"alerts", alerts(w, "trafficBannerTexts")},
             {"routes", objects(w, "newWaypointRoutes").empty() ? Json::array() : routes}};
 }
 }  // namespace iosmaps::core::directions

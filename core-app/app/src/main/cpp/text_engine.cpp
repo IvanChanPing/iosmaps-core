@@ -205,6 +205,7 @@ std::shared_ptr<const Word> word(JNIEnv* e,int font,float stretch,const std::str
             throw std::runtime_error("artwork source line "+line);
         auto out=std::make_shared<Word>();out->key=key;out->width=w;out->height=h;out->channels=4;
         out->advance=advance;out->left=left;out->top=top;out->cuts={0.f,advance};
+        float raster=0;if(in>>raster&&raster>0)out->raster=raster;   // left out = 2
         out->pixels=cropArtwork(file,x,y,w,h);
         ++artworkCount;retainedBytes+=out->pixels.size();return out;
     },made);

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 
+extern "C" bool name_layout_due(double* since, bool changed, bool atOnce, double now);   // core-app/navcam/src/name_timer.rs
 namespace iosmaps::core {
 namespace {
 const std::uint32_t kVertexShader[] =
@@ -1187,6 +1188,38 @@ bool VkRenderer::physicalScissor(const float rect[4], VkRect2D& out) const {
 
 // Same finest-raster rule as VkLabels::groundMetres (label_gpu.cpp), from lat/lon: Mercator X/Y (y from the north edge),
 // tile u/v with v up, bilinear metres. Tiles are listed once per frame, finest first.
+void VkRenderer::updateStreetZero(const std::vector<DrawItem>& items) {
+    streetZeroMoving_ = false;
+    if (!globeOn_ || !(terrainG_ > 0)) { streetZero_ = 0; streetZeroKnown_ = false; return; }
+    std::vector<std::pair<TileKey, const ElevationRaster*>> ground;
+    for (const auto& item : items) if (item.id.layer == 2) {
+        const auto it = tiles_.find(item.id);
+        if (it != tiles_.end() && it->second.style && it->second.style->elevation && it->second.style->elevation->valid()) ground.push_back({item.id.key, it->second.style->elevation.get()});
+    }
+    // Metres at a place of the world: the finest piece there, else (still loading) the nearest one at its nearest edge.
+    const auto at = [&](double x, double y, double& metres) {
+        double best = 1e9; int fine = -1; bool found = false;
+        for (const auto& [key, raster] : ground) {
+            const double n = std::ldexp(1.0, key.z), u = x * n - key.x, v = key.y + 1 - y * n, cu = std::clamp(u, 0.0, 1.0), cv = std::clamp(v, 0.0, 1.0);
+            const double away = std::hypot(u - cu, v - cv) / n;
+            float m = 0;
+            if (away > best || (away == best && key.z <= fine) || !raster->metresAt(float(cu), float(cv), m)) continue;
+            best = away; fine = key.z; metres = m; found = true;
+        }
+        return found;
+    };
+    double target = 0, below = 0;
+    if (!at(camera_.cx, camera_.cy, target)) return;
+    // A hill close behind the camera must not swallow it (same rule as navcam heights.rs relief_zero).
+    const double perWorld = 40075016.686 / std::cosh(3.141592653589793 * (1 - 2 * camera_.cy)), back = globeView_.distanceM * std::sin(camera_.pitch) / perWorld;
+    if (!at(camera_.cx - std::sin(camera_.bearing) * back, camera_.cy + std::cos(camera_.bearing) * back, below)) below = target;
+    const double goal = std::max(target, below - 0.7 * globeView_.distanceM * std::cos(camera_.pitch) / terrainG_);
+    if (!streetZeroKnown_) { streetZero_ = goal; streetZeroKnown_ = true; return; }
+    streetZero_ += (goal - streetZero_) * (1 - std::exp(-std::min(double(clock_.dt), 0.1) / 0.15));   // OURS, as the satellite mountains
+    if (std::abs(goal - streetZero_) < 0.05) streetZero_ = goal;
+    streetZeroMoving_ = streetZero_ != goal;
+}
+
 VkRenderer::GroundSampler VkRenderer::groundSampler() const {
     GroundSampler g;
     double x0 = 1, x1 = 0, y0 = 1, y1 = 0;
@@ -1369,7 +1402,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         std::vector<VkLabels::Elevation> elevation;
         if(labelLift>0)for(const auto& item:items)if(item.id.layer==2){auto it=tiles_.find(item.id);
             if(it!=tiles_.end()&&it->second.style&&it->second.style->elevation)elevation.push_back({item.id.key,it->second.style->elevation});}
-        labels_->setElevation(std::move(elevation),labelLift);labelLift_=labelLift;
+        labels_->setElevation(std::move(elevation),labelLift,globeOn_?streetZero_:0);labelLift_=labelLift;
     }
     // Globe slice S4 (owner 2026-12-17 "continent + ocean labels"): labels of the tiles drawn on the globe (base and roads
     // layers) are anchored through the globe view (label_gpu.cpp, Tile::globe), upright on screen like iOS; POI / detail
@@ -1392,8 +1425,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 text.clip[3]=(text.clip[3]-logical_.height/2.f)*camera_.groundCos()+logical_.height/2.f;}textTiles_.push_back(text);}}
     for(auto& text:textTiles_)text.opacity=tileFades_.opacity(text.family,text.revision);
     finishRecordPart(0);
+    // Names are laid out at most about ten times a second, as on the iPhone; in between they move with the map. At once: new tiles, another
+    // screen size, globe on or off, and what is still open on a map that stands still.
+    const bool namesAtOnce=selectionChanged||globeOn_!=layoutGlobe_||layoutCamera_.widthPx!=camera_.widthPx||layoutCamera_.heightPx!=camera_.heightPx||
+        layoutCamera_.oblique!=camera_.oblique||(labelRetry_&&!cameraChanged);
+    const bool layoutNames=name_layout_due(&nameWait_,layoutChanged,namesAtOnce,clock_.now);
     labels_->setGlobe(globeOn_?&globeView_:nullptr);   // globe labels re-project every frame (label_gpu.cpp draw)
-    if(!labels_->prepare(f.cmd,frame_,frameNumber_,textTiles_,camera_,clock_,fades_,layoutChanged,stats.labels,error))return Result::Failed;
+    if(!labels_->prepare(f.cmd,frame_,frameNumber_,textTiles_,camera_,clock_,fades_,layoutNames,stats.labels,error))return Result::Failed;
     if(!marks_->prepare(f.cmd,frame_,marksFrame_,error))return Result::Failed;   // pin images + this frame's pin/line triangles
     finishRecordPart(1);
     labelRetry_=stats.labels.retry;layoutCamera_=camera_;layoutGlobe_=globeOn_;
@@ -1438,6 +1476,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // 1%-squashed buildings). The real globe (splined) stays flat.
         terrainG_ = globeOn_ && (globe::splined(globeView_) || !(buildings3d_ && camera_.tilted())) ? 0.f : layerFades_[0].alpha *
             ground::groundElevationScale(globe::iosZoom(camera_.zoom + camera_.zoomShift, camera_.widthPx, camera_.density));
+        updateStreetZero(items);
+        labels_->setGroundZero(streetZero_ * terrainG_, globeOn_ && terrainG_ > 0);
         streetLit_ = terrainG_ > 0 && (globeOn_ || camera_.oblique) ? layerFades_[0].alpha : 0.f;
         // Globe ground (F2): the background colour on the ellipsoid before any tile draws, so land without a polygon is
         // not the black space clear (phone build 2). One full-screen triangle; the map draws below re-push their own state.
@@ -1540,7 +1580,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                         diag::log("vk globe records full: %zu tiles, tile z=%d x=%u y=%u skipped", live.size(), item.id.key.z, item.id.key.x, item.id.key.y); }
                     continue;
                 }
-                const globe::TileRecord record = globe::tileRecord(item.id.key, globeView_);
+                globe::TileRecord record = globe::tileRecord(item.id.key, globeView_);
+                if (streetZero_ != 0 && terrainG_ > 0 && (it->second.heightMetres > 0 || item.id.layer == 3)) {   // raised streets, roads and buildings
+                    double up[4]; globe::upClip(item.id.key, globeView_, up);
+                    for (int i = 0; i < 4; ++i) record.mvp[12 + i] -= static_cast<float>(up[i] * streetZero_ * terrainG_);
+                }
                 std::memcpy(globeBytes + kGlobeHeaderBytes + live.size() * sizeof record, &record, sizeof record);
             }
             const auto& styled = it->second.styled;
@@ -2284,7 +2328,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                         // Base on the raised ground (owner 2026-12-21 "Stil height prob": the river bridge sat under the shore):
                         // ch147 z = base height in equatorial tile units, same datum as the ground (CN Tower 80.6 m,
                         // Liberty 0.0041 x 1223 m = 5.0 m, tmp/landmarks/run/lm_probe), raised by G like trees and buildings.
-                        double anchor[3];globe::ecefFromLatLon(lat,lon,double(t.z)*(40075016.686/n)*terrainG_,anchor);
+                        double anchor[3];globe::ecefFromLatLon(lat,lon,(double(t.z)*(40075016.686/n)-streetZero_)*terrainG_,anchor);
                         const double E[3]={-std::sin(lon),std::cos(lon),0};
                         const double N[3]={-std::sin(lat)*std::cos(lon),-std::sin(lat)*std::sin(lon),std::cos(lat)};
                         const double U[3]={std::cos(lat)*std::cos(lon),std::cos(lat)*std::sin(lon),std::sin(lat)};
@@ -2310,7 +2354,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     const double lat=std::atan(std::sinh(pi*(1-2*wy))),lon=2*pi*wx-pi;
                     const double tm=40075016.686*std::cos(lat)/n;   // item 3: trees keep cos(lat) (see flat tree matrix)
                     // Base on the raised street ground: source z (tile units) * metres per tile unit * G, like the flat pass.
-                    double anchor[3];globe::ecefFromLatLon(lat,lon,double(t.z)*(40075016.686/n)*terrainG_,anchor);
+                    double anchor[3];globe::ecefFromLatLon(lat,lon,(double(t.z)*(40075016.686/n)-streetZero_)*terrainG_,anchor);
                     const double E[3]={-std::sin(lon),std::cos(lon),0};
                     const double N[3]={-std::sin(lat)*std::cos(lon),-std::sin(lat)*std::sin(lon),std::cos(lat)};
                     const double U[3]={std::cos(lat)*std::cos(lon),std::cos(lat)*std::sin(lon),std::sin(lat)};
@@ -2355,7 +2399,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if (lastPresentAt_.time_since_epoch().count()) p.gapMs = std::chrono::duration<double, std::milli>(start - lastPresentAt_).count();
         p.tiles = stats.tiles; p.batches = stats.batches; p.vertices = stats.vertices; p.solid = stats.solidTriangles; p.letters = stats.labels.quads;
         p.letterBytes = stats.labels.uploadedBytes - std::min(letterBytesSeen_, stats.labels.uploadedBytes);
-        p.fading = tileFades_.active(); p.zoom = float(camera_.zoom); p.moving = cameraChanged; p.layout = layoutChanged; p.scene = sceneChanged;
+        p.fading = tileFades_.active(); p.zoom = float(camera_.zoom); p.moving = cameraChanged; p.layout = layoutNames; p.scene = sceneChanged;
     }
     letterBytesSeen_ = stats.labels.uploadedBytes;
     finishStage(3);
@@ -2378,7 +2422,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if(gapMs>50&&hitchLogs_<10){++hitchLogs_;
                 diag::log("vk hitch gapMs=%.1f outsideMs=%.1f fence=%.2f acquire=%.2f record=%.2f submit=%.2f present=%.2f setup=%.2f labelPrepare=%.2f map=%.2f labelDraw=%.2f gpuPrevMs=%.2f moving=%d layout=%d scene=%d labelWorkerMs=%.2f",
                     gapMs,gapMs-cpuMs,stats.wallStages[0],stats.wallStages[1],stats.wallStages[2],stats.wallStages[3],stats.wallStages[4],
-                    recordParts[0],recordParts[1],recordParts[2],recordParts[3],lastGpuMs_,cameraChanged?1:0,layoutChanged?1:0,sceneChanged?1:0,
+                    recordParts[0],recordParts[1],recordParts[2],recordParts[3],lastGpuMs_,cameraChanged?1:0,layoutNames?1:0,sceneChanged?1:0,
                     stats.labels.layoutWorkerMs);}}
         lastPresentAt_=presentedAt;}
     // Purpose: automatically deliver a correlated slow-frame breakdown through the existing bounded uploader.
@@ -2392,7 +2436,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         worstRecordMs_ = stats.wallStages[2];
         worstRecordParts_ = recordParts;
         worstBuildingWork_ = buildingWork;
-        worstRecordLayout_ = layoutChanged;
+        worstRecordLayout_ = layoutNames;
     }
     const auto reportAt = std::chrono::steady_clock::now();
     if (reportAt - lastRecordReport_ >= std::chrono::seconds(1)) {

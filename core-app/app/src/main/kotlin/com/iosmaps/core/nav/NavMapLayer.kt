@@ -60,6 +60,7 @@ object NavMapLayer {
     private var state: NavTrip.State? = null
     private var carIdx = -1
     private var publishedZoom = Float.NaN
+    private var publishedSlow: IntArray? = null
     private var entered = false
     private var enterMs = 1500.0; private var enterEnd = 0L   // the move into the trip: iOS 1.5 s (startWithPounce)
     private val usedMarks = HashSet<Long>()
@@ -264,9 +265,9 @@ object NavMapLayer {
     // NavGlLayer uses separate visible/hidden palettes for both route strokes.
     // Keep grey travelled segments and non-navigation marks outside this depth treatment.
     private fun routeStroke(id: Long, points: DoubleArray, width: Float, key: String, light: Long, dark: Long,
-                            order: Float, hiddenLight: Long, hiddenDark: Long) {
+                            order: Float, hiddenLight: Long, hiddenDark: Long, traffic: IntArray? = null, trafficStart: Double = 0.0) {
         val hiddenKey = key.replace("ROUTE_", "ROUTE_OCCLUDED_")
-        NativeCore.markLine(mark(id), points, width, color(key, light, dark), order, color(hiddenKey, hiddenLight, hiddenDark))
+        NativeCore.markLine(mark(id), points, width, color(key, light, dark), order, color(hiddenKey, hiddenLight, hiddenDark), traffic, trafficStart)
     }
 
     private fun publish(force: Boolean) {
@@ -288,8 +289,10 @@ object NavMapLayer {
         }
         val cam = NativeCore.mapCamera()
         val zoom = if (cam.size >= 4) cam[3].toFloat() else 17f
-        if (!force && idx == carIdx && abs(zoom - publishedZoom) <= 0.05f) { pins(s, rt); return }
-        carIdx = idx; publishedZoom = zoom
+        // slow parts: the newest from the trip updates, else those the route came with
+        val slow = s.json.optJSONArray("slow")?.let { a -> IntArray(a.length()) { a.optInt(it) } } ?: rt.traffic
+        if (!force && idx == carIdx && abs(zoom - publishedZoom) <= 0.05f && slow.contentEquals(publishedSlow)) { pins(s, rt); return }
+        carIdx = idx; publishedZoom = zoom; publishedSlow = slow
         val unit = r.dbl("NAV_ROUTE_STYLE_UNIT_DP", 1.0).toFloat() * density
         val wc = routeWidth(zoom)
         val w = wc[0] * unit; val casingW = w + 2 * wc[1] * unit
@@ -319,11 +322,11 @@ object NavMapLayer {
         for (k in rt.next.size until laterDrawn) { NativeCore.markRemove(MARK + 300L + k); NativeCore.markRemove(MARK + 400L + k) }
         laterDrawn = rt.next.size
         NativeCore.markLine(mark(1), pack(rt, 0, idx + 1), w, r.dbl("NAV_ROUTE_DONE_COLOR", 0xFF9AA0A6.toDouble()).toLong().toInt(), 3f)
-        fun mainRoute(id: Long, points: DoubleArray) {
+        fun mainRoute(id: Long, points: DoubleArray, traffic: IntArray? = null, start: Double = 0.0) {
             routeStroke(id, points, casingW, "NAV_ROUTE_CASING_COLOR", 0xFF004DE9, 0xFF369EFF, 4f, 0x140031AC, 0x140B7BE3)
-            routeStroke(id + 1, points, w, "NAV_ROUTE_COLOR", 0xFF1197FF, 0xFF0572F8, 5f, 0x33006DDC, 0x33106AC9)
+            routeStroke(id + 1, points, w, "NAV_ROUTE_COLOR", 0xFF1197FF, 0xFF0572F8, 5f, 0x33006DDC, 0x33106AC9, traffic, start)
         }
-        mainRoute(2, pack(rt, idx, rt.size))
+        mainRoute(2, pack(rt, idx, rt.size), slow, rt.along[idx])
         // walking leg: route end -> the stop or destination when they are apart
         val dLat = s.goal.lat; val dLng = s.goal.lng
         val eLat = rt.lat[rt.size - 1]; val eLng = rt.lng[rt.size - 1]

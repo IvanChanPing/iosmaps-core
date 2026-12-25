@@ -618,7 +618,7 @@ abstract class ReaActivity : ComponentActivity() {
                 if (retained != null) {
                     unused.remove(retained); reused++
                     retained.route = r; retained.stroke.tag = i; retained.stroke.isVisible = true
-                    retained.casing.isVisible = false; retained.stroke.color = 0xFF9CC9F5.toInt(); retained.stroke.zIndex = 1f
+                    retained.casing.isVisible = false; retained.stroke.traffic = null; retained.stroke.color = 0xFF9CC9F5.toInt(); retained.stroke.zIndex = 1f
                     retained.label?.tag = RouteLabelTag(r)
                     routeLines += retained
                     return@forEachIndexed
@@ -649,10 +649,10 @@ abstract class ReaActivity : ComponentActivity() {
         val selected = Directions.selected.coerceIn(rs.indices)
         if (!replaced && selected == styledRoute && !viewportChanged) return
         routeLines.getOrNull(styledRoute)?.let {
-            it.casing.isVisible = false; it.stroke.color = 0xFF9CC9F5.toInt(); it.stroke.zIndex = 1f
+            it.casing.isVisible = false; it.stroke.traffic = null; it.stroke.color = 0xFF9CC9F5.toInt(); it.stroke.zIndex = 1f
         }
         val visual = routeLines[selected]
-        visual.casing.isVisible = true; visual.stroke.color = 0xFF00A1FE.toInt(); visual.stroke.zIndex = 3f
+        visual.casing.isVisible = true; visual.stroke.traffic = visual.route.traffic; visual.stroke.color = 0xFF00A1FE.toInt(); visual.stroke.zIndex = 3f
         routeMotion.refreshColors()
         styledRoute = selected
         val pts = visual.points

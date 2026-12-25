@@ -5,6 +5,9 @@
 extern "C" {   // core-app/navcam/src/drape.rs
 std::size_t drape_points(const double* line, std::size_t points, const double* area, double spacing, std::size_t maxExtra, double* out, std::size_t capacity);
 void drape_heights(const double* points, std::size_t count, const float* route, std::size_t routeCount, const float* ground, float* out);
+// core-app/navcam/src/route_traffic.rs
+std::size_t route_traffic_points(const double* line, std::size_t points, double start, const std::int32_t* parts, std::size_t count, double* out, std::size_t capacity);
+void route_traffic_colours(const std::int32_t* parts, std::size_t count, std::uint32_t own, const float* along, std::size_t n, std::uint32_t* out);
 }
 namespace iosmaps::core {
 DrapedLine drapeLine(const std::vector<double>& latLon, const std::vector<float>& route, const double area[4],
@@ -40,5 +43,24 @@ float lineHeightNear(const DrapedLine& line, double lat, double lon, double with
         if (d <= best) { best = d; metres = line.metres[i] + (line.metres[i + 1] - line.metres[i]) * float(t); }
     }
     return metres;
+}
+void trafficPoints(const RouteTraffic& traffic, std::vector<double>& latLon, std::vector<float>& metres, std::vector<float>& along) {
+    const std::size_t n = latLon.size() / 2, capacity = n + traffic.parts.size();
+    const bool raised = metres.size() == n;
+    std::vector<double> line(3 * n), out(4 * capacity);
+    for (std::size_t i = 0; i < n; ++i) { line[3 * i] = latLon[2 * i]; line[3 * i + 1] = latLon[2 * i + 1]; line[3 * i + 2] = raised ? metres[i] : 0; }
+    const std::size_t count = route_traffic_points(line.data(), n, traffic.startM, traffic.parts.data(), traffic.parts.size() / 2, out.data(), capacity);
+    if (!count) return;
+    latLon.resize(2 * count); along.resize(count);
+    if (raised) metres.resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        latLon[2 * i] = out[4 * i]; latLon[2 * i + 1] = out[4 * i + 1]; along[i] = float(out[4 * i + 3]);
+        if (raised) metres[i] = float(out[4 * i + 2]);
+    }
+}
+std::vector<std::uint32_t> trafficColours(const RouteTraffic& traffic, std::uint32_t own, const std::vector<float>& along) {
+    std::vector<std::uint32_t> out(along.size());
+    route_traffic_colours(traffic.parts.data(), traffic.parts.size() / 2, own, along.data(), along.size(), out.data());
+    return out;
 }
 }  // namespace iosmaps::core

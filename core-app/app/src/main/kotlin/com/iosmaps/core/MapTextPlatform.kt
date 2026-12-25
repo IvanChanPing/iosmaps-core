@@ -73,11 +73,11 @@ internal object MapTextPlatform {
      * once (AImageDecoder) and crops, so no Kotlin region decode per icon. Null = unusable size (same rule as raster). */
     @JvmStatic fun artworkSource(font: Int,kind: Int): String? {
         worker();require(kind==1||kind==2)
-        val m=if(kind==1) CoreArtwork.measure(font) else CoreShields.measure(font)
+        if(kind==2) return CoreShields.roadSource(font)
+        val m=CoreArtwork.measure(font)
         val w=m[3].toInt();val h=m[4].toInt()
         if(w<=0||h<=0||w>1022||h>1022) return null
-        val r=if(kind==1) CoreArtwork.source(font) else CoreShields.source(font)
-        return "$r ${m[0]} ${m[1]} ${m[2]}"
+        return "${CoreArtwork.source(font)} ${m[0]} ${m[1]} ${m[2]}"
     }
     /** Separate immutable Apple artwork. Invocation: tile-worker artwork miss.
      * Contract: WORD header/cuts then straight RGBA; no text pixels. Verification: Actions asset/crop gate. */

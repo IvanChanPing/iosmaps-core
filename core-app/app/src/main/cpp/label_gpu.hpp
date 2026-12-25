@@ -69,7 +69,11 @@ public:
     // renderer before prepare() on a layout frame. Line (road) labels keep their path: iOS's base LabelFeature path
     // 0x1b6a59b58 does no elevation sampling.
     struct Elevation { TileKey key; std::shared_ptr<const ElevationRaster> raster; };
-    void setElevation(std::vector<Elevation> tiles,float lift){elevation_=std::move(tiles);elevationLift_=lift;}
+    void setElevation(std::vector<Elevation> tiles,float lift,double zero){elevation_=std::move(tiles);elevationLift_=lift;elevationZero_=zero;}
+    // Metres everything raised is lowered by in the picture being drawn (VkRenderer::streetZero * G); label heights are kept without it.
+    void setGroundZero(double metres,bool raised){groundZero_=metres;groundRaised_=raised;}
+    // Height a label is drawn at. h 0 = laid out while the ground was flat: it lies on the streets until it is laid out anew.
+    static double overZero(double h,double zero,bool raised){return raised&&h!=0?h-zero:0;}
     void presented(); // called only after successful vkQueuePresentKHR, emits first-visible tile cost receipts
     // Purpose: Android onTrimMemory (memory list item 2). Invocation: VkRenderer::trimMemory after vkDeviceWaitIdle.
     // Contract: drops every label unit, glyph cell, atlas region and atlas page image (descriptor sets stay for reuse).
@@ -112,7 +116,7 @@ private:
     std::vector<std::weak_ptr<const LabelData>> candidateTexts_; // expires on source removal; prevents allocator-address reuse
     CameraState camera_;
     bool globeOn_=false;globe::View globeView_{};
-    std::vector<Elevation> elevation_;float elevationLift_=0;
+    std::vector<Elevation> elevation_;float elevationLift_=0;double elevationZero_=0,groundZero_=0;bool groundRaised_=false;   // zero: metres that are drawn at height 0
     // Item 7 (owner 2026-12-21 "label setup on the drawing thread"; phone: VkLabels::prepare >4 ms in 60-70% of seconds,
     // worst 22 ms): layout runs on layoutThread_ from a LayoutJob snapshot; prepare() only submits jobs and commits results.
     struct LayoutQuad { float x[4],y[4],u0,u1,v0,v1;const Word* image;float edge; };
@@ -121,7 +125,7 @@ private:
         float anchorX=0,anchorY=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{};RoadEnds ends;std::vector<LabelTap::Badge> badges;std::vector<LayoutQuad> quads;
         std::shared_ptr<const LabelData> text; };
     struct LayoutJob { std::uint64_t frame=0,generation=0;std::vector<Tile> tiles;CameraState camera;bool globeOn=false;globe::View globeView{};
-        std::vector<Elevation> elevation;float elevationLift=0;bool hideIcons=false;std::uint64_t hidePlace=0;ShownFloors floors; };
+        std::vector<Elevation> elevation;float elevationLift=0;double elevationZero=0;bool hideIcons=false;std::uint64_t hidePlace=0;ShownFloors floors; };
     struct LayoutResult { std::uint64_t generation=0;CameraState camera;std::vector<PlannedUnit> units;
         std::vector<std::shared_ptr<GlyphCell>> held;std::size_t pending=0,alternates=0;bool again=false;double ms=0; };   // again: lay out once more, some names wait for the zoom to rest
     // Street names keep their place on the ground (owner 2026-12-24 "Loo at park av"): the last place of every name on screen (world 0..1),
@@ -144,7 +148,7 @@ private:
     std::uint64_t layoutGeneration_=0,candidateGeneration_=~std::uint64_t{0};   // candidate order below is worker-owned
     mutable std::mutex glyphMutex_;   // glyphs_ is used by the worker (layout) and this thread (touch/finishFrame/trim)
     float groundLiftPx(const Tile& t,LabelPoint p,const LayoutJob& job)const;   // logical px a point label rises by (0 = no raster / flat)
-    float groundMetres(const Tile& t,LabelPoint p,const std::vector<Elevation>& elevation)const;   // ground metres under a label point (0 = no raster)
+    float groundMetres(const Tile& t,LabelPoint p,const std::vector<Elevation>& elevation,float none=0)const;   // ground metres under a label point (0 = no raster)
     FrameClock* clock_=nullptr;FadeTotals* totals_=nullptr;
     std::uint32_t memoryType(std::uint32_t,VkMemoryPropertyFlags);
     bool makeBuffer(Buffer&,VkDeviceSize,VkBufferUsageFlags,const void*,std::string&);

@@ -237,7 +237,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
     // collision, glyph requests) runs on layoutThread_ from a snapshot; this thread only commits finished results (atlas
     // uploads, quad slots, fades). Placed names keep their own layout camera, so draw() moves them with the map meanwhile.
     if(layoutChanged){auto job=std::make_unique<LayoutJob>();job->frame=frame;job->tiles=tiles;job->camera=camera;
-        job->globeOn=globeOn_;job->globeView=globeView_;job->elevation=elevation_;job->elevationLift=elevationLift_;job->hideIcons=hideIcons_;job->hidePlace=hidePlace_;job->floors=floors_;
+        job->globeOn=globeOn_;job->globeView=globeView_;job->elevation=elevation_;job->elevationLift=elevationLift_;job->elevationZero=elevationZero_;job->hideIcons=hideIcons_;job->hidePlace=hidePlace_;job->floors=floors_;
         // MeshStyle.text is replaced on this thread when new text arrives; the worker reads this frame's pointers only.
         for(auto& t:job->tiles){t.text=t.style->text;if(t.globe)t.globe=&job->globeView;}
         {std::lock_guard<std::mutex> lock(layoutMutex_);job->generation=layoutGeneration_;nextJob_=std::move(job);}
@@ -307,6 +307,8 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     // not placed for 60 layouts. Among equally ranked pieces of that street the one nearest to that place goes first.
     // Been/Daiches/Yap 2006: a name's place changes continuously; MapLibre CrossTileSymbolIndex: same text, same spot = same name.
     constexpr double pi=3.14159265358979323846;
+    const double zeroH=job.elevationZero*job.elevationLift;
+    const auto over=[&](double h){return overZero(h,zeroH,job.elevationLift>0);};
     const auto latOf=[](double y){return 2*std::atan(std::exp(pi*(1-2*y)))-pi/2;};
     const auto worldOf=[](const Tile& t,double qx,double qy){const double n=std::ldexp(1.0,t.source.z);
         return std::array<double,2>{(t.source.x+qx/32767.0*t.quant[0]+t.quant[2])/n,(t.source.y+1-(qy/32767.0*t.quant[1]+t.quant[3]))/n};};
@@ -315,7 +317,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     if(std::abs(camera.zoom-layoutZoom_)>1e-4){layoutZoom_=camera.zoom;zoomMoved_=time;}
     const bool zoomRests=std::chrono::duration<double>(time-zoomMoved_).count()>=kZoomRest;
     for(auto* keeps:{&roadKeeps_,&pointKeeps_,&signKeeps_})for(auto it=keeps->begin();it!=keeps->end();){auto& k=it->second;bool on=true;
-        if(job.globeOn)globe::project(job.globeView,latOf(k.y),2*pi*k.x-pi,k.h,k.px,k.py,on);
+        if(job.globeOn)globe::project(job.globeView,latOf(k.y),2*pi*k.x-pi,over(k.h),k.px,k.py,on);
         else{k.px=float((k.x-camera.cx)*camera.pixelsPerWorld()+width/2.);k.py=float((k.y-camera.cy)*camera.pixelsPerWorld()*camera.groundCos()+height/2.);}
         on=on&&k.px>=0&&k.py>=0&&k.px<float(width)&&k.py<float(height)&&(keeps==&roadKeeps_||layoutCount_-k.layout<=2);
         if(on)++it;else it=keeps->erase(it);}
@@ -369,9 +371,9 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     std::vector<float> spots;
     std::unordered_map<std::string,std::vector<std::array<float,2>>> namePlaces;   // where a street's name already is on this picture
     // The signs of one road stand in a row along it, kSignGap apart, all of them or none (MultipleShieldLabelPart::placeShieldsOnPath 0x1b67bb6e4).
-    // MEASURED on an iPhone picture (sim-art/live-20261221/ios_nyc_city_shields.jpg): gap 15 points, signs 18/21 of our drawings, which are Apple's
-    // size 4; Apple's next smaller size is 3 (table 0x1b7739d30 of LabelStyle::shieldIcon 0x1b68ed31c).
-    constexpr float kSignGap=15,kSignSize=18.f/21;
+    // MEASURED on an iPhone picture (sim-art/live-20261221/ios_nyc_city_shields.jpg): gap 15 points, signs 18 points high = Apple's
+    // drawings of size 3 (table 0x1b7739d30 of LabelStyle::shieldIcon 0x1b68ed31c), which road-signs.webp holds.
+    constexpr float kSignGap=15;
     struct SignPlan { std::size_t first=0;std::vector<std::array<float,2>> at;std::string identity;bool stays=false; };
     std::map<std::pair<std::size_t,std::size_t>,SignPlan> signPlans;std::set<std::string> signsShown;
     // Every street once in the order of rank; then further places for the names that found one.
@@ -399,10 +401,10 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         bool hidden=false;double firstLat=0,firstLon=0;
         // Terrain-on in the 3D-button view (globe-near, owner 2026-12-21): a point label / pin is projected at its ground
         // metres * G (elevationLift_ = G there) above WGS84, like the raised street ground under it.
-        const double groundH=source.point&&t.globe&&job.elevationLift>0?double(groundMetres(t,t.style->labelPoints[source.path.start],job.elevation))*job.elevationLift:0.0;
+        const double groundH=source.point&&t.globe&&job.elevationLift>0?double(groundMetres(t,t.style->labelPoints[source.path.start],job.elevation,float(job.elevationZero)))*job.elevationLift:0.0;
         // Street names rise with their street, point by point (owner 2026-12-25 "Centr Park w not pin": at sea level they slid off it in 3D).
         const bool raisedRoad=!source.point&&t.globe&&job.elevationLift>0;
-        const auto roadH=[&](LabelPoint p){return raisedRoad?double(groundMetres(t,p,job.elevation))*job.elevationLift:0.0;};
+        const auto roadH=[&](LabelPoint p){return raisedRoad?double(groundMetres(t,p,job.elevation,float(job.elevationZero)))*job.elevationLift:0.0;};
         for(unsigned j=0;j<source.path.count;++j){const auto p=t.style->labelPoints[source.path.start+j];
             if(t.globe){
                 // Globe (GLOBE_SPEC L239, VectorKit 0x1b70ca0e4): tile point (tile units, y up = north) -> Mercator ->
@@ -414,7 +416,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 float px=0,py=0;bool visible=false;
                 const double lat=2*std::atan(std::exp(pi*(1-2*Y)))-pi/2,lon=2*pi*X-pi;
                 if(j==0){firstLat=lat;firstLon=lon;}
-                globe::project(*t.globe,lat,lon,raisedRoad?roadH(p):groundH,px,py,visible);
+                globe::project(*t.globe,lat,lon,over(raisedRoad?roadH(p):groundH),px,py,visible);
                 if(!visible){hidden=true;break;}
                 path.push_back({px,py});continue;}
             path.push_back({((p.x/32767.f*t.quant[0]+t.quant[2])*t.transform[0]+t.transform[2]+1)*width/2,
@@ -459,9 +461,9 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                     const double f=len>0?std::clamp(left/len,0.f,1.f):0;const auto a=t.style->labelPoints[source.path.start+i-1],b=t.style->labelPoints[source.path.start+i];
                     const auto w=worldOf(t,a.x+(double(b.x)-a.x)*f,a.y+(double(b.y)-a.y)*f);return std::array<double,3>{w[0],w[1],roadH(a)};};
                 if(planned.globe){const auto at=ground(cx,cy);float px=0,py=0;bool on=false;planned.lat=latOf(at[1]);planned.lon=2*pi*at[0]-pi;planned.h=at[2];
-                    globe::project(*t.globe,planned.lat,planned.lon,planned.h,px,py,on);planned.offX=cx-px;planned.offY=cy-py;
+                    globe::project(*t.globe,planned.lat,planned.lon,over(planned.h),px,py,on);planned.offX=cx-px;planned.offY=cy-py;
                     float ex[2],ey[2];for(int e=0;e<2;++e){const auto w=ground(e?front[0]:back[0],e?front[1]:back[1]);
-                        planned.ends.lat[e]=latOf(w[1]);planned.ends.lon[e]=2*pi*w[0]-pi;globe::project(*t.globe,planned.ends.lat[e],planned.ends.lon[e],planned.h,ex[e],ey[e],on);}
+                        planned.ends.lat[e]=latOf(w[1]);planned.ends.lon[e]=2*pi*w[0]-pi;globe::project(*t.globe,planned.ends.lat[e],planned.ends.lon[e],over(planned.h),ex[e],ey[e],on);}
                     planned.ends.set=std::hypot(ex[1]-ex[0],ey[1]-ey[0])>1;planned.ends.angle=std::atan2(ey[1]-ey[0],ex[1]-ex[0]);}
                 out.units.push_back(std::move(planned));}
             continue;}
@@ -494,7 +496,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         const Word* const town=!artwork&&source.point&&ready.ranks?(job.hidePlace&&ready.ranks->greyDot[zoom]?ready.ranks->greyDot:ready.ranks->dot)[zoom].get():nullptr;if(town)artwork=town;   // the dot of a town, under its name's rules
         if(source.sign&&ready.signs.empty())continue;
         float anchorX=path[0][0],anchorY=path[0][1];
-        const float art=source.isShield?density*kSignSize:density;   // pixels per point of the drawing and what is written on it
+        const float art=density;   // pixels per point of the drawing and what is written on it
         const SignPlan* sign=nullptr;
         if(source.isShield){const auto& labels=t.style->labels;const auto same=[&](std::size_t i){return labels[i].isShield&&labels[i].path.start==source.path.start&&labels[i].path.count==source.path.count;};
             std::size_t first=candidate.index,last=candidate.index+1;while(first&&same(first-1))--first;while(last<labels.size()&&same(last))++last;
@@ -604,7 +606,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             float originX=anchorX-run->advance*scale/2;
             float baselineY=anchorY+(run->baseline-run->lineHeight*.5f)*scale;
             if(source.isShield){originX+=ready.captionOffset[0]*art;
-                if(ready.captionOffset[1]>0&&artwork){const float half=artwork->height*art/4;
+                if(ready.captionOffset[1]>0&&artwork){const float half=artwork->height*art/(2*artwork->raster);
                     baselineY=anchorY+std::clamp(ready.captionOffset[1]*art-half,-half+run->baseline*scale,half-(run->lineHeight-run->baseline)*scale);}}
             // A station sign with its name beside it and the badges of its lines under the name (iOS TransitNodeLabelFeature). Measured on a
             // simulator picture (evidence-transit simrc-9012): name 3 points from the sign's edge, badges 2 apart, 2.75 under the name; the row
@@ -744,10 +746,10 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             const auto at=ground(anchorX,anchorY);
             if(planned.globe&&path.size()>1){float px=0,py=0;bool on=false;
                 planned.lat=latOf(at[1]);planned.lon=2*pi*at[0]-pi;planned.h=at[2];
-                globe::project(*t.globe,planned.lat,planned.lon,planned.h,px,py,on);planned.offX=anchorX-px;planned.offY=anchorY-py;
+                globe::project(*t.globe,planned.lat,planned.lon,over(planned.h),px,py,on);planned.offX=anchorX-px;planned.offY=anchorY-py;
                 if(road&&letters.size()>1){float ex[2],ey[2];
                     for(int e=0;e<2;++e){const auto& l=e?letters.back():letters.front();const auto w=ground(l.x,l.y);
-                        planned.ends.lat[e]=latOf(w[1]);planned.ends.lon[e]=2*pi*w[0]-pi;globe::project(*t.globe,planned.ends.lat[e],planned.ends.lon[e],planned.h,ex[e],ey[e],on);}
+                        planned.ends.lat[e]=latOf(w[1]);planned.ends.lon[e]=2*pi*w[0]-pi;globe::project(*t.globe,planned.ends.lat[e],planned.ends.lon[e],over(planned.h),ex[e],ey[e],on);}
                     planned.ends.set=std::hypot(ex[1]-ex[0],ey[1]-ey[0])>1;planned.ends.angle=std::atan2(ey[1]-ey[0],ex[1]-ex[0]);}}
             // A name that stayed keeps the very same ground point: taking it from the picture again adds a little error at every layout.
             if(road&&path.size()>1){const auto spot=goesOn?std::array<double,3>{keep->x,keep->y,keep->h}:ground(middle[0],middle[1]);
@@ -852,7 +854,7 @@ float VkLabels::groundLiftPx(const Tile& t,LabelPoint p,const LayoutJob& job)con
 }
 // Ground metres under a label point (finest elevation raster containing it, bilinear); 0 without a raster. Shared by the
 // flat 3D-switch view (groundLiftPx) and the 3D-button view (globe::project height).
-float VkLabels::groundMetres(const Tile& t,LabelPoint p,const std::vector<Elevation>& elevation)const{
+float VkLabels::groundMetres(const Tile& t,LabelPoint p,const std::vector<Elevation>& elevation,float none)const{
     const double n=std::ldexp(1.0,t.source.z);
     const double u=p.x/32767.0*t.quant[0]+t.quant[2],v=p.y/32767.0*t.quant[1]+t.quant[3];
     const double X=(t.source.x+u)/n,Y=(t.source.y+1-v)/n;
@@ -862,7 +864,7 @@ float VkLabels::groundMetres(const Tile& t,LabelPoint p,const std::vector<Elevat
         if(lu<0||lu>1||lv<0||lv>1)continue;
         best=e.raster.get();bestZ=e.key.z;bu=float(lu);bv=float(lv);}
     float metres=0;
-    if(!best||!best->metresAt(bu,bv,metres))return 0;
+    if(!best||!best->metresAt(bu,bv,metres))return none;
     return metres;
 }
 std::vector<LabelTap> VkLabels::taps()const{
@@ -903,11 +905,11 @@ void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],St
             // Globe: re-project the label's own latitude/longitude through this frame's globe view (flat camera deltas
             // are wrong on a sphere); behind the horizon or after leaving the globe it is not drawn.
             if(!globeOn_)continue;
-            float px=0,py=0;bool visible=false;globe::project(globeView_,unit.lat,unit.lon,unit.h,px,py,visible);
+            float px=0,py=0;bool visible=false;globe::project(globeView_,unit.lat,unit.lon,overZero(unit.h,groundZero_,groundRaised_),px,py,visible);
             if(!visible)continue;
             anchorX=px+unit.offX;anchorY=py+unit.offY;
             if(unit.ends.set){float ex[2],ey[2];bool on=false;
-                for(int e=0;e<2;++e)globe::project(globeView_,unit.ends.lat[e],unit.ends.lon[e],unit.h,ex[e],ey[e],on);
+                for(int e=0;e<2;++e)globe::project(globeView_,unit.ends.lat[e],unit.ends.lon[e],overZero(unit.h,groundZero_,groundRaised_),ex[e],ey[e],on);
                 const float dx=ex[1]-ex[0],dy=ey[1]-ey[0];
                 if(std::isfinite(dx)&&std::isfinite(dy)&&std::hypot(dx,dy)>1)turn=std::remainder(std::atan2(dy,dx)-unit.ends.angle,2*3.14159265f);
                 if(std::abs(turn)<1e-4f)turn=0;}
