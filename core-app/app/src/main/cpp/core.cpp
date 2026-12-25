@@ -17,6 +17,7 @@
 #include "saved_versions.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
+#include "house_numbers.hpp"
 #include "net.hpp"
 #include "scene.hpp"
 #include "style.hpp"
@@ -82,7 +83,7 @@ constexpr std::size_t kRawStoreLimit = 512;
 constexpr int kLocalThreads = 2;
 constexpr std::uint64_t kDiskBudget = 256ull << 20;
 constexpr double kUploadBudgetMs = 6.0;
-constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20, 4u << 20, 40u << 20, 12u << 20, 24u << 20}; // base,roads,detail,buildings,points,geolines (OURS: 4 MB),droads (= roads),traffic (OURS),transit (OURS); shared artwork lives in text budget
+constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20, 4u << 20, 40u << 20, 12u << 20, 24u << 20, 2u << 20}; // base,roads,detail,buildings,points,geolines (OURS: 4 MB),droads (= roads),traffic (OURS),transit (OURS),numbers (OURS, almost empty); shared artwork lives in text budget
 
 using Clock = std::chrono::steady_clock;
 double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -197,6 +198,12 @@ int transitShownZoom = 0;                                  // under mutex: their
 constexpr int kLookKeys = VkRenderer::kLookKeys;
 int currentLook() { return transitOn.load() ? kLookTransit : navLook.load() && navColours.load() ? kLookNav : kLookBrowse; }
 int lookKey(int zoom) { return zoom + kLookKeys * currentLook(); }
+void numbersWorker();              // house numbers (layer 9), defined after transitWorker; started by load(), idle until zoomed in
+constexpr std::uint8_t kNumberLayer = 9;
+constexpr auto kNumberRetry = std::chrono::seconds(60);    // OURS: pause after a failed tile of house numbers
+std::vector<Job> numberJobs;                               // under mutex, like netJobs
+// Apple shows its number style from label zoom 16. Not on a trip and not on the transit map: there they would only be in the way (OURS).
+bool numbersOn(const CameraState& cam) { return labelZoom(cam.zoom + cam.zoomShift) >= 16 && !navLook.load() && !transitOn.load(); }
 struct TransitJob { Job job; std::vector<transit::Ground> ground; std::uint64_t line; };
 std::vector<TransitJob> transitJobs;                       // under mutex
 Clock::time_point trafficDue = Clock::time_point::max();   // under mutex: the next visible traffic tile that needs new speeds
@@ -394,7 +401,7 @@ const char* layerName(std::uint8_t layer) { return kMeshLayerNames[layer]; }
 // Invocation: workers, meshPath and render demand. Contract: layer IDs are the fixed MeshStyle kinds; optional detail
 // has empty coverage when absent. Verification: Actions requests, per-layer disk reuse and detail tour counters.
 const apple::Tileset& tilesetFor(const apple::Manifest& svc, std::uint8_t layer) {
-    return layer == 0 ? svc.base : layer == 1 ? svc.roads : layer == 2 ? svc.detail : layer == 3 ? svc.buildings :
+    return layer == 0 ? svc.base : layer == 1 ? svc.roads : layer == 2 ? svc.detail : layer == 3 || layer == kNumberLayer ? svc.buildings :
            layer == 4 ? svc.pois : layer == kTrafficLayer ? svc.skeleton : layer == kTransitLayer ? svc.transit : svc.geolines;
 }
 std::string tileName(const TileId& id) {
@@ -497,6 +504,7 @@ std::string builtPath(const TileId& id, const apple::Manifest& svc, bool cityGro
     if (id.layer == 3) key += ":buildings-v6-own-colours";   // v6 (2026-12-25): own colour and material slot per corner; v5: LDMK extension (ch147 landmarks)
     if (id.layer == 4) key += ":poi-points-v1";
     if (id.layer == 5) key += ":geolines-v1";
+    if (id.layer == kNumberLayer) key += ":numbers-v1";
     if (id.layer == 6) key += ":droads-v3";   // style-66 roads + heights + distance along the line (v2) + labels (kind 6), signs joined (v3)
     char name[128];
     std::snprintf(name, sizeof name, "/%s-%d-%u-%u-%016llx.imc", layerName(id.layer), id.key.z, id.key.x, id.key.y,
@@ -1284,6 +1292,7 @@ void load() {
         std::thread(landmarkWorker).detach(); // 3D landmarks (item 13), idle until a tilted frame places a landmark
         for (int i = 0; i < 2; ++i) std::thread(trafficWorker).detach();   // own threads: a slow traffic answer never delays the map
         for (int i = 0; i < 2; ++i) std::thread(transitWorker).detach();
+        std::thread(numbersWorker).detach();
         std::thread(satelliteWorker).detach(); // satellite mode imagery: two fetch/decode workers (OURS; old app used 4)
         std::thread(satelliteWorker).detach();
         diag::log("tile workers started count=%d local=%d disk cache=%s", kFetchThreads, kLocalThreads,
@@ -1651,6 +1660,80 @@ void transitWorker() {
         changed.notify_all();
     }
 }
+// ---- house numbers (owner 2026-12-25) ------------------------------------------------------------------------------------
+// One building tile: the saved numbers, or the buildings of Apple's tile and Apple's address lookup for them (house_numbers.hpp).
+void numbersWorker() {
+    pthread_setname_np(pthread_self(), "core-numbers");
+    for (;;) {
+        TileId id;
+        std::shared_ptr<const apple::Manifest> svc;
+        std::shared_ptr<const style::Sheet> styles;
+        {
+            std::unique_lock<std::mutex> l(mutex);
+            changed.wait(l, [] { return !numberJobs.empty() && service && sheet && !manifestRefreshWanted; });
+            const auto next = takeBestJob(numberJobs, dropStale, rankOf);
+            if (!next) continue;
+            id = next->id; svc = service; styles = sheet;
+        }
+        const auto unwanted = [id] {
+            std::lock_guard<std::mutex> l(mutex);
+            const auto it = store.find(id);
+            return id.revision != serviceRevision || it == store.end() || it->second.lastWanted + 2 < renderFrame;
+        };
+        const auto fail = [&](bool failed) {
+            std::lock_guard<std::mutex> l(mutex);
+            Entry& e = store[id];
+            e.work = Work::None; e.failed = failed; e.dueAt = Clock::now() + kNumberRetry; dirty = true;
+        };
+        const auto t0 = Clock::now();
+        try {
+            const std::string path = builtPath(id, *svc, false);
+            std::vector<numbers::Spot> spots;
+            const bool saved = !path.empty() && numbers::load(readWholeFile(path), spots);
+            std::size_t asked = 0;
+            if (!saved) {
+                char what[64];
+                std::snprintf(what, sizeof what, "numbers %d/%u/%u", id.key.z, id.key.x, id.key.y);
+                const auto request = apple::tileRequest(svc->buildings, id.key.z, int(id.key.x), int(id.key.y));
+                const auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, unwanted);
+                if (r.cancelled) { fail(false); changed.notify_all(); continue; }
+                if (r.status != 200) {
+                    if (refusedStatus(r.status)) { std::lock_guard<std::mutex> l(mutex); manifestRefreshWanted = true; }
+                    fail(true); changed.notify_all(); continue;
+                }
+                const auto chapter = readTileChapter(r.body.data(), r.body.size(), 142);
+                const auto middles = chapter.empty() ? std::vector<std::array<float, 2>>{} : numbers::buildings(iosmaps::building_topology(chapter.data(), chapter.size()), id.key);
+                asked = middles.size();
+                bool stopped = false;
+                const bool ok = numbers::find(middles, id.key, [&](const std::string& body) -> std::vector<std::uint8_t> {
+                    if (unwanted()) { stopped = true; return {}; }
+                    admit(what, 1);   // waits while the app is in the background
+                    auto a = net::post("https://gsp-ssl.ls.apple.com/dispatcher.arpc", body, {{"User-Agent", "geod/1 CFNetwork/3826.400.120 Darwin/25.1.0"}, {"Content-Type", "application/x-www-form-urlencoded"}});
+                    if (a.status != 200) { diag::log("%s address lookup HTTP %ld %s", what, a.status, a.error.c_str()); return {}; }
+                    return std::move(a.body);
+                }, spots);
+                if (!ok) {
+                    if (!stopped) diag::log("%s address lookup failed, %zu buildings", what, asked);
+                    fail(!stopped); changed.notify_all(); continue;
+                }
+                writeWholeFile(path, numbers::save(spots));
+            }
+            auto mesh = std::make_shared<TileMesh>(numbers::build(spots, styles));
+            const int zoom = [] { const CameraState s = camera.snapshot(); return styleZoom(s.zoom + s.zoomShift); }();
+            auto styled = styleMesh(*mesh->style, zoom);
+            diag::log("numbers tile %d/%u/%u saved=%d buildings=%zu numbers=%zu labels=%zu ms=%.0f", id.key.z, id.key.x, id.key.y, saved ? 1 : 0, asked, spots.size(),
+                      mesh->style->labels.size(), msSince(t0));
+            std::lock_guard<std::mutex> l(mutex);
+            auto style = mesh->style;
+            built.push_back({id, Work::Build, std::move(mesh), std::move(style), zoom, std::move(styled.batches), true});
+            dirty = true;
+        } catch (const std::exception& ex) {
+            diag::log("ERROR numbers %d/%u/%u: %s", id.key.z, id.key.x, id.key.y, ex.what());
+            fail(true);
+        }
+        changed.notify_all();
+    }
+}
 bool daVinciRoads(const apple::Manifest& svc,const TileKey& cell,const CameraState& cam,bool globe){
     if(globe||sourceKeys(svc.detail,2,cell,cam).empty()||sourceKeys(svc.geolines,6,cell,cam).empty())return false;
     if(svc.detailCoverage.endpoint.empty())return true;   // manifest without style 61: older tile-presence rule
@@ -1671,7 +1754,7 @@ void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& r
     const auto planWith=[&](bool dv){
         for(std::uint8_t layer=0;layer<kMeshLayers;++layer){
             wanted[layer].clear();
-            if((layer!=5||sphere)&&(layer!=kTrafficLayer||trafficOn.load())&&(layer!=kTransitLayer||transitOn.load())&&(layer==1?!dv:layer==6?dv:true))
+            if((layer!=5||sphere)&&(layer!=kTrafficLayer||trafficOn.load())&&(layer!=kTransitLayer||transitOn.load())&&(layer!=kNumberLayer||numbersOn(cam))&&(layer==1?!dv:layer==6?dv:true))
                 wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
         }
         CoverageMask required;required.set(0);required.set(dv?6:1);
@@ -2249,7 +2332,7 @@ void renderLoop() {
                     diag::log("coverage base pct=%.4f roads pct=%.4f lost still px=%.3f revision=%llu pending=%zu touch=%d idle=1",
                               coveragePct[0], coveragePct[1], lostPixels, static_cast<unsigned long long>(committedRevision),
                               lastPending, touching.load() ? 1 : 0);
-                if ((trafficOn.load() || transitOn.load()) && Clock::now() >= trafficDue) { trafficDue = Clock::time_point::max(); dirty = true; }   // plan a frame: it asks for new speeds
+                if (Clock::now() >= trafficDue) { trafficDue = Clock::time_point::max(); dirty = true; }   // plan a frame: it asks for new speeds
                 continue;
             }
             newWindow = pendingWindow; pendingWindow = nullptr;
@@ -2857,6 +2940,7 @@ void renderLoop() {
                 if (layer == 5 && !(globeOn && globeSplined)) continue;   // globe latitude lines: only the real globe draws them, not the turned or tilted map
                 if (layer == kTrafficLayer && !trafficOn.load()) continue;
                 if (layer == kTransitLayer && !transitOn.load()) continue;
+                if (layer == kNumberLayer && !numbersOn(cam)) continue;
                 const apple::Tileset& set = tilesetFor(*svc, layer);
                 for (std::size_t c = 0; c < data.size(); ++c) {
                     const auto& k = data[c];
@@ -2980,6 +3064,10 @@ void renderLoop() {
                             queued = true;
                         } else trafficDue = std::min(trafficDue, e.dueAt);
                     }
+                    if (layer == kNumberLayer && e.work == Work::None && !onGpu) {
+                        if (e.failed && trafficNow < e.dueAt) trafficDue = std::min(trafficDue, e.dueAt);
+                        else { e.work = Work::Fetch; e.failed = false; numberJobs.push_back({id, Work::Fetch, -1, nullptr}); queued = true; }
+                    }
                     if (layer == kTransitLayer && e.work == Work::None) {   // first load, retry after a failure, more ground height known
                         std::vector<transit::Ground> known;
                         bool more = false;
@@ -3016,7 +3104,7 @@ void renderLoop() {
                                 }
                                 break;
                             }
-                    } else if (layer != kTrafficLayer && layer != kTransitLayer && e.work == Work::None && !e.failed) {
+                    } else if (layer != kTrafficLayer && layer != kTransitLayer && layer != kNumberLayer && e.work == Work::None && !e.failed) {
                         if (e.raw) { e.work = Work::Build; localJobs.push_back({id, Work::Build, -1, nullptr}); }
                         else if (!e.diskMiss && !cacheDir.empty()) { e.work = Work::Load; localJobs.push_back({id, Work::Load, -1, nullptr}); }
                         else { e.work = Work::Fetch; netJobs.push_back({id, Work::Fetch, -1, nullptr}); }

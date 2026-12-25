@@ -241,7 +241,7 @@ internal class LabelAppearanceBook(assets: AssetManager) {
             if ((present and 4) != 0) heights[z] = profileHeight[profile]
         }
         fun sequence(id: Int) { val row = sequences[id]; for(z in 0..23) overlay(row[z], z) }
-        if (type == 190 && !poi) { for(z in 0..23) overlay(small,z) }
+        if (type == 190 && !poi && !matched) { for(z in 0..23) overlay(small,z) }
         else if (style in 0 until styleCount) {
             sequence(bases[style])
             for (id in flattened[style]) {

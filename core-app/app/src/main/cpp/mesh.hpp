@@ -39,10 +39,11 @@ struct LabelData;
 // heights), used instead of layer 1 (style 20) in flat-map cells where street detail is demanded (core.cpp daVinciRoads).
 // 7 = traffic: Apple's live speeds on the roads (traffic.hpp), only while the Traffic switch is on; never saved to disk.
 // 8 = transit: train and bus lines (transit.hpp), only in Map Modes > Transit; never saved to disk.
-inline constexpr std::size_t kMeshLayers = 9;
+// 9 = numbers: house numbers (house_numbers.hpp), zoomed in only; saved in a file of its own kind.
+inline constexpr std::size_t kMeshLayers = 10;
 /// The kind a layer's tiles carry on disk (readMesh refuses any other): latitude lines (5) are built and stored as roads (buildGeoLineMesh).
 inline constexpr std::uint8_t diskKind(std::uint8_t layer) { return layer == 5 ? 1 : layer; }
-inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic", "transit"};
+inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic", "transit", "numbers"};
 struct MeshVertex { std::int16_t x, y, nx, ny; };
 static_assert(sizeof(MeshVertex) == 8, "8-byte vertex");
 

@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 12:41 — House numbers: zoomed in close, buildings show their number. They come from Apple's own address lookup and are saved, so each area is asked only once.
 - 2026-12-25 12:24 — On high ground (mountains, plateaus) the map now loads the pieces at the edges of a tilted view that it used to miss.
 - 2026-12-25 12:23 — Town, street and place names now appear at the same zoom and in the same size as on the iPhone. They came one step too early, which made the map too full.
 - 2026-12-25 12:23 — While a place is open, the names of towns and areas around it turn grey, like on the iPhone.

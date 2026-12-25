@@ -160,7 +160,7 @@ file(WRITE "${IOSMAPS_SHADER_OUT}/sky20grey.rgba.inc" "${IOSMAPS_SKYGREY_BYTES}"
 set(IOSMAPS_RENDERER "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../renderer-core")
 add_library(iosmapscore SHARED
     core_jni.cpp core.cpp camera.cpp globe.cpp diag.cpp net.cpp vmp4.cpp elevation_raster.cpp scene.cpp mesh.cpp solid_mesh.cpp vk_renderer.cpp vertex_pool.cpp apple_tiles.cpp style.cpp text_engine.cpp label_gpu.cpp ground.cpp ground_gpu.cpp landmark.cpp landmark_gpu.cpp satellite.cpp sat_gpu.cpp flyover.cpp flyover_gpu.cpp marks_gpu.cpp glass_gpu.cpp
-    apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp nav_engine.cpp nav_matcher.cpp nav_session.cpp nav_camera.cpp road_decal.cpp route_drape.cpp traffic.cpp transit.cpp puck.cpp
+    apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp nav_engine.cpp nav_matcher.cpp nav_session.cpp nav_camera.cpp road_decal.cpp route_drape.cpp traffic.cpp transit.cpp puck.cpp house_numbers.cpp
     third_party/libtess2/Source/bucketalloc.c third_party/libtess2/Source/dict.c third_party/libtess2/Source/geom.c
     third_party/libtess2/Source/mesh.c third_party/libtess2/Source/priorityq.c third_party/libtess2/Source/sweep.c third_party/libtess2/Source/tess.c
     third_party/volk/volk.c third_party/meshoptimizer/indexgenerator.cpp third_party/meshoptimizer/allocator.cpp

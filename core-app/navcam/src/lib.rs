@@ -17,6 +17,7 @@
 #![allow(clippy::too_many_arguments)]
 pub mod alerts;
 mod drape;
+pub mod house_numbers;
 pub mod outline;
 mod table;
 pub mod puck;
