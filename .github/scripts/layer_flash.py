@@ -55,13 +55,20 @@ def tap_label(label, prefix=False, optional=False, dismiss=False, dialog_title=N
     UpdateDialog documents Back as dismissing the offer without installing it.
     dialog_title gates the system Close app action on the observed launcher
     title, Android package and aerr_close ID; target-app ANRs remain failures.
+    Required selectors use UiAutomator's condition wait, matching GestureTest's
+    30s lookup window; retain the resulting XML even when the lookup expires.
     """
     # Keep one UiAutomation connection while the animated map is active. The
     # shell dump command can return without a file after its idle-state wait.
+    if not optional:
+        value = json.dumps(label)
+        predicate = ('starts-with(@text, ' + value + ') or starts-with(@content-desc, ' + value + ')'
+                     if prefix else '@text=' + value + ' or @content-desc=' + value)
+        ui.xpath('//*[' + predicate + ']').wait(timeout=30)
     xml = ui.dump_hierarchy()
     OUT.joinpath('ui-' + str(len(list(OUT.glob('ui-*.xml')))) + '.xml').write_text(xml)
     tree = ET.fromstring(xml)
-    if not any(tree.iter('node')):
+    if tree.find('node') is None:
         raise RuntimeError('UI automation returned an empty hierarchy; XML retained')
     if dialog_title and not any(node.get('package') == 'android' and node.get('text') == dialog_title
                                 for node in tree.iter('node')):
@@ -76,7 +83,7 @@ def tap_label(label, prefix=False, optional=False, dismiss=False, dialog_title=N
                 event('dismiss-update-offer')
                 return True
             x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.attrib['bounds']))
-            adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+            ui.click((x1 + x2) // 2, (y1 + y2) // 2)
             if dialog_title:
                 event('dismiss-launcher-anr')
             return True
