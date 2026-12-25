@@ -41,6 +41,7 @@ object NavTrip {
     const val KEY_SPOKEN_VOICE = "NavSpokenVoice"                     // NavVoice.CHOICES
     const val KEY_TRAFFIC_ALERTS = "NavTrafficAlerts"                // Apple's traffic alerts during a drive (default on)
     const val KEY_NAV_COLORS = "NavColors"                           // Apple's navigation colours on the map during a trip (default on)
+    const val KEY_TRAFFIC = "NavShowTraffic"                         // live traffic on the map during a trip (default on, as iOS: NavigationDisplay setTransportType)
     const val KEY_WAKE_DEVICE = "SpokenDirectionsWakeDevice"
     val VOICE_VOLUMES = floatArrayOf(0.3f, 1.0f, 2.0f)
     private const val SAVE = "nav-trip"

@@ -1572,6 +1572,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         lastFrameZoom_ = frameZoom;
         // Globe ground (item 5): one record per resident ground tile, after the map records (ground_gpu.hpp).
         groundDraw_.clear();
+        landmarkFading_=false;
         landmarkMissing_.clear();   // item 13: rebuilt by this frame's landmark pass
         if (landmarks_) landmarks_->beginFrame(frame_);   // step 5: this frame's tree instance arena
         if (globeOn_ && ground_) for (const auto& k : groundKeys_) {
@@ -1646,6 +1647,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Turned or tilted map without standing buildings (no 3D button): everything lies flat.
         const bool flatTurned=globeNearDraw&&!(buildings3d_&&camera_.tilted());
         const Live* current = nullptr;
+        double viewReachX, viewReachY; viewReach(camera_, viewReachX, viewReachY);   // for PieceBlocks::view
         float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
         float globeTileEastPx = 1.f;   // globe: pixels per tile-x unit there (dash period along tile x)
         // Terrain-on step 4: depth scale for the raised street ground of the current paint stage (0 = no depth written).
@@ -1804,10 +1806,14 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // flat map with heights: there a point is drawn above its own place.
             float box[4]; const auto& blocks = current->tile->blocks; const auto* tf = current->item->transform;
             const double widened = 2 * (std::abs(double(push.line[2])) + std::max(0.0, double(push.extra[1])) + std::abs(double(push.extra[3])));
-            const bool part = !blocks.boxes.empty() && (globeOn_ || !camera_.oblique || push.view[2] == 0) &&
-                PieceBlocks::square(current->item->id.key, current->item->region, current->tile->quant,
-                                    globeOn_ ? widened : widened / (std::abs(double(tf[0])) * w / 2),
-                                    globeOn_ ? widened : widened / (std::abs(double(tf[1])) * h / 2), box);
+            bool part = !blocks.boxes.empty() && (globeOn_ || !camera_.oblique || push.view[2] == 0);
+            if (part) {
+                const double padX = globeOn_ ? widened : widened / (std::abs(double(tf[0])) * w / 2), padY = globeOn_ ? widened : widened / (std::abs(double(tf[1])) * h / 2);
+                part = PieceBlocks::square(current->item->id.key, current->item->region, current->tile->quant, padX, padY, box);
+                // What is off screen stays out too. Not where the ground is raised (a hill stands higher on the screen than its place) or far out on the globe.
+                if (!camera_.oblique && terrainG_ == 0 && camera_.zoom >= 12) part = PieceBlocks::view(current->item->id.key, camera_.cx, camera_.cy, viewReachX, viewReachY,
+                    camera_.pixelsPerWorld(), current->tile->quant, padX, padY, part, box);
+            }
             std::size_t corners = 0;
             const auto& chunks = current->tile->chunks;
             auto c = std::lower_bound(chunks.begin(), chunks.end(), b.first,
@@ -2023,6 +2029,50 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 ++buildingWork[0];
                 if(b.pass==0){use(l);if(drawBatch(b)&&b.kind==DrawBatch::Kind::Fill)++stats.footprints;}
             });
+        }
+        // The specially modelled buildings (style 73, chapter 147) on a flat map: the same models from above (VkLandmarks::drawFlat), under the
+        // streets like every flat building (owner 2026-12-25: their blocks were empty land). Their tiles carry no footprint for them.
+        if(landmarks_&&(flatTurned||(!globeOn_&&!camera_.oblique))){
+            struct Placed{const Live* l;const iosmaps::TreeInstance* t;float opacity;};
+            std::vector<Placed> flat;std::map<TileId,float> shown;   // a tile can stand here in several pieces: its model is drawn once
+            for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3&&!l.tile->landmarks.empty()){
+                const auto [at,first]=shown.try_emplace(l.item->id,l.item->opacity);
+                if(!first){at->second=std::max(at->second,l.item->opacity);continue;}
+                for(const auto& t:l.tile->landmarks)flat.push_back({&l,&t,0});}
+            for(auto& p:flat)p.opacity=shown[p.l->item->id];
+            std::stable_sort(flat.begin(),flat.end(),[](const Placed& a,const Placed& b){return a.t->z<b.t->z;});   // the higher one on top
+            if(!flat.empty())setScissor(full);
+            for(const auto& p:flat){
+                constexpr double pi=3.14159265358979323846,deep=4000;   // metres over the whole depth range, more than any building
+                const auto& t=*p.t;const auto& key=p.l->item->id.key;const double n=std::exp2(key.z),tm=40075016.686/n;
+                const double wy=(key.y+1.0-double(t.y))/n,lat=std::atan(std::sinh(pi*(1-2*wy))),c=std::cos(t.yaw),s=std::sin(t.yaw);
+                float m[16]{};
+                if(!globeOn_){
+                    // The instance scale is tile units per metre at the equator: here a metre is 1/cos(lat) as long.
+                    const float* T=p.l->item->transform;const double x=t.sx/std::cos(lat),y=t.sy/std::cos(lat);
+                    m[0]=float(c*x*T[0]);m[1]=float(s*x*T[1]);m[4]=float(-s*y*T[0]);m[5]=float(c*y*T[1]);
+                    m[12]=float(t.x*T[0]+T[2]);m[13]=float(t.y*T[1]+T[3]);m[10]=float(-t.sz*tm/deep);m[14]=.5f;m[15]=1;
+                    const double reach=std::max(std::hypot(x*T[0],y*T[0]),std::hypot(x*T[1],y*T[1]))*600;   // OURS: no model reaches 600 m from its place
+                    if(std::abs(m[12])>1+reach||std::abs(m[13])>1+reach)continue;
+                }else{
+                    const double lon=2*pi*(key.x+double(t.x))/n-pi;double at[3];globe::ecefFromLatLon(lat,lon,0,at);
+                    const double E[3]={-std::sin(lon),std::cos(lon),0},N[3]={-std::sin(lat)*std::cos(lon),-std::sin(lat)*std::sin(lon),std::cos(lat)};
+                    double M[4][3]{};const double* vp=globeView_.viewProj;
+                    for(int k=0;k<3;++k){M[0][k]=(E[k]*c+N[k]*s)*t.sx*tm;M[1][k]=(-E[k]*s+N[k]*c)*t.sy*tm;M[3][k]=at[k];}
+                    double w0=0;
+                    for(int col:{0,1,3}){
+                        for(int row:{0,1,3}){double v=col==3?vp[12+row]:0;for(int k=0;k<3;++k)v+=vp[4*k+row]*M[col][k];m[4*col+row]=float(v);if(col==3&&row==3)w0=v;}
+                        m[4*col+2]=m[4*col+3]*.5f;}
+                    if(!(w0>0))continue;
+                    m[10]=float(-t.sz*tm/deep*w0);
+                }
+                const VkLandmarks::Key mk{t.assetKey,t.materialMapKey};
+                if(!landmarks_->has(mk)){if(std::find(landmarkMissing_.begin(),landmarkMissing_.end(),mk)==landmarkMissing_.end())landmarkMissing_.push_back(mk);continue;}
+                const float light[4]={float(c),float(s),0.83f,0.51f};
+                if(landmarks_->drawFlat(f.cmd,mk,m,light,push.rotation,p.opacity,viewport,frameNumber_))landmarkFading_=true;
+                ++stats.batches;
+            }
+            if(!flat.empty()){bound=VK_NULL_HANDLE;current=nullptr;havePush=false;}
         }
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.

@@ -294,6 +294,12 @@ abstract class ReaActivity : ComponentActivity() {
                     if (navigating) { MapLine.close(); MapIncident.close() }
                     if (navigating || routesHidden) googleMap?.let { drawRoutes(it) }
                 }
+                // Traffic: on during a drive or a ride, never on foot (iOS), else what Map Modes says.
+                val rideTraffic = navigating && trip?.transport != 1
+                androidx.compose.runtime.LaunchedEffect(navigating, rideTraffic) {
+                    com.iosmaps.core.NativeCore.setTraffic(if (navigating) rideTraffic && getSharedPreferences(com.iosmaps.core.nav.NavTrip.SETTINGS, MODE_PRIVATE)
+                        .getBoolean(com.iosmaps.core.nav.NavTrip.KEY_TRAFFIC, true) else trafficOn)
+                }
                 if (navigating) com.iosmaps.core.nav.NavScreen(onEnd = { Directions.navigationReturned() })
                 else DbgCompose("MainScreen") { MainScreen(
                     mapMode = mapMode,

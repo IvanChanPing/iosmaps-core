@@ -664,6 +664,14 @@ fun NavScreen(onEnd: () -> Unit) {
                         threeD = !threeD; prefs.edit().putBoolean("nav3D", threeD).apply(); NativeCore.setBuildings3d(threeD)
                         NavMapLayer.flat = !threeD; NavMapLayer.recenter(); mapBump++; DiagLog.post("iosnav map 3D=$threeD")
                     }
+                    // trafficRow — green switch: live traffic on the roads. iOS has it always on in a drive, without a switch (the switch is ours, owner 2026-12-25).
+                    if (s.transport != 1) {
+                        var traffic by remember { mutableStateOf(prefs.getBoolean(NavTrip.KEY_TRAFFIC, true)) }
+                        SwitchRow("lights", "Show Traffic", traffic, label) {
+                            traffic = !traffic; prefs.edit().putBoolean(NavTrip.KEY_TRAFFIC, traffic).apply(); NativeCore.setTraffic(traffic)
+                            mapBump++; DiagLog.post("iosnav map traffic=$traffic")
+                        }
+                    }
                     // navColorsRow — green switch: Apple's navigation colours on the map; off = the normal map colours. Same value as in Preferences.
                     var navColors by remember { mutableStateOf(prefs.getBoolean(NavTrip.KEY_NAV_COLORS, true)) }
                     SwitchRow("mapstd", "Navigation Colors", navColors, label) {

@@ -80,7 +80,7 @@ void fling(float vxPxPerS, float vyPxPerS);
 // flyTo: animate the camera to lat/lon (zoom < 0 keeps the zoom) over durationS (<= 0 jumps). UI thread; wakes the render.
 void flyTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double durationS);   // NaN angle = keep
 // followTo: flyTo with lat/lon placed on screen row `row` (0 top .. 1 bottom) of the target camera (nav follow camera).
-void followTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double row, double durationS);
+void followTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double row, double durationS, int glide = 0);   // glide: 0 plain, 1 the move into a trip, 2 following it (camera.hpp Glide)
 // project: lat/lon pairs -> screen x/y pairs of the LAST PRESENTED frame (so pins match the pixels on screen); a point that
 // is not visible (behind the globe, outside a tilted view's ground) gets NaN. Returns that frame's id (0 = none presented).
 std::uint64_t project(const double* latLon, std::size_t count, float* xy);

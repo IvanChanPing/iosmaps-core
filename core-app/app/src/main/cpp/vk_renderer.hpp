@@ -46,7 +46,7 @@ public:
     bool detachSurface(std::string& error);
     bool attachSurface(ANativeWindow* window, std::string& error);
     bool hasSurface() const { return swapchain_ != VK_NULL_HANDLE; }
-    bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
+    bool fading() const { return landmarkFading_||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
     void setBuildingLines(bool on) { buildingLines_ = on; }   // outlines around flat buildings; the iPhone shows none
@@ -334,6 +334,7 @@ private:
     SatFades<SatPlan> satellitePlan_;
     bool nightShown_ = false;   // last logged state of the night side
     bool satelliteOn_ = false;
+    bool landmarkFading_ = false;   // a flat special building is still fading in
     std::vector<VkLandmarks::Key> landmarkMissing_;   // keys placed this frame without a resident model
     std::vector<std::pair<std::uint64_t, std::uint64_t>> treeKeys_;   // step 5: (model, map) groups of one tile, reused
     std::vector<float> treeInst_;                                    // step 5: one group's instances (20 floats each), reused

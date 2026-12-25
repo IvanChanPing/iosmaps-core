@@ -88,7 +88,11 @@ public:
     // lowView: the nav camera may look flatter than a finger can tilt the map (Apple's lane-change camera: 85 deg); stays until a two-finger
     // gesture or the next move without it.
     // iOS EaseInEaseOut curve, eye height linear (camera.cpp step). A touch-down stops it.
-    void animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS, bool lowView = false);
+    // The camera of a trip. Enter: the move into it, one move to the end. Follow: the next place to look at; while Enter still runs only its
+    // goal moves along. iOS: one 1.5 s move, eased, aimed at the live camera (startWithPounce 0x1b74bbdbc -> animateCameraWithDuration 0x1b74be038).
+    // Started anew at every position it took 6 s in steps on the phone (2026-12-25).
+    enum class Glide { Plain, Enter, Follow };
+    void animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS, bool lowView = false, Glide glide = Glide::Plain);
 
 private:
     struct Pointer { int id; float x, y; };
@@ -119,6 +123,7 @@ private:
     // north once zoomed out to where iOS does not rotate (canRotate needs iOS zoom > 6).
     bool settling_ = false;
     double settleStart_ = 0, settleFrom_[2] = {}, settleTo_[2] = {};
+    bool entering_ = false;    // the running animation is Glide::Enter
     bool animating_ = false;   // animateTo: cx, cy, zoom from/to
     double animStart_ = 0, animDuration_ = 0, animFrom_[5] = {}, animTo_[5] = {};   // cx, cy, zoom, bearing, pitch
     bool globeActive() const;

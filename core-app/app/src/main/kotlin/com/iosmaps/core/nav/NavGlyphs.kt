@@ -94,7 +94,7 @@ private fun DrawScope.drawGlyph(kind: String, ink: Int, hole: Int, p: Paint) {
     c.save(); c.translate((size.width - 60 * u) / 2, (size.height - 60 * u) / 2); c.scale(u, u)
     p.color = ink; p.style = Paint.Style.FILL; p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND
     when (kind) {
-        "layers", "mapstd", "globe", "cube", "glass" -> {
+        "layers", "mapstd", "globe", "cube", "glass", "lights" -> {
             val cx = tune("NAV_MAP_GLYPH_CENTER_X", 30.0); val cy = tune("NAV_MAP_GLYPH_CENTER_Y", 30.0)
             val rx = tune("NAV_MAP_GLYPH_RADIUS_X", 14.0); val ry = tune("NAV_MAP_GLYPH_RADIUS_Y", 14.0)
             p.style = Paint.Style.STROKE; p.strokeWidth = tune("NAV_MAP_GLYPH_STROKE_PT", 2.6)
@@ -115,6 +115,10 @@ private fun DrawScope.drawGlyph(kind: String, ink: Int, hole: Int, p: Paint) {
                     c.drawOval(cx - rx, cy - ry, cx + rx, cy + ry, p)
                     val mer = tune("NAV_MAP_GLOBE_MERIDIAN_PT", 6.0)
                     c.drawOval(cx - mer, cy - ry, cx + mer, cy + ry, p); c.drawLine(cx - rx, cy, cx + rx, cy, p)
+                }
+                "lights" -> {   // a traffic light: case with three lamps
+                    c.drawRoundRect(cx - rx * 0.6f, cy - ry, cx + rx * 0.6f, cy + ry, 6f, 6f, p)
+                    for (i in -1..1) c.drawCircle(cx, cy + i * ry * 0.58f, 1.9f, p)
                 }
                 "glass" -> {
                     val rad = tune("NAV_MAP_GLASS_RADIUS_PT", 4.0); val shine = tune("NAV_MAP_GLASS_SHINE_PT", 6.0)

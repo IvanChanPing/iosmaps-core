@@ -2,12 +2,15 @@
 #include "landmark_gpu.hpp"
 #include "diag.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace iosmaps::core {
 namespace {
 struct LandmarkPush { float mvp[16], light[4], rotation[4], misc[4]; };
 static_assert(sizeof(LandmarkPush) == 112, "landmark push block (<= 128 bytes)");
+constexpr double kFadeInS = .5;   // as a tile (tile_fade.hpp)
+double nowS() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 std::string vkFail(const char* what, VkResult r) { return std::string(what) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")"; }
 }  // namespace
 
@@ -26,6 +29,7 @@ VkLandmarks::~VkLandmarks() {
     if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
     if (pipe_) vkDestroyPipeline(device_, pipe_, nullptr);
     if (instPipe_) vkDestroyPipeline(device_, instPipe_, nullptr);
+    for (auto p : {farPipe_, depthPipe_, fadePipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
     for (auto& a : arenas_) {
         if (a.mapped) vkUnmapMemory(device_, a.memory);
         if (a.buffer) vkDestroyBuffer(device_, a.buffer, nullptr);
@@ -86,6 +90,24 @@ bool VkLandmarks::init(VkRenderPass renderPass, const std::uint32_t* vs, std::si
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pDepthStencilState = &dss; pi.pColorBlendState = &cb;
     pi.pDynamicState = &ds; pi.layout = layout_; pi.renderPass = renderPass; pi.subpass = 0;
     if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &pipe_)) != VK_SUCCESS) { error = vkFail("landmark pipeline", r); return false; }
+    // drawFlat: the same state without colour (depth always, then depth tested), and with the colour mixed in at the blend constant.
+    {
+        VkPipelineColorBlendAttachmentState none{}, mix = opaque;
+        mix.blendEnable = VK_TRUE; mix.colorBlendOp = mix.alphaBlendOp = VK_BLEND_OP_ADD;
+        mix.srcColorBlendFactor = VK_BLEND_FACTOR_CONSTANT_ALPHA; mix.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+        mix.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO; mix.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        VkPipelineColorBlendStateCreateInfo noColour = cb, mixed = cb; noColour.pAttachments = &none; mixed.pAttachments = &mix;
+        VkPipelineDepthStencilStateCreateInfo always = dss; always.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+        const VkDynamicState dyn3[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
+        VkPipelineDynamicStateCreateInfo ds3 = ds; ds3.dynamicStateCount = 3; ds3.pDynamicStates = dyn3;
+        VkGraphicsPipelineCreateInfo flat[3] = {pi, pi, pi};
+        flat[0].pColorBlendState = flat[1].pColorBlendState = &noColour; flat[0].pDepthStencilState = &always;
+        flat[2].pColorBlendState = &mixed; flat[2].pDynamicState = &ds3;
+        VkPipeline made[3]{};
+        r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 3, flat, nullptr, made);
+        farPipe_ = made[0]; depthPipe_ = made[1]; fadePipe_ = made[2];
+        if (r != VK_SUCCESS) { error = vkFail("flat landmark pipelines", r); return false; }
+    }
     // Instanced trees (step 5): same state, landmark_inst.vert, binding 1 = 80-byte instances (MVP columns + light).
     {
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; mi.codeSize = ivsBytes; mi.pCode = ivs;
@@ -265,6 +287,35 @@ void VkLandmarks::draw(VkCommandBuffer cmd, const Key& key, const float mvp[16],
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
     vkCmdDraw(cmd, e.vertices, 1, 0, 0);
     e.lastFrame = frame;
+    if (e.shown == 0) e.shown = nowS();
+}
+
+bool VkLandmarks::drawFlat(VkCommandBuffer cmd, const Key& key, const float mvp[16], const float light[4], const float rotation[4], float opacity,
+                           VkViewport viewport, std::uint64_t frame) {
+    const auto it = models_.find(key);
+    if (it == models_.end()) return false;
+    Entry& e = it->second;
+    e.lastFrame = frame;
+    if (!(opacity > 0)) return false;
+    const double now = nowS();
+    if (e.shown == 0) e.shown = now;
+    const float in = std::clamp(float((now - e.shown) / kFadeInS), 0.f, 1.f), alpha = std::min(opacity, 1.f) * in;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &e.set, 0, nullptr);
+    const VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &e.buffer, &zero);
+    LandmarkPush p{};
+    std::copy(mvp, mvp + 16, p.mvp); std::copy(light, light + 4, p.light); std::copy(rotation, rotation + 4, p.rotation);
+    p.misc[0] = e.textured ? 1.f : 0.f;
+    vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
+    VkViewport far = viewport; far.minDepth = far.maxDepth = 1;
+    const auto pass = [&](VkPipeline pipe, const VkViewport& v) {
+        vkCmdSetViewport(cmd, 0, 1, &v); vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); vkCmdDraw(cmd, e.vertices, 1, 0, 0); };
+    pass(farPipe_, far);   // forget the ground's heights here
+    if (alpha < 1) { const float k[4] = {0, 0, 0, alpha}; pass(depthPipe_, viewport); vkCmdSetBlendConstants(cmd, k); pass(fadePipe_, viewport); }   // each pixel mixed once
+    else pass(pipe_, viewport);
+    pass(farPipe_, far);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    return in < 1;
 }
 
 void VkLandmarks::beginFrame(unsigned slot) {

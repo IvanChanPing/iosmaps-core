@@ -334,18 +334,21 @@ double Camera::restS(double nowS) const {
     return wait < 1.0 / 45 ? 0 : wait;
 }
 
-void Camera::animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS, bool lowView) {
+void Camera::animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS, bool lowView, Glide glide) {
     std::lock_guard<std::mutex> l(mutex_);
     flingActive_ = false;
-    animFrom_[0] = state_.cx; animFrom_[1] = state_.cy; animFrom_[2] = state_.zoom;
-    animTo_[0] = state_.cx + wrapHalf(cx - state_.cx);   // clamp() wraps x back into 0..1 afterwards
+    const bool same = glide == Glide::Follow && entering_ && animating_ && nowS < animStart_ + animDuration_;   // start, time and place it came from stay
+    if (!same) { animFrom_[0] = state_.cx; animFrom_[1] = state_.cy; animFrom_[2] = state_.zoom; }
+    animTo_[0] = animFrom_[0] + wrapHalf(cx - animFrom_[0]);   // clamp() wraps x back into 0..1 afterwards
     animTo_[1] = std::clamp(cy, 0.0, 1.0);
     animTo_[2] = zoom >= 0 ? std::clamp(zoom, minZoomHere(), kMaxZoom) : state_.zoom;
-    animFrom_[3] = state_.bearing; animFrom_[4] = state_.pitch;
-    animTo_[3] = std::isnan(bearing) || state_.oblique ? state_.bearing : state_.bearing + wrapAngle(bearing - state_.bearing);
+    if (!same) { animFrom_[3] = state_.bearing; animFrom_[4] = state_.pitch; }
+    animTo_[3] = std::isnan(bearing) || state_.oblique ? state_.bearing : same ? animTo_[3] + wrapAngle(bearing - animTo_[3]) : state_.bearing + wrapAngle(bearing - state_.bearing);
     animTo_[4] = std::isnan(pitch) || state_.oblique ? state_.pitch : std::max(0.0, pitch);
     lowPitch_ = lowView ? std::max(animFrom_[4], animTo_[4]) : 0;
     settling_ = false;
+    if (same) return;
+    entering_ = glide == Glide::Enter;
     animStart_ = nowS; animDuration_ = std::max(0.0, durationS);
     animating_ = true;   // step() applies it (a zero duration lands on the next frame)
 }

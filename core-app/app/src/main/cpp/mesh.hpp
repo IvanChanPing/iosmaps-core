@@ -221,6 +221,8 @@ struct TileMesh {
 };
 inline constexpr std::uint32_t kRoadDecal = 0xdeca;   // attribute 100 of the areas addRoadDecals adds (not an Apple number)
 void partitionMesh(TileMesh& mesh);
+// Sorts the triangles by place within neighbouring features of one look and builds mesh.blocks (piece_blocks.hpp). In memory only, after saving.
+void preparePieces(TileMesh& mesh);
 void partitionMesh(SolidMesh& mesh);
 SolidMesh buildSolidMesh(const iosmaps::BuildingTopology&,const float quant[4]);
 // The materials with the most buildings, slot 0 first, 0 = none. A building with another one uses slot 0.

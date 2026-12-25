@@ -1209,7 +1209,7 @@ void localWorker(bool textOnly) {
                 colourBuildings(*mesh, *svc, job.id.key);
                 colourStreets(*mesh, *svc);
                 paintRoads(*mesh);
-                mesh->blocks.build(*mesh);
+                preparePieces(*mesh);
                 StyledTile styled = styleMesh(*mesh->style, zoom, look);
                 {
                     std::lock_guard<std::mutex> l(mutex);
@@ -1238,7 +1238,7 @@ void localWorker(bool textOnly) {
             }
             if (colourBuildings(*mesh, *svc, job.id.key)) styled = styleMesh(*mesh->style, zoom, look);
             if (paintRoads(*mesh)) styled = styleMesh(*mesh->style, zoom, look);
-            mesh->blocks.build(*mesh);
+            preparePieces(*mesh);
             bool trim = false;
             {
                 std::lock_guard<std::mutex> l(mutex);
@@ -3880,7 +3880,7 @@ void flyTo(double lat, double lon, double zoom, double bearingDeg, double pitchD
 // of the camera it animates to, instead of the centre (iOS puck row, test app NavMapOverlay.followCarY). Solved on that target
 // camera: the centre slides along the heading (ahead of the point when row > 0.5) until the point projects on the row
 // (bisection, 48 steps, same projection as project()). Before the first frame (no size) it centres the point like flyTo.
-void followTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double row, double durationS) {
+void followTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double row, double durationS, int glide) {
     double wx, wy;
     worldFromLatLon(lat, lon, wx, wy);
     double cx = wx, cy = wy;
@@ -3909,7 +3909,7 @@ void followTo(double lat, double lon, double zoom, double bearingDeg, double pit
         cx = wx + (lo + hi) / 2 * fx; cy = wy + (lo + hi) / 2 * fy;
     }
     const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    camera.animateTo(cx, cy, zoom, bearingDeg * kMapPi / 180, pitchDeg * kMapPi / 180, durationS, nowS, true);
+    camera.animateTo(cx, cy, zoom, bearingDeg * kMapPi / 180, pitchDeg * kMapPi / 180, durationS, nowS, true, glide == 1 ? Camera::Glide::Enter : glide == 2 ? Camera::Glide::Follow : Camera::Glide::Plain);
     { std::lock_guard<std::mutex> l(mutex); dirty = true; }
     changed.notify_all();
 }

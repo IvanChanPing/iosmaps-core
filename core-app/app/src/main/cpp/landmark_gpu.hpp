@@ -34,6 +34,12 @@ public:
     bool has(const Key& key) const { return models_.count(key) != 0; }
     // push: mvp (16 floats, column-major), light (cos yaw, sin yaw, ambient, sun), rotation (4).
     void draw(VkCommandBuffer cmd, const Key& key, const float mvp[16], const float light[4], const float rotation[4], std::uint64_t frame);
+    // The model pressed flat and seen from above, for a map that lies flat. iOS keeps the same models there and only takes their height away (one
+    // height scale per tile, BaseMapTileDataRenderable::adjustZScale, called by DaVinciGroundRenderLayer::updateWithContext 0x1b7506de0).
+    // mvp's third row only orders the model's own parts (near = high). Paints over what is there and leaves depth 1 behind, so streets drawn
+    // later lie on it. opacity 0..1; a model just loaded fades in by itself. True = still fading in, draw another picture.
+    bool drawFlat(VkCommandBuffer cmd, const Key& key, const float mvp[16], const float light[4], const float rotation[4], float opacity,
+                  VkViewport viewport, std::uint64_t frame);
     void evict(std::size_t keep, std::size_t budget, std::uint64_t frame);
     void trim();
     void destroyRetired(std::uint64_t frame, bool all);
@@ -48,6 +54,7 @@ private:
         Image atlas; bool textured = false;
         VkDescriptorSet set = VK_NULL_HANDLE;
         std::size_t bytes = 0; std::uint64_t lastFrame = 0;
+        double shown = 0;   // steady clock seconds of its first picture, 0 = none yet
     };
     std::uint32_t memoryType(std::uint32_t bits, VkMemoryPropertyFlags flags) const;
     bool makeImage(VkFormat format, std::uint32_t w, std::uint32_t h, const std::uint8_t* data, std::size_t bytes, Image& out, std::string& error);
@@ -59,6 +66,7 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipe_ = VK_NULL_HANDLE;
     VkPipeline instPipe_ = VK_NULL_HANDLE;   // instanced trees (landmark_inst.vert)
+    VkPipeline farPipe_ = VK_NULL_HANDLE, depthPipe_ = VK_NULL_HANDLE, fadePipe_ = VK_NULL_HANDLE;   // drawFlat: depth always / depth only / colour at the blend constant
     struct Arena { VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; void* mapped = nullptr; std::uint32_t used = 0; };
     Arena arenas_[2];   // one per frame in flight (VkRenderer frames_[2])
     unsigned slot_ = 0;
@@ -67,7 +75,7 @@ private:
     VkCommandPool uploadPool_ = VK_NULL_HANDLE;
     VkFence uploadFence_ = VK_NULL_HANDLE;
     Image white_;
-    static constexpr std::uint32_t kMaxModels = 48;   // OURS: descriptor sets in the pool (evict keeps fewer)
+    static constexpr std::uint32_t kMaxModels = 256;   // OURS: descriptor sets in the pool (evict keeps fewer; a flat map shows many at once)
     std::map<Key, Entry> models_;
     std::vector<Entry> retired_;
     std::size_t bytes_ = 0;

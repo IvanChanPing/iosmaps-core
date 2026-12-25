@@ -220,7 +220,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_flyTo(JNIEnv*
 }
 // project(latLon pairs, out xy pairs): returns the presented frame id the points were projected with (0 = none yet).
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_followTo(JNIEnv*, jobject, jdouble lat, jdouble lon, jdouble zoom,
-        jdouble bearing, jdouble tilt, jdouble row, jdouble seconds) { iosmaps::core::followTo(lat, lon, zoom, bearing, tilt, row, seconds); }
+        jdouble bearing, jdouble tilt, jdouble row, jdouble seconds, jint glide) { iosmaps::core::followTo(lat, lon, zoom, bearing, tilt, row, seconds, glide); }
 // Nav follow camera (nav_camera.hpp): route once, then one update per position. Main thread.
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navCameraRoute(JNIEnv* env, jobject, jdoubleArray line, jdoubleArray steps, jdoubleArray marks) {
     const auto read = [env](jdoubleArray a) {

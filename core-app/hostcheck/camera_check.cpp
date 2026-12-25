@@ -66,6 +66,15 @@ int main(){try{
      const int still=pictures(0),jitter=pictures(1),drive=pictures(200);
      std::cout<<"glide pictures a second: parked "<<still<<", 1 px "<<jitter<<", 200 px "<<drive<<"\n";
      if(still>3||jitter>20||drive<58)throw std::runtime_error("a glide is drawn too often standing still, or not every frame while driving");}
+    // The move into a trip (phone log 2026-12-25: 9.09 to 17.15 took 6 s in steps): one move, whatever positions come in on the way, no step back or jump.
+    {const auto into=[](Camera::Glide follow,double& reached,double& jump){Camera n(0.5,0.5,9.09);n.setViewport(1080,2376,3);
+      n.animateTo(0.5001,0.5001,17.15,1.3,0.35,1.5,0.0,true,Camera::Glide::Enter);double next=0.5,last=9.09,tilt=0;reached=0;jump=0;
+      for(double t=1.0/60;t<12;t+=1.0/60){if(t>=next){next+=0.5;n.animateTo(0.5001+t*1e-8,0.5001,17.15,1.3,0.35,1.0,t,true,follow);}
+       n.step(t);const auto s=n.snapshot();if(s.zoom<last-1e-9)jump=1e9;jump=std::max(jump,std::abs(s.pitch-tilt));last=s.zoom;tilt=s.pitch;if(!reached&&s.zoom>17.1)reached=t;}
+      if(std::abs(n.snapshot().zoom-17.15)>1e-3||std::abs(n.snapshot().pitch-0.35)>1e-3)throw std::runtime_error("the move into a trip ends somewhere else");};
+     double good,bad,j,k;into(Camera::Glide::Follow,good,j);into(Camera::Glide::Plain,bad,k);
+     std::cout<<"into a trip: "<<good<<" s, tilt at most "<<j<<" a picture (started anew at every position: "<<bad<<" s)\n";
+     if(good>1.5||j>0.01||bad<2)throw std::runtime_error("the move into a trip is not one move");}
     // A finger holds raised ground: the place 150 m up under the finger is under it again after a drag in the 3D view.
     {const auto slip=[](double told){Camera r(0.3015,0.3758,17);r.setViewport(1080,2376,3);r.animateTo(0.3015,0.3758,17,0.4,0.9,0,0,true);r.step(1);r.setGroundHeight(told);
       const auto view=[&]{const auto s=r.snapshot();return globe::makeView(s.cx,s.cy,s.zoom,s.widthPx,s.heightPx,s.density,s.bearing,s.pitch);};

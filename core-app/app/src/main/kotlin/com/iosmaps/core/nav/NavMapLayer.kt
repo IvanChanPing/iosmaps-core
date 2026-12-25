@@ -61,6 +61,7 @@ object NavMapLayer {
     private var carIdx = -1
     private var publishedZoom = Float.NaN
     private var entered = false
+    private var enterMs = 1500.0; private var enterEnd = 0L   // the move into the trip: iOS 1.5 s (startWithPounce)
     private val usedMarks = HashSet<Long>()
     private val images = HashMap<String, Int>()
     private var nextImage = IMG
@@ -98,7 +99,7 @@ object NavMapLayer {
         val newTrip = state?.trip != s.trip
         state = s
         if (m !== model) { model = m; carIdx = -1; altRuns.clear() }
-        if (newTrip) { following = true; entered = false }
+        if (newTrip) { following = true; entered = false; enterMs = r.dbl("NAV_ENTER_CAMERA_MS", 1500.0) }
         publish(force = false)
         camera()
     }
@@ -134,20 +135,24 @@ object NavMapLayer {
                 rt.steps.flatMap { listOf(it.endIndex.toDouble(), it.maneuverNumber.toDouble(), it.distanceMeters, if (it.endsOnFreeway) 1.0 else 0.0, if (it.toFreeway) 1.0 else 0.0) }.toDoubleArray(),
                 rt.cameraMarks.filter { it.size == 4 }.flatMap { it.toList() }.toDoubleArray())
         }
+        // On the way in the tilt is the one of the place it ends at: Apple's limit by zoom (none when zoomed out) would hold it flat, then tip it over.
+        val moving = !entered || android.os.SystemClock.uptimeMillis() < enterEnd
         val places = s.alert?.optJSONArray("points")
         NativeCore.navCameraIncident(DoubleArray(2 * (places?.length() ?: 0)) { places!!.getJSONArray(it / 2).getDouble(it % 2) })
         val c = NativeCore.navCameraUpdate(doubleArrayOf(st.optDouble("lat"), st.optDouble("lng"), st.optDouble("course"), st.optDouble("along"),
             st.optDouble("toManeuver"), st.optInt("step").toDouble(), if (s.phase == "ARRIVED" || s.atStop) 1.0 else 0.0, if (flat) 1.0 else 0.0, cam[6], cam[7], cam[8],
-            chromeTop.toDouble().coerceAtLeast(0.0), if (chromeBottom > chromeTop) (cam[7] - chromeBottom).coerceAtLeast(0.0) else 0.0, puckBox() / 2.0, cam[3],
+            chromeTop.toDouble().coerceAtLeast(0.0), if (chromeBottom > chromeTop) (cam[7] - chromeBottom).coerceAtLeast(0.0) else 0.0, puckBox() / 2.0, if (moving) max(cam[3], 17.0) else cam[3],
             s.transport.toDouble()))
         if (c.size < 5) return
-        val ms = if (!entered) r.dbl("NAV_ENTER_CAMERA_MS", 1000.0) else r.dbl("NAV_FOLLOW_GLIDE_MS", 1000.0)
+        val enter = !entered
+        val ms = if (enter) enterMs else r.dbl("NAV_FOLLOW_GLIDE_MS", 1000.0)
+        if (enter) enterEnd = android.os.SystemClock.uptimeMillis() + ms.toLong()
         entered = true
-        NativeCore.followTo(c[0], c[1], c[2], c[3], c[4], 0.5, ms / 1000.0)
+        NativeCore.followTo(c[0], c[1], c[2], c[3], c[4], 0.5, ms / 1000.0, if (enter) 1 else 2)
     }
 
     /** "Recenter" / "Turn-by-Turn Mode": back to the follow camera (enter glide again). */
-    fun recenter() { setFollowing(true, "recenter"); entered = false; camera() }
+    fun recenter() { setFollowing(true, "recenter"); entered = false; enterMs = r.dbl("NAV_FOLLOW_GLIDE_MS", 1000.0); camera() }
 
     /** "Overview": the whole route on screen, north up, flat; following pauses (iOS overview insets L/R 50, T/B 40 pt). */
     fun overview() {
@@ -171,7 +176,7 @@ object NavMapLayer {
         val zoom = Math.log(ppw / (256.0 * dens)) / Math.log(2.0)
         val cy = (minY + maxY) / 2; val cx = (minX + maxX) / 2
         val lat = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * cy)))); val lng = cx * 360 - 180
-        NativeCore.followTo(lat, lng, zoom, 0.0, 0.0, ((top + bottom) / 2) / h, 0.5)
+        NativeCore.followTo(lat, lng, zoom, 0.0, 0.0, ((top + bottom) / 2) / h, 0.5, 0)
         DiagLog.post("iosnav overview zoom=${"%.2f".format(zoom)}")
     }
 

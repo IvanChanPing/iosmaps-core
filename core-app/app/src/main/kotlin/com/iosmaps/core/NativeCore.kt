@@ -117,8 +117,9 @@ object NativeCore {
     /** Animate the map to [lat]/[lon] (degrees) at [zoom] (Core zoom = Google Maps zoom numerically; < 0 keeps the
      *  zoom), [bearing]/[tilt] degrees (NaN keeps), over [seconds] (<= 0 jumps). Any finger on the map stops it. */
     external fun flyTo(lat: Double, lon: Double, zoom: Double, bearing: Double, tilt: Double, seconds: Double)
-    /** [flyTo], but the point lands on screen row [row] (0 top .. 1 bottom) of the camera it ends at (nav follow camera). */
-    external fun followTo(lat: Double, lon: Double, zoom: Double, bearing: Double, tilt: Double, row: Double, seconds: Double)
+    /** [flyTo], but the point lands on screen row [row] (0 top .. 1 bottom) of the camera it ends at (nav follow camera).
+     *  [glide]: 0 = plain, 1 = the move into the trip, 2 = following: while 1 still runs only its goal moves along. */
+    external fun followTo(lat: Double, lon: Double, zoom: Double, bearing: Double, tilt: Double, row: Double, seconds: Double, glide: Int)
     /** Nav follow camera (nav_camera.hpp), main thread. Route: lat/lng pairs, 5 numbers per step, 4 per mark (NavModel.Route.cameraMarks). */
     external fun navCameraRoute(line: DoubleArray, steps: DoubleArray, marks: DoubleArray)
     /** One position -> {centre lat, lng, zoom, bearing, tilt, ...} for [followTo] with row 0.5; empty = no camera yet. */

@@ -359,6 +359,21 @@ template<class Mesh> void partitionDomain(Mesh& m) {
 void partitionMesh(TileMesh& m) { partitionDomain(m); }
 void partitionMesh(SolidMesh& m) { partitionDomain(m); }
 
+void preparePieces(TileMesh& m) {
+    if (m.style && (m.style->kind <= 2 || m.style->kind == 6)) {   // areas, roads and street detail: styleMesh goes by style, attributes, material and stripes alone
+        const auto& s = *m.style; const auto& f = s.features;
+        const auto alike = [&](std::size_t a, std::size_t b) {
+            return f[a].style == f[b].style && f[a].attrs == f[b].attrs && !f[a].rings == !f[b].rings && f[a].firstIndex + f[a].indexCount == f[b].firstIndex &&
+                (s.materials.empty() || (std::max(a, b) < s.materials.size() && s.materials[a] == s.materials[b])) &&
+                (s.stripes.empty() || (std::max(a, b) < s.stripes.size() && s.stripes[a] == s.stripes[b])); };
+        for (std::size_t i = 0, j; i < f.size(); i = j) {
+            for (j = i + 1; j < f.size() && alike(j - 1, j); ++j) {}
+            PieceBlocks::sort(m, f[i].firstIndex, f[j - 1].firstIndex + f[j - 1].indexCount);
+        }
+    }
+    m.blocks.build(m);
+}
+
 // Purpose: source13 anchors/captions/attributes without per-POI tile vertex/index buffers.
 // Invocation: core local worker once per source identity, or Actions real fixture. Contract: shared source paths,
 // same LBL2 transaction/interner/quantization as names; the process text/artwork caches own display pixels.

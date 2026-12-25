@@ -56,17 +56,21 @@ template<class Item> void joinPieces(std::vector<Item>& items,const CameraState&
 // The flat rectangle knows no turn and no tilt: in the corners of a turned map it dropped pieces that were still in sight, and bare land stood
 // there until the new ones had faded in (owner 2026-12-25 "same triangle thing underneath the roa"; measured with tools-notes/hostmap).
 // Never says no to a square that is in sight; may say yes to one a little outside. Verification: hostcheck/fade_check.cpp.
-inline bool pieceInView(const TileKey& key,const CameraState& camera){
-    float r[4];tileScreenRect(camera,key,r);
-    const double w=camera.widthPx/2,h=camera.groundHeight()/2,half=(double(r[2])-r[0])/2;
-    const double dx=std::abs((double(r[0])+r[2])/2-w),dy=std::abs((double(r[1])+r[3])/2-camera.heightPx/2);
+// viewReach: how far the ground in sight reaches from the middle of the screen, in pixels east-west and north-south, on the safe side.
+inline void viewReach(const CameraState& camera,double& x,double& y){
+    const double w=camera.widthPx/2,h=camera.groundHeight()/2;
     const double c=std::abs(std::cos(camera.bearing)),s=std::abs(std::sin(camera.bearing));
-    double x=w*c+h*s,y=w*s+h*c;                    // half the size of the turned screen, measured along the tiles
+    x=w*c+h*s;y=w*s+h*c;                    // half the size of the turned screen, measured along the tiles
     if(camera.pitch>0){                            // how far the ground reaches at the top of a tilted screen: half the view angle is 15 degrees
         constexpr double fifteen=0.2617993877991494,steepest=1.4835298641951802;   // 85 degrees: the horizon itself is endless
         const double top=std::min(camera.pitch+fifteen,steepest),eye=std::max(w,h)/std::tan(fifteen);
         x=y=std::hypot(eye*(std::tan(top)-std::tan(std::min<double>(camera.pitch,steepest))),std::max(w,h)*std::cos(camera.pitch)/std::cos(top));}
     if(camera.zoom<14)x*=3,y*=3;                   // the globe: towards the poles its tiles are drawn smaller than the flat map says
+}
+inline bool pieceInView(const TileKey& key,const CameraState& camera){
+    float r[4];tileScreenRect(camera,key,r);double x,y;viewReach(camera,x,y);
+    const double w=camera.widthPx/2,half=(double(r[2])-r[0])/2;
+    const double dx=std::abs((double(r[0])+r[2])/2-w),dy=std::abs((double(r[1])+r[3])/2-camera.heightPx/2);
     return dx<half+x&&dy<half+y;
 }
 template<class Item> class TileFades {
