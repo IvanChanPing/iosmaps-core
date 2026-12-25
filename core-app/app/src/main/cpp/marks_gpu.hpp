@@ -27,7 +27,8 @@ struct MarkFrame {
     // depth: one Vulkan depth per xy pair for a route raised onto the raised roads (globe::projectLineDegrees with heights,
     // owner 2026-12-21 item 22); empty = the ground-ray depth of the depth pass (eye.w), as before.
     // slope: depth change per pixel down the screen at each pair (globe::groundDepthSlope), so a wide stroke lies flat on the ground.
-    struct Line { std::vector<float> xy, depth, slope; float halfWidth = 0; std::uint32_t argb = 0, hidden = 0; };
+    struct Line { std::vector<float> xy, depth, slope; float halfWidth = 0; std::uint32_t argb = 0, hidden = 0;
+                  bool fading = false; };   // see-through as a whole: every pixel once, without the soft edge
     struct Pin {
         float x = 0, y = 0;
         int image = 0;
@@ -90,6 +91,7 @@ private:
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipe_ = VK_NULL_HANDLE;
     VkPipeline visible_ = VK_NULL_HANDLE, covered_ = VK_NULL_HANDLE;
+    VkPipeline once_ = VK_NULL_HANDLE, visibleOnce_ = VK_NULL_HANDLE;   // fading lines: pipe_ and visible_, each pixel once
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkDescriptorSet set_ = VK_NULL_HANDLE;

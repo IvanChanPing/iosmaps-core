@@ -31,7 +31,7 @@ VkMarks::~VkMarks() {
     if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
     if (pipe_) vkDestroyPipeline(device_, pipe_, nullptr);
     if (visible_) vkDestroyPipeline(device_, visible_, nullptr);
-    if (covered_) vkDestroyPipeline(device_, covered_, nullptr);
+    for (auto p : {covered_, once_, visibleOnce_}) if (p) vkDestroyPipeline(device_, p, nullptr);
     if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
     if (setLayout_) vkDestroyDescriptorSetLayout(device_, setLayout_, nullptr);
 }
@@ -134,6 +134,10 @@ bool VkMarks::init(VkRenderPass renderPass, const std::uint32_t* vs, std::size_t
         error = vkFail("covered navigation pipeline", r);
         return false;
     }
+    dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &visibleOnce_)) != VK_SUCCESS) { error = vkFail("fading navigation pipeline", r); return false; }
+    dss.depthTestEnable = VK_FALSE;
+    if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &once_)) != VK_SUCCESS) { error = vkFail("fading line pipeline", r); return false; }
     VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sc.magFilter = sc.minFilter = VK_FILTER_LINEAR; sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; sc.maxLod = 0.f;
@@ -208,7 +212,7 @@ void VkMarks::setImage(int id, int width, int height, std::vector<std::uint8_t> 
 void VkMarks::releaseImage(int id) { images_.erase(id); }   // its sheet area is reused at the next repack
 
 void VkMarks::addLine(std::vector<Vertex>& out, const MarkFrame::Line& line, const MarkFrame&) const {
-    const float e = line.halfWidth + 0.5f;   // geometry reaches 0.5 px past the stroke for the anti-aliased edge
+    const float e = line.halfWidth + (line.fading ? 0.f : 0.5f), soft = line.fading ? 0.f : e;   // geometry reaches 0.5 px past the stroke for the anti-aliased edge
     const std::uint32_t c = premultiplied(line.argb);
     const float wu = (kWhite * 0.5f) / kSheet, wv = (kWhite * 0.5f) / kSheet;   // centre of the white block
     // Raised route (line.depth, one per xy pair): each vertex carries its point's depth; z/w is affine in screen space, so
@@ -217,7 +221,7 @@ void VkMarks::addLine(std::vector<Vertex>& out, const MarkFrame::Line& line, con
     const auto dAt = [&](std::size_t pair) { const float d = raised ? line.depth[pair] : -1.f; return std::isfinite(d) ? d : -1.f; };
     const auto sAt = [&](std::size_t pair) { return raised && pair < line.slope.size() && std::isfinite(line.slope[pair]) ? line.slope[pair] : 0.f; };
     const auto off = [](float d, float slope, float dy) { return d < 0.f ? d : std::max(0.f, d + slope * dy); };
-    const auto vert = [&](float x, float y, float edge, float d) { out.push_back({x, y, wu, wv, c, edge, e, d}); };
+    const auto vert = [&](float x, float y, float edge, float d) { out.push_back({x, y, wu, wv, c, edge, soft, d}); };
     const int discSegments = std::clamp(int(std::ceil(e * 1.5f)) + 8, 8, 32);
     const auto disc = [&](float x, float y, float d, float s) {
         for (int i = 0; i < discSegments; ++i) {
@@ -343,7 +347,7 @@ bool VkMarks::prepare(VkCommandBuffer cmd, std::uint32_t slotIndex, const MarkFr
         const auto first = std::uint32_t(verts.size());
         addLine(verts, l, frame);
         const bool test = frame.depth && (l.hidden >> 24);
-        queue(test ? visible_ : pipe_, first);
+        queue(l.fading ? test ? visibleOnce_ : once_ : test ? visible_ : pipe_, first);
         if (test) queue(covered_, first, premultiplied(l.hidden));
     }
     for (const auto& pin : frame.pins) {
@@ -393,8 +397,8 @@ std::size_t VkMarks::draw(VkCommandBuffer cmd, std::uint32_t slotIndex, const fl
     p.ground = s.ground;
     for (const auto& draw : s.draws) {
         // Only navigation draws need a ground hit. Check ordinary pins in the same tilted FOLLOW frame.
-        p.screen[2] = draw.pipe == pipe_ ? 0.f : 1.f;
-        if (draw.pipe == covered_) {
+        p.screen[2] = draw.pipe == pipe_ || draw.pipe == once_ ? 0.f : 1.f;
+        if (draw.pipe == covered_ || draw.pipe == once_ || draw.pipe == visibleOnce_) {
             // Marks are last in this render pass. Reset only stencil, never building depth.
             VkClearAttachment clear{};
             clear.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;

@@ -120,6 +120,8 @@ object NativeCore {
     /** [flyTo], but the point lands on screen row [row] (0 top .. 1 bottom) of the camera it ends at (nav follow camera).
      *  [glide]: 0 = plain, 1 = the move into the trip, 2 = following: while 1 still runs only its goal moves along. */
     external fun followTo(lat: Double, lon: Double, zoom: Double, bearing: Double, tilt: Double, row: Double, seconds: Double, glide: Int)
+    /** The way of a trip from the car on (lat, lng pairs): the map along it is downloaded and kept, 2D and 3D, for places without signal. Empty = trip over. */
+    external fun routeTiles(line: DoubleArray)
     /** Nav follow camera (nav_camera.hpp), main thread. Route: lat/lng pairs, 5 numbers per step, 4 per mark (NavModel.Route.cameraMarks). */
     external fun navCameraRoute(line: DoubleArray, steps: DoubleArray, marks: DoubleArray)
     /** One position -> {centre lat, lng, zoom, bearing, tilt, ...} for [followTo] with row 0.5; empty = no camera yet. */

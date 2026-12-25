@@ -22,6 +22,7 @@
 #include "net.hpp"
 #include "scene.hpp"
 #include "style.hpp"
+#include "mark_fades.hpp"
 #include "traffic.hpp"
 #include "transit.hpp"
 #include "vk_renderer.hpp"
@@ -364,9 +365,10 @@ net::Response getWithRetry(const std::string& url, const net::Headers& headers, 
         { std::lock_guard<std::mutex> l(mutex); epoch = networkEpoch; }
         const std::uint64_t seq = admit(what, attempt);
         if (cancel && cancel()) { r.cancelled = true; return r; }
-        diag::log("%s attempt=%d start seq=%llu", what, attempt, static_cast<unsigned long long>(seq));
+        const bool quiet = !std::strcmp(what, "route tile");   // thousands of them: only what goes wrong is logged
+        if (!quiet) diag::log("%s attempt=%d start seq=%llu", what, attempt, static_cast<unsigned long long>(seq));
         r = net::get(url, headers, cancel);
-        diag::log("%s attempt=%d status=%ld bytes=%zu ms=%.0f %s", what, attempt, r.status, r.body.size(), r.seconds * 1000,
+        if (!quiet || (r.status != 200 && !r.cancelled)) diag::log("%s attempt=%d status=%ld bytes=%zu ms=%.0f %s", what, attempt, r.status, r.body.size(), r.seconds * 1000,
                   r.error.c_str());
         if (r.status == 200 || r.cancelled) return r;
         if (r.status == 410) renewAfterGone(what);
@@ -482,6 +484,7 @@ bool refreshService(std::array<std::uint8_t, SHA_DIGEST_LENGTH>& sheetDigest) {
 
 // Item 16: 1 when the tile lies in style-61 DaVinci coverage (bit1), else 0; blocks the calling worker until known.
 std::uint32_t detailGround(const apple::Manifest& svc, const TileKey& key);
+int detailCoverageBit(const apple::Manifest& svc, const TileKey& cell);
 // ---- disk cache of built tiles -------------------------------------------------------------------------------------
 std::uint64_t fnv1a(const std::string& s) {
     std::uint64_t h = 1469598103934665603ull;
@@ -782,6 +785,59 @@ void giveRaw(const Job& w, const Raw& raw, const TileKey& from) {
 }
 
 // Network worker (kFetchThreads): downloads one wanted tile, then hands the bytes to a local worker for the one build.
+// ---- The map along a trip's route, fetched at its start (owner 2026-12-25 "nav shoul pre downloa entir rout at star"; again when the route
+// changes, and with what the 3D view needs). iOS does it too, level 11..17 and the same kinds of tiles, but only a piece ahead
+// (GEONavRoutePreloadStrategy, iOS 26.1). The files are kept as Apple sends them, in <cache>/route, and only built when the map gets there: that
+// costs the phone no work now. netWorker looks here before it asks the network. Everything goes when the trip ends.
+// Not in it: material files of streets, buildings and models not seen before (small, shared by the whole map).
+extern "C" std::size_t route_tiles_cover(const double* line, std::size_t points, std::uint32_t z, double side, std::size_t most, std::uint32_t* out);
+std::vector<std::uint8_t> readWholeFile(const std::string& path);
+void writeWholeFile(const std::string& path, const std::vector<std::uint8_t>& bytes);
+struct RouteJob { std::uint8_t layer; TileKey key; std::string path; double at; };
+std::mutex routeMutex; std::condition_variable routeChanged;
+std::vector<RouteJob> routeJobs; std::size_t routeNext = 0, routeBusy = 0, routeHad = 0, routeGot = 0, routeFailed = 0, routeBytes = 0;
+std::atomic<std::uint64_t> routeRun{0}; std::atomic<bool> routeKept{false}; Clock::time_point routeStart;
+std::string routePath(const apple::Tileset& set, const TileKey& k) {
+    return cacheDir + "/route/" + std::to_string(set.style) + "-" + set.version + "-" + std::to_string(k.z) + "-" + std::to_string(k.x) + "-" + std::to_string(k.y) + ".vmp4";
+}
+std::vector<std::uint8_t> routeTile(const apple::Tileset& set, const TileKey& k) {
+    return routeKept.load() && !cacheDir.empty() ? readWholeFile(routePath(set, k)) : std::vector<std::uint8_t>{};
+}
+void routeWorker() {
+    pthread_setname_np(pthread_self(), "core-route");
+    for (;;) {
+        RouteJob job; std::uint64_t run;
+        {
+            std::unique_lock<std::mutex> l(routeMutex);
+            routeChanged.wait(l, [] { return routeNext < routeJobs.size(); });
+            job = routeJobs[routeNext++]; run = routeRun.load(); ++routeBusy;
+        }
+        bool had = false, got = false; std::size_t bytes = 0;
+        try {
+            struct stat st;
+            had = stat(job.path.c_str(), &st) == 0 && st.st_size > 0;
+            std::shared_ptr<const apple::Manifest> svc;
+            if (!had) {   // the map on screen goes first
+                std::unique_lock<std::mutex> l(mutex);
+                while (routeRun.load() == run && !(service && netJobs.empty() && !manifestRefreshWanted)) changed.wait_for(l, std::chrono::seconds(1));
+                svc = service;
+            }
+            if (!had && routeRun.load() == run) {
+                if (job.key.z == 11) detailCoverageBit(*svc, job.key);   // which look the ground has there (style 61), kept by its own loader
+                const auto request = apple::tileRequest(tilesetFor(*svc, job.layer), job.key.z, static_cast<int>(job.key.x), static_cast<int>(job.key.y));
+                auto r = getWithRetry(request.url, request.headers, "route tile", kTileRefusalsBeforeNewManifest, [run] { return routeRun.load() != run; });
+                if (r.status == 200 && routeRun.load() == run) { bytes = r.body.size(); writeWholeFile(job.path, std::vector<std::uint8_t>(r.body.begin(), r.body.end())); got = true; }
+            }
+        } catch (const std::exception& ex) { diag::log("ERROR route tile: %s", ex.what()); }
+        std::lock_guard<std::mutex> l(routeMutex);
+        if (routeRun.load() != run) continue;   // the counters belong to a newer route
+        --routeBusy;
+        routeHad += had; routeGot += got; routeFailed += !had && !got; routeBytes += bytes;
+        if (routeNext == routeJobs.size() && !routeBusy)
+            diag::log("route store done files=%zu kept=%zu fetched=%zu failed=%zu MB=%.1f seconds=%.0f", routeJobs.size(), routeHad, routeGot, routeFailed, routeBytes / 1048576.0, msSince(routeStart) / 1000);
+    }
+}
+
 void netWorker() {
     pthread_setname_np(pthread_self(), "core-net");
     for (;;) {
@@ -837,7 +893,9 @@ void netWorker() {
                 const auto it = store.find(id);
                 return id.revision != serviceRevision || it == store.end() || it->second.lastWanted + 2 < renderFrame;
             };
-            auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, cancelled);
+            net::Response r;
+            if (auto kept = routeTile(set, job.id.key); !kept.empty()) { r.status = 200; r.body.assign(kept.begin(), kept.end()); }
+            else r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, cancelled);
             std::unique_lock<std::mutex> l(mutex);
             const auto waiters = takeWaiters();
             Entry& e = store[job.id];
@@ -1299,6 +1357,7 @@ void load() {
         for (int i = 0; i < 2; ++i) std::thread(trafficWorker).detach();   // own threads: a slow traffic answer never delays the map
         for (int i = 0; i < 2; ++i) std::thread(transitWorker).detach();
         std::thread(numbersWorker).detach();
+        for (int i = 0; i < 3; ++i) std::thread(routeWorker).detach();   // a trip's route, idle until setRouteTiles
         std::thread(satelliteWorker).detach(); // satellite mode imagery: two fetch/decode workers (OURS; old app used 4)
         std::thread(satelliteWorker).detach();
         diag::log("tile workers started count=%d local=%d disk cache=%s", kFetchThreads, kLocalThreads,
@@ -2495,6 +2554,16 @@ void renderLoop() {
         }
         const CameraState cam = camera.snapshot();
         const int targetKey = lookKey(styleZoom(cam.zoom + cam.zoomShift)), targetZoom = targetKey % kLookKeys;   // zoomShift: globe pan keeps the style zoom
+        // Back to 2D: the raised buildings stay while the map tilts down and go when it is flat (owner 2026-12-25 "they should til then dis").
+        // OURS: a map that stays tilted keeps them 0.6 s after its last move down.
+        static bool standing = false; static double pitchBefore = 0; static Clock::time_point sankAt{};   // render thread only
+        if (buildings3d.load()) { standing = true; sankAt = Clock::now(); }
+        else if (standing) {
+            if (cam.pitch < pitchBefore) sankAt = Clock::now();
+            if (!cam.tilted() || Clock::now() - sankAt > std::chrono::milliseconds(600)) standing = false;
+        }
+        pitchBefore = cam.pitch;
+        const bool sinking = standing && !buildings3d.load();
         // Entering and leaving navigation is a soft change (owner 2026-12-24 "what I don't want is some obvious transition"): the old look stays
         // until every tile on screen has the new one (2 s at most), then the colours move over in 0.6 s. The raised buildings move with it.
         {
@@ -2503,7 +2572,7 @@ void renderLoop() {
             const auto now = Clock::now(); const auto ease = [](double t) { t = std::clamp(t, 0.0, 1.0); return float(t * t * (3 - 2 * t)); };
             const auto since = [&](Clock::time_point t) { return std::chrono::duration<double>(now - t).count(); };
             if (const int want = targetKey / kLookKeys; want != look) {
-                from = want == kLookNav || look == kLookNav ? look : -1;   // Transit switches at once, as before
+                from = look;   // Transit too (owner 2026-12-25 "Do the fad for everyth")
                 look = want; asked = now; running = false; renderer->expectLook();
                 diag::log("map look %d", look);
             }
@@ -2587,7 +2656,8 @@ void renderLoop() {
         // Purpose: animate retained display state without tile selection/queues/geometry/coverage allocations.
         // Invocation: only a fade requested this frame. Contract: normal arrivals/touches still wake dirty; only
         // successful presentation acknowledges Android redraw. Verification: idle/fade/gesture/recreate tour gates.
-        if(!sceneChanged&&pendingUploads.empty()&&renderer->fading()){
+        static bool marksFading=false;   // render thread only: pins, lines, station dots or traffic icons come or go
+        if(!sceneChanged&&!marksFading&&!sinking&&pendingUploads.empty()&&renderer->fading()){
             std::string error;double cpu=0;VkRenderer::FrameStats stats;
             const auto result=renderer->drawTiles(satelliteMode?kNoItems:frameItems,targetKey,satelliteMode?0xFF7F7F7Fu:0xFFF9F5EDu,error,cpu,stats,false);
             publishLabelTaps(*renderer);
@@ -2855,7 +2925,7 @@ void renderLoop() {
             const double iosZ = globe::iosZoom(cam.zoom + cam.zoomShift, cam.widthPx, cam.density);
             // Flyover only under a real two-finger tilt: Satellite on (flat or only rotated) = flat photos (owner 2026-12-18
             // "when I turn on satellite it's automatic flyo").
-            const bool planOn = sat && buildings3d.load() && !cam.oblique && cam.tilted() && iosZ >= flyover::kMinZ;   // OURS: style 98 starts at z13
+            const bool planOn = sat && standing && !cam.oblique && cam.tilted() && iosZ >= flyover::kMinZ;   // OURS: style 98 starts at z13
             std::vector<TileKey> view;
             if (planOn) view = flyover::selectTiles(globeView, cam.cx, cam.cy);
             const auto tileDist = [&](const TileKey& k) {   // centre distance in units of the tile's own size
@@ -3251,8 +3321,12 @@ void renderLoop() {
         {   // App pins / route lines: new state only when it changed, images to a new renderer, this frame's camera.
             static std::uint64_t marksSeen = ~0ull;            // render thread only
             static const VkRenderer* marksRenderer = nullptr;
-            static std::vector<MarkPinState> pinSnap;
-            static std::vector<MarkLineState> lineSnap;
+            static MarkFades<MarkPinState> pinSnap, tileMarks;   // the app's pins; station dots, line badges and traffic icons
+            static MarkFades<MarkLineState> lineSnap;
+            static std::vector<int> goneImages;   // released by the app, still in use by a pin that fades out
+            const double fadeNow = steadyS();
+            const auto samePin = [](const MarkPinState& a, const MarkPinState& b) { return a.image == b.image && a.lat == b.lat && a.lon == b.lon; };
+            const auto ownPin = [](const MarkPinState& p) { return p.scale != 1 || p.alpha < 1; };   // it has its own animation (ResultPinMotion.kt: Apple's pin pops up, swings and fades by itself)
             std::vector<std::pair<int, MarkImageState>> images;
             std::vector<int> released;
             const bool newRenderer = marksRenderer != renderer.get();
@@ -3263,10 +3337,10 @@ void renderLoop() {
                 liftPx = markLiftPx;
                 if (newRenderer || markVersion != marksSeen) {
                     marksSeen = markVersion;
-                    pinSnap.clear(); for (const auto& kv : markPins) pinSnap.push_back(kv.second);
-                    lineSnap.clear(); for (const auto& kv : markLines) lineSnap.push_back(kv.second);
-                    std::stable_sort(pinSnap.begin(), pinSnap.end(), [](const auto& a, const auto& b) { return a.z < b.z; });
-                    std::stable_sort(lineSnap.begin(), lineSnap.end(), [](const auto& a, const auto& b) { return a.z < b.z; });
+                    pinSnap.update({markPins.begin(), markPins.end()}, fadeNow, samePin, ownPin);
+                    lineSnap.update({markLines.begin(), markLines.end()}, fadeNow, [](const auto& a, const auto& b) { return a.argb == b.argb && a.width == b.width && a.latLon == b.latLon; }, [](const auto&) { return false; });
+                    pinSnap.sort([](const auto& a, const auto& b) { return a.z < b.z; });
+                    lineSnap.sort([](const auto& a, const auto& b) { return a.z < b.z; });
                 }
                 if (newRenderer) { for (const auto& kv : markImages) images.push_back(kv); }
                 else for (int id : markImageChanges) {
@@ -3277,12 +3351,17 @@ void renderLoop() {
             }
             marksRenderer = renderer.get();
             for (auto& [id, im] : images) if (im.rgba) renderer->markImage(id, im.w, im.h, *im.rgba);
-            for (int id : released) renderer->markImageRelease(id);
+            marksFading = pinSnap.step(fadeNow); marksFading |= lineSnap.step(fadeNow);
+            goneImages.insert(goneImages.end(), released.begin(), released.end());
+            goneImages.erase(std::remove_if(goneImages.begin(), goneImages.end(), [&](int id) {
+                if (std::any_of(images.begin(), images.end(), [&](const auto& im) { return im.first == id; })) return true;   // the number is in use again
+                if (std::any_of(pinSnap.items().begin(), pinSnap.items().end(), [&](const auto& p) { return p.state.image == id || p.state.hiddenImage == id; })) return false;
+                renderer->markImageRelease(id); return true; }), goneImages.end());
             MarkFrame mf;
             mf.width = static_cast<float>(cam.widthPx); mf.height = static_cast<float>(cam.heightPx);
             // Same camera and depth as solid_globe.vert. The raised street ground writes depth too,
             // so marks on it are lifted a little in this test (globe::liftDepth).
-            if (globeOn && !satelliteMode && buildings3d.load() && cam.tilted() && cam.zoom > minZoom) {
+            if (globeOn && !satelliteMode && standing && cam.tilted() && cam.zoom > minZoom) {
                 mf.ground = globe::groundDepth(globeView, liftPx);
                 mf.depth = mf.ground.eye[3] > 0;
             }
@@ -3334,10 +3413,12 @@ void renderLoop() {
                     diag::log("user dot drawn=%d triangles=%zu tilt=%.0f raised=%.1f", puckLogged, mf.triangles.size() / 3, cam.pitch * 57.3, lineG > 0 ? lineG : 0.f);
                 }
             }
-            mf.lines.reserve(lineSnap.size());
-            for (const auto& ln : lineSnap) {
-                MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = ln.argb;
-                o.hidden = ln.hidden;
+            mf.lines.reserve(lineSnap.items().size());
+            for (const auto& item : lineSnap.items()) {
+                const auto& ln = item.state; const float seen = item.at(fadeNow);
+                const auto paler = [&](std::uint32_t argb) { return (argb & 0xFFFFFFu) | std::uint32_t(std::lround((argb >> 24) * seen)) << 24; };
+                MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = paler(ln.argb); o.fading = seen < 1;
+                o.hidden = paler(ln.hidden);
                 const std::size_t n = ln.latLon.size() / 2;
                 // Allow the round cap and antialias fringe to finish outside the viewport.
                 // Terrain on (G > 0, last frame's): the line follows the raised map between its points too, hills and bridges
@@ -3391,7 +3472,8 @@ void renderLoop() {
             static int dotImage = 0x40000000;                               // image numbers far above the app's own
             static std::map<int, std::array<float, 2>> dotSizes;            // by image number, pixels
             static std::map<std::shared_ptr<const Picture>, int> badgeImages;   // keeps the pictures alive while their numbers are in use
-            std::vector<MarkPinState> mapPins;
+            std::vector<std::pair<std::int64_t, MarkPinState>> mapPins;
+            const auto placeId = [](double lat, double lon, double more) { std::size_t h = 0; for (const double v : {lat, lon, more}) h = h * 1000003 ^ std::hash<double>{}(v); return std::int64_t(h); };
             std::vector<LabelTap> shownDots;
             std::vector<std::shared_ptr<const MeshStyle>> shownLines;
             if (newRenderer) { dotImages.clear(); badgeImages.clear(); }
@@ -3425,11 +3507,12 @@ void renderLoop() {
                     p.image = at->second; p.lat = m.lat; p.lon = m.lon;
                     p.u = .5f - float(right * m.offset * density) / image[0]; p.v = .5f - float(down * m.offset * density) / image[1];
                     p.rot = m.white ? float(std::atan2(down, right) * 180 / 3.141592653589793) : 0;
-                    mapPins.push_back(p);
+                    mapPins.push_back({placeId(m.lat, m.lon, m.offset), p});
                     if (m.place) { LabelTap t; t.lat = p.lat; t.lon = p.lon; t.place = m.place; const float r = 6 * density; t.box = {-r, -r, r, r}; shownDots.push_back(std::move(t)); }
                     white += m.white;
                 }
                 const std::size_t dotCount = mapPins.size();
+                std::map<int, int> badgeCount;   // a badge moves along its line while zooming: known by its picture and how many came before it
                 for (const auto& b : transit::badges(tiles, labelZoom(cam.zoom + cam.zoomShift), targetZoom, cam.pixelsPerWorld(), density, cam.bearing, std::move(taken))) {
                     const auto [at, fresh] = badgeImages.try_emplace(b.picture, dotImage);
                     if (fresh) renderer->markImage(dotImage++, b.picture->w, b.picture->h, b.picture->rgba);
@@ -3437,7 +3520,7 @@ void renderLoop() {
                     p.image = at->second; p.u = p.v = .5f;
                     p.lon = b.x / cam.pixelsPerWorld() * 360 - 180;
                     p.lat = std::atan(std::sinh(3.141592653589793 * (1 - 2 * b.y / cam.pixelsPerWorld()))) * 180 / 3.141592653589793;
-                    mapPins.push_back(p);
+                    mapPins.push_back({placeId(p.image, badgeCount[p.image]++, -1), p});
                 }
                 static std::array<std::size_t, 4> logged{};
                 const std::array<std::size_t, 4> now{tiles.size(), dotCount, white, mapPins.size() - dotCount};
@@ -3485,7 +3568,7 @@ void renderLoop() {
                     MarkPinState p;
                     p.image = at->second; p.lat = f.what->lat; p.lon = f.what->lon; p.u = p.v = .5f;
                     shownIncidents.push_back({*f.what, f.reach});
-                    mapPins.push_back(p);
+                    mapPins.push_back({placeId(p.lat, p.lon, 1000 + f.what->kind), p});
                 }
                 static std::array<std::size_t, 2> logged{};
                 static auto loggedAt = Clock::time_point{};
@@ -3495,10 +3578,12 @@ void renderLoop() {
                 }
             }
             { std::lock_guard<std::mutex> l(mutex); dotTaps = std::move(shownDots); incidentTaps.swap(shownIncidents); transitShown.swap(shownLines); transitShownZoom = targetZoom; }
-            mapPins.insert(mapPins.end(), pinSnap.begin(), pinSnap.end());
-            mf.pins.reserve(mapPins.size());
-            for (const auto& p : mapPins) {
-                MarkFrame::Pin o; o.scale = p.scale; o.image = p.image; o.anchorU = p.u; o.anchorV = p.v; o.alpha = p.alpha; o.rotationDeg = p.rot;
+            tileMarks.update(std::move(mapPins), fadeNow, [](const auto&, const auto&) { return false; }, [](const auto&) { return false; });
+            marksFading |= tileMarks.step(fadeNow);
+            mf.pins.reserve(tileMarks.items().size() + pinSnap.items().size());
+            for (const auto* fades : {&tileMarks, &pinSnap}) for (const auto& item : fades->items()) {
+                const auto& p = item.state;
+                MarkFrame::Pin o; o.scale = p.scale; o.image = p.image; o.anchorU = p.u; o.anchorV = p.v; o.alpha = p.alpha * item.at(fadeNow); o.rotationDeg = p.rot;
                 if (p.hiddenImage) {
                     o.hiddenImage = p.hiddenImage;
                     o.hiddenAlpha = p.hiddenAlpha;
@@ -3534,14 +3619,14 @@ void renderLoop() {
         { std::lock_guard<std::mutex> l(mutex); renderer->setGlass(glassPieces, glassSaturation); }
         double cpuMs = 0;
         VkRenderer::FrameStats stats;
-        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildingLines(buildingLines.load());renderer->setHiddenPlaces(!placeIcons.load(),pinnedPlace.load());renderer->setBuildings3d(buildings3d.load());renderer->setCamera(cam);
+        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildingLines(buildingLines.load());renderer->setHiddenPlaces(!placeIcons.load(),pinnedPlace.load());renderer->setBuildings3d(standing);renderer->setCamera(cam);
         frameItems=fallback;
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetKey,
                                                 satelliteMode ? 0xFF7F7F7Fu : 0xFFF9F5EDu, error, cpuMs, stats);
         publishLabelTaps(*renderer);
         // Upload backlog draws another frame; all other arrivals and touches wake the condition variable.
-        redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame || reliefMoving; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts
+        redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame || reliefMoving || marksFading || sinking; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts
         if (result == VkRenderer::Result::Failed) { fail("draw: " + error); renderer.reset(); releaseResults(pendingUploads); continue; }
         if (result == VkRenderer::Result::Retry) { redraw = true; continue; }
         if (result == VkRenderer::Result::Recreate) {
@@ -3972,6 +4057,48 @@ void flyTo(double lat, double lon, double zoom, double bearingDeg, double pitchD
     camera.animateTo(wx, wy, zoom, bearingDeg * kMapPi / 180, pitchDeg * kMapPi / 180, durationS, nowS);
     diag::log("map flyTo lat=%.6f lon=%.6f zoom=%.2f bearing=%.1f pitch=%.1f seconds=%.2f", lat, lon, zoom, bearingDeg, pitchDeg, durationS);
     { std::lock_guard<std::mutex> l(mutex); dirty = true; }
+    changed.notify_all();
+}
+
+// The map along this way (lat, lon pairs, from the car on) is fetched and kept until the next call; empty = the trip is over, all of it goes.
+void setRouteTiles(std::vector<double> line) {
+    if (cacheDir.empty()) return;
+    std::shared_ptr<const apple::Manifest> svc;
+    { std::lock_guard<std::mutex> l(mutex); svc = service; }
+    const std::uint64_t run = ++routeRun;
+    std::thread([line = std::move(line), svc, run] {
+        const std::string dir = cacheDir + "/route";
+        constexpr std::size_t kMost = 8000;   // OURS: files of one route, about 300 MB; a longer one gets its near part and is asked again on the way
+        std::vector<RouteJob> jobs; std::set<std::string> names;
+        if (svc && line.size() >= 4) {
+            std::vector<std::uint32_t> xy(2 * 40000);
+            for (int z = 11; z <= 17; ++z) {
+                const std::size_t n = route_tiles_cover(line.data(), line.size() / 2, std::uint32_t(z), z < 15 ? 1.0 : 0.75, xy.size() / 2, xy.data());
+                for (std::size_t i = 0; i < n; ++i) for (const std::uint8_t layer : {0, 1, 2, 3, 4, 6}) {
+                    const auto& set = tilesetFor(*svc, layer);
+                    int rz; std::uint32_t x, y;
+                    if (!apple::resourceTile(set, z, xy[2 * i], xy[2 * i + 1], rz, x, y) || rz < 11) continue;
+                    RouteJob job{layer, {rz, x, y}, routePath(set, {rz, x, y}), double(i) / double(n)};
+                    if (names.insert(job.path).second) jobs.push_back(std::move(job));
+                }
+            }
+            // Near the car first, a twentieth of the way at a time, inside it the rough levels first.
+            std::stable_sort(jobs.begin(), jobs.end(), [](const RouteJob& a, const RouteJob& b) { return int(a.at * 20) < int(b.at * 20); });
+            if (jobs.size() > kMost) { jobs.resize(kMost); names.clear(); for (const auto& j : jobs) names.insert(j.path); }
+        }
+        std::lock_guard<std::mutex> l(routeMutex);
+        if (routeRun.load() != run) return;   // a newer route is on its way
+        std::size_t removed = 0;
+        mkdir(dir.c_str(), 0700);
+        if (DIR* d = opendir(dir.c_str())) {
+            while (const dirent* e = readdir(d)) { const std::string p = dir + "/" + e->d_name; if (e->d_name[0] != '.' && !names.count(p)) removed += std::remove(p.c_str()) == 0; }
+            closedir(d);
+        }
+        routeKept = !jobs.empty();
+        diag::log("route store files=%zu removed=%zu points=%zu", jobs.size(), removed, line.size() / 2);
+        routeJobs = std::move(jobs); routeNext = routeBusy = routeHad = routeGot = routeFailed = routeBytes = 0; routeStart = Clock::now();
+        routeChanged.notify_all();
+    }).detach();
     changed.notify_all();
 }
 

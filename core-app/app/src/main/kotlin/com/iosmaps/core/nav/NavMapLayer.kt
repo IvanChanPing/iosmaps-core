@@ -40,7 +40,7 @@ import kotlin.math.sin
  *  carPuck          — iOS puck art (assets ios_puck_circle.png tinted #007AFF + ios_puck_arrow.png white) at the car,
  *                     rotated to course before pitch compression. Behind buildings, use the test app's muted artwork.
  * Follow camera: Apple's own table of cameras (tilt, height range, car spot, how much road ahead to show) per situation, worked out
- * in Rust (core-app/navcam) and applied by [camera]. Each fix glides there in NAV_FOLLOW_GLIDE_MS (1 s). Touching the map pauses following.
+ * in Rust (core-app/navcam) and applied by [camera]. Each fix glides there in NAV_FOLLOW_GLIDE_MS (1.25 s). Touching the map pauses following.
  * Every number is a live hook (FlyoverRules NAV_*), same keys as the test app.
  * Threading: main thread only. Status: compile-only on CI; phone UNVERIFIED.
  */
@@ -98,9 +98,10 @@ object NavMapLayer {
         if (s == null || s.ended || !s.active) { clear(); return }
         val newTrip = state?.trip != s.trip
         state = s
-        if (m !== model) { model = m; carIdx = -1; altRuns.clear() }
+        if (m !== model) { model = m; carIdx = -1; altRuns.clear(); keptFrom = -1.0 }
         if (newTrip) { following = true; entered = false; enterMs = r.dbl("NAV_ENTER_CAMERA_MS", 1500.0) }
         publish(force = false)
+        keepRoute()
         camera()
     }
 
@@ -116,7 +117,23 @@ object NavMapLayer {
         for (id in usedMarks) NativeCore.markRemove(id)
         usedMarks.clear()
         for (id in images.values) NativeCore.markImageRelease(id)
-        images.clear(); state = null; model = null; carIdx = -1; publishedZoom = Float.NaN
+        images.clear(); state = null; model = null; keptFrom = -1.0; carIdx = -1; publishedZoom = Float.NaN
+        // The saved route goes with the trip, not with the screen (the screen is made anew while a trip goes on).
+        if (NavTrip.state.value.let { it == null || it.ended || !it.active }) NativeCore.routeTiles(DoubleArray(0))
+    }
+
+    /** The map along the way ahead is downloaded at the start, after every change of the route and again every 10 km (a long route in parts). */
+    private var keptFrom = -1.0
+    private fun keepRoute() {
+        val rt = model?.route ?: return
+        val along = state?.status?.optDouble("along", 0.0) ?: 0.0
+        if (keptFrom >= 0 && along - keptFrom < 10_000) return
+        keptFrom = along
+        val from = carIdx.coerceIn(0, max(0, rt.size - 1))
+        val out = ArrayList<Double>()
+        for (i in from until rt.size) { out.add(rt.lat[i]); out.add(rt.lng[i]) }
+        for (part in rt.next) for (i in 0 until part.size) { out.add(part.lat[i]); out.add(part.lng[i]) }
+        NativeCore.routeTiles(out.toDoubleArray())
     }
 
     // ---------------- camera ----------------
@@ -145,14 +162,14 @@ object NavMapLayer {
             s.transport.toDouble()))
         if (c.size < 5) return
         val enter = !entered
-        val ms = if (enter) enterMs else r.dbl("NAV_FOLLOW_GLIDE_MS", 1000.0)
+        val ms = if (enter) enterMs else r.dbl("NAV_FOLLOW_GLIDE_MS", 1250.0)   // a little longer than positions are apart, so the map is still moving when the next one comes
         if (enter) enterEnd = android.os.SystemClock.uptimeMillis() + ms.toLong()
         entered = true
         NativeCore.followTo(c[0], c[1], c[2], c[3], c[4], 0.5, ms / 1000.0, if (enter) 1 else 2)
     }
 
     /** "Recenter" / "Turn-by-Turn Mode": back to the follow camera (enter glide again). */
-    fun recenter() { setFollowing(true, "recenter"); entered = false; enterMs = r.dbl("NAV_FOLLOW_GLIDE_MS", 1000.0); camera() }
+    fun recenter() { setFollowing(true, "recenter"); entered = false; enterMs = r.dbl("NAV_RECENTER_MS", 1000.0); camera() }
 
     /** "Overview": the whole route on screen, north up, flat; following pauses (iOS overview insets L/R 50, T/B 40 pt). */
     fun overview() {

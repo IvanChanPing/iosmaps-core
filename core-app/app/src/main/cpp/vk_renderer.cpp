@@ -974,8 +974,9 @@ bool VkRenderer::setStyle(const TileId& id, const MeshStyle* owner, int styleZoo
     const std::size_t keep = styled.begin()->first / kLookKeys == styled.rbegin()->first / kLookKeys ? 4 : 6;   // 6 while two looks are in use
     while (styled.size() > keep) {   // keep the style zooms nearest this one
         auto far = styled.begin();
-        for (auto s = styled.begin(); s != styled.end(); ++s)
-            if (std::abs(s->first - styleZoom) > std::abs(far->first - styleZoom)) far = s;
+        // By zoom, not by key: the look still on screen (lookFrom_) went first, so a piece showed the colours of another zoom for a moment.
+        const auto cost = [&](int key) { return std::abs(key % kLookKeys - styleZoom % kLookKeys) + (key / kLookKeys == styleZoom / kLookKeys || key / kLookKeys == lookFrom_ ? 0 : kLookKeys); };
+        for (auto s = styled.begin(); s != styled.end(); ++s) if (cost(s->first) > cost(far->first)) far = s;
         styled.erase(far);
     }
     return true;
@@ -1341,6 +1342,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             diag::log("layer fade done layer=%s direction=%s elapsedMs=%.1f configuredMs=500",kMeshLayerNames[layer],fade.present?"in":"out",(clock_.now-fade.started)*1000);
         layerFadeWasActive_[k]=fade.active();
     }
+    paintFade_.step(markingsVisible_,clock_.dt,clock_.now);outlineFade_.step(buildingLines_,clock_.dt,clock_.now);
     // Satellite mode: the core passes no vector items. TileFades keeps earlier pieces wherever no admitted source covers
     // them, and an empty selection covers nothing, so every pre-switch map tile stayed on screen over the imagery (globe /
     // tilted path: each kept tile's background grid painted in the satellite grey 0x7F7F7F, hiding imagery and near
@@ -1544,22 +1546,26 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             const auto nearest = [&](int key) {
                 auto pick = styled.find(key);
                 if (pick == styled.end()) {
+                    // The same look first, then the one on screen before. By key alone a trip's start took the transit colours for a moment (117 is nearer to 216 than 16).
+                    const auto cost = [&](int k) { const int look = k / kLookKeys;
+                        return std::abs(k % kLookKeys - key % kLookKeys) + (look == key / kLookKeys ? 0 : look == std::max(lookFrom_, 0) ? kLookKeys : 2 * kLookKeys); };
                     pick = styled.begin();
-                    for (auto s = styled.begin(); s != styled.end(); ++s)
-                        if (std::abs(s->first - key) < std::abs(pick->first - key)) pick = s;
+                    for (auto s = styled.begin(); s != styled.end(); ++s) if (cost(s->first) < cost(pick->first)) pick = s;
                 }
                 return pick;
             };
             auto pick = nearest(frameZoom);
-            const bool oneLook = item.id.layer != 2;   // navigation changes the street detail only (styleMesh)
+            // Navigation changes the street detail only (styleMesh), the transit look the whole map except traffic, train lines and house numbers.
+            const bool transitLook = frameZoom / kLookKeys == kLookTransit || lookFrom_ == kLookTransit;
+            const bool oneLook = item.id.layer >= 7 || (item.id.layer != 2 && !transitLook);
             const bool hasLook = oneLook || pick->first / kLookKeys == frameZoom / kLookKeys;
             lookMissing = lookMissing || !hasLook;
             const std::vector<DrawBatch>* batches = &pick->second->batches;
             if (lookFrom_ >= 0 && !oneLook) {
                 const auto before = nearest(lookFrom_ * kLookKeys + frameZoom % kLookKeys);
                 if (before->first / kLookKeys == lookFrom_ && before != pick) {
-                    if (lookMix_ <= 0) { pick = before; batches = &pick->second->batches; }
-                    else if (lookMix_ < 1) { auto& m = mixed_[mixedCount++]; mixBatches(before->second->batches, pick->second->batches, lookMix_, m); batches = &m; }
+                    if (lookMix_ <= 0 || !hasLook) { pick = before; batches = &pick->second->batches; }
+                    else if (lookMix_ < 1) { auto& m = mixed_[mixedCount++]; mixBatches(before->second->batches, pick->second->batches, lookMix_, m); if (item.id.layer != 3 || m.size() == batches->size()) batches = &m; }   // buildings are picked by their number in the list
                 }
             }
             it->second.lastFrame = frameNumber_; it->second.lastUsed = clock_.now;
@@ -1866,7 +1872,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         const auto streetHeights = [&] { return globeOn_ ? globeNearDraw && (flatTurned || terrainG_ > 0) : groundDepthW > 0; };
         const auto drawBatch = [&](const DrawBatch& b,int claim=0) {
             const BatchLook look = lookAt(b, current->step, current->part);
-            const float opacity = look.argb >> 24 == 255 ? current->item->opacity : current->item->opacityThin;
+            const std::uint8_t of = current->item->id.layer;
+            const float opacity = (look.argb >> 24 == 255 ? current->item->opacity : current->item->opacityThin) *
+                (of == 2 && (b.pass == 4 || b.pass == 5) ? paintFade_.alpha : of == 3 && b.kind == DrawBatch::Kind::Line ? outlineFade_.alpha : 1.f);
             if (!shows(look.argb) || !(opacity > 0)) return false;
             // A see-through or fading line is masked, then covered over the same triangles, so its overlaps blend once.
             // Street areas do not need that: their triangles do not overlap, and mask and cover know no heights, so the ground came through again.
@@ -1913,7 +1921,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     if(std::min(at,sheets.size()-1)<from||std::min(at,sheets.size()-1)>=from+count)continue;}
                 if(l.item->id.layer==3)continue; // footprint batches belong solely to pass0;3D has its own indexed pass
                 // Display-only switch: retain source beds/kerbs, skip lane/crosswalk masks AND colour submissions.
-                if (!markingsVisible_ && l.item->id.layer == 2 && (pass == 4 || pass == 5)) continue;
+                if (paintFade_.alpha <= 0 && l.item->id.layer == 2 && (pass == 4 || pass == 5)) continue;
                 for (const auto& b : *l.batches) if (b.pass == pass && (shows(b.argb) || l.step != 0)) run.push_back({&l, &b});
             }
             if(heightsOnly){for(const auto& [l,b]:run)if(lookAt(*b,l->step,l->part).argb>>24==255){use(*l);drawBatch(*b,2);}return;}   // see-through areas hide nothing
@@ -2051,7 +2059,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             l.visibility->each(view,buildingSelection_,[&](std::size_t index) {
                 const auto& b=(*l.batches)[index];
                 if(!buildingIntersects(b,view))return;
-                if(!buildingLines_&&b.kind==DrawBatch::Kind::Line)return;
+                if(outlineFade_.alpha<=0&&b.kind==DrawBatch::Kind::Line)return;
                 ++buildingWork[0];
                 if(b.pass==0){use(l);if(drawBatch(b)&&b.kind==DrawBatch::Kind::Fill)++stats.footprints;}
             });
@@ -2098,7 +2106,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if(landmarks_->drawFlat(f.cmd,mk,m,light,push.rotation,p.opacity,viewport,frameNumber_))landmarkFading_=true;
                 ++stats.batches;
             }
-            if(!flat.empty()){bound=VK_NULL_HANDLE;current=nullptr;havePush=false;}
+            if(!flat.empty()){
+                bound=VK_NULL_HANDLE;current=nullptr;havePush=false;
+                // The models bind their picture as set 0; on a turned map that is where every tile's place is read. Without this all streets were
+                // gone as soon as a special building was in sight (owner 2026-12-25 "You removed streets", build 178).
+                if(globeOn_)vkCmdBindDescriptorSets(f.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,globeLayout_,0,1,&globeFrames_[frame_].set,0,nullptr);
+            }
         }
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.

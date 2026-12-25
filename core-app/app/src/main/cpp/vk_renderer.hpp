@@ -47,7 +47,7 @@ public:
     bool detachSurface(std::string& error);
     bool attachSurface(ANativeWindow* window, std::string& error);
     bool hasSurface() const { return swapchain_ != VK_NULL_HANDLE; }
-    bool fading() const { return landmarkFading_||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
+    bool fading() const { return landmarkFading_||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||paintFade_.active()||outlineFade_.active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
     void setBuildingLines(bool on) { buildingLines_ = on; }   // outlines around flat buildings; the iPhone shows none
@@ -241,6 +241,7 @@ private:
     // Owner-designed 0.5 s fades of [0] flat detail streets (layer 2) and [1] buildings (layer 3); the last drawn items of a
     // layer are kept so a fade-out can keep drawing them (re-placed for the current camera) after core stops sending them.
     std::array<LayerFade,2> layerFades_{};
+    LayerFade paintFade_{1.f,true}, outlineFade_{};   // the switches for road paint and for the lines around flat buildings
     std::array<std::vector<DrawItem>,2> layerRetained_;
     std::array<bool,2> layerFadeWasActive_{};
     std::array<std::size_t,6> commandCounts_{}; // per-second: map pushes, scissors, skipped; label binds, pushes, skipped

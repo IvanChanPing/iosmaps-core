@@ -51,6 +51,11 @@ jobs:
           # Tiles that replace each other while zooming fade, without a jump or a gap (core-app/hostcheck/fade_check.cpp).
           g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/fade_check.cpp "$c"/{camera,globe}.cpp -o "$RUNNER_TEMP/fade_check"
           "$RUNNER_TEMP/fade_check"
+          # Pins, route lines, station dots and traffic icons fade too; the map camera keeps its speed while driving.
+          g++ -std=c++20 -O1 -I"$c" core-app/hostcheck/mark_fades_check.cpp -o "$RUNNER_TEMP/mark_fades_check"
+          "$RUNNER_TEMP/mark_fades_check"
+          g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/camera_check.cpp "$c"/{camera,globe}.cpp -o "$RUNNER_TEMP/camera_check"
+          "$RUNNER_TEMP/camera_check"
           # A fading piece of a tile draws only its own part, and never loses anything that touches it (core-app/hostcheck/piece_check.cpp).
           g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/piece_check.cpp -o "$RUNNER_TEMP/piece_check"
           "$RUNNER_TEMP/piece_check"

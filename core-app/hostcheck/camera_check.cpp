@@ -75,6 +75,16 @@ int main(){try{
      double good,bad,j,k;into(Camera::Glide::Follow,good,j);into(Camera::Glide::Plain,bad,k);
      std::cout<<"into a trip: "<<good<<" s, tilt at most "<<j<<" a picture (started anew at every position: "<<bad<<" s)\n";
      if(good>1.5||j>0.01||bad<2)throw std::runtime_error("the move into a trip is not one move");}
+    // Driving 15 m/s, a position about every second: the map never stops at a position, never runs back, and stands still when the car does.
+    {const auto drive=[](Camera::Glide glide,double& slowest,double& fastest){Camera n(0.3,0.4,17);n.setViewport(1080,2376,3);const double metre=1/(40075016.686*0.757);
+      double t=0,next=0,last=0.3,speed=0;slowest=1e9;fastest=0;int k=0;
+      for(;t<60;t+=1.0/60){if(t>=next){const double x=0.3+std::min(t,40.0)*15*metre;n.animateTo(x,0.4,17,0.2*std::sin(t/5),0.8,glide==Camera::Glide::Follow?1.25:1.0,t,true,glide);next=t+0.95+0.1*(k++%3)/2;}
+       n.step(t);const double x=n.snapshot().cx;speed=(x-last)/metre*60;last=x;if(t>5&&t<38){slowest=std::min(slowest,speed);fastest=std::max(fastest,speed);}
+       if(speed<-0.01)throw std::runtime_error("the driving map runs backwards");}
+      if(speed>0.01||std::abs(n.snapshot().cx-0.3-40*15*metre)>metre*0.6)throw std::runtime_error("the driving map does not come to rest at the car");};
+     double a,b,c,d;drive(Camera::Glide::Follow,a,b);drive(Camera::Glide::Plain,c,d);
+     std::cout<<"driving 15 m/s: map moves "<<a<<".."<<b<<" m/s (eased anew at every position: "<<c<<".."<<d<<")\n";
+     if(a<10||b>20)throw std::runtime_error("the driving map does not keep its speed");}
     // A finger holds raised ground: the place 150 m up under the finger is under it again after a drag in the 3D view.
     {const auto slip=[](double told){Camera r(0.3015,0.3758,17);r.setViewport(1080,2376,3);r.animateTo(0.3015,0.3758,17,0.4,0.9,0,0,true);r.step(1);r.setGroundHeight(told);
       const auto view=[&]{const auto s=r.snapshot();return globe::makeView(s.cx,s.cy,s.zoom,s.widthPx,s.heightPx,s.density,s.bearing,s.pitch);};

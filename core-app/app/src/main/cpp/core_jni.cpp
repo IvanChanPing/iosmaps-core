@@ -222,6 +222,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_flyTo(JNIEnv*
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_followTo(JNIEnv*, jobject, jdouble lat, jdouble lon, jdouble zoom,
         jdouble bearing, jdouble tilt, jdouble row, jdouble seconds, jint glide) { iosmaps::core::followTo(lat, lon, zoom, bearing, tilt, row, seconds, glide); }
 // Nav follow camera (nav_camera.hpp): route once, then one update per position. Main thread.
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_routeTiles(JNIEnv* env, jobject, jdoubleArray line) {
+    std::vector<double> v(static_cast<std::size_t>(env->GetArrayLength(line)));
+    env->GetDoubleArrayRegion(line, 0, static_cast<jsize>(v.size()), v.data());
+    iosmaps::core::setRouteTiles(std::move(v));
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_navCameraRoute(JNIEnv* env, jobject, jdoubleArray line, jdoubleArray steps, jdoubleArray marks) {
     const auto read = [env](jdoubleArray a) {
         std::vector<jdouble> v(static_cast<std::size_t>(env->GetArrayLength(a)));

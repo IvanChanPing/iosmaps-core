@@ -79,6 +79,7 @@ void fling(float vxPxPerS, float vyPxPerS);
 // Coordinates are WGS84 degrees; screen points are the map surface's pixels (the same space as touch()).
 // flyTo: animate the camera to lat/lon (zoom < 0 keeps the zoom) over durationS (<= 0 jumps). UI thread; wakes the render.
 void flyTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double durationS);   // NaN angle = keep
+void setRouteTiles(std::vector<double> latLon);   // the map along a trip's route, fetched at its start; empty = over
 // followTo: flyTo with lat/lon placed on screen row `row` (0 top .. 1 bottom) of the target camera (nav follow camera).
 void followTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double row, double durationS, int glide = 0);   // glide: 0 plain, 1 the move into a trip, 2 following it (camera.hpp Glide)
 // project: lat/lon pairs -> screen x/y pairs of the LAST PRESENTED frame (so pins match the pixels on screen); a point that

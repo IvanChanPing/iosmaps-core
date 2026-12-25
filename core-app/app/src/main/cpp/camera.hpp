@@ -123,8 +123,12 @@ private:
     // north once zoomed out to where iOS does not rotate (canRotate needs iOS zoom > 6).
     bool settling_ = false;
     double settleStart_ = 0, settleFrom_[2] = {}, settleTo_[2] = {};
+    // Glide::Follow runs on a cubic curve that starts with the speed the map has and arrives at travelling speed, so it never stops at a position
+    // (iOS VKRunningCurve appendPosition 0x1b6a8d5f8: handles of a third of the speed, at most half the way).
+    bool curve_ = false; double curveV0_[5] = {}, curveV1_[5] = {};   // change over the whole piece at its start and end, as animTo_
     bool entering_ = false;    // the running animation is Glide::Enter
     bool animating_ = false;   // animateTo: cx, cy, zoom from/to
+    double steppedAt_ = 0;   // time of the last picture: state_ is the place then
     double animStart_ = 0, animDuration_ = 0, animFrom_[5] = {}, animTo_[5] = {};   // cx, cy, zoom, bearing, pitch
     bool globeActive() const;
     double iosZoomNow() const;

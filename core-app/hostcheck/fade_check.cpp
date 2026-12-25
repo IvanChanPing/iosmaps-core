@@ -3,6 +3,7 @@
 // Contract: production p clamps/easing/cutoff and exact previously-presented source identities/regions.
 // Verification: assertions below; shader/pixel presentation is covered by the real Android tour receipts/images.
 #include "tile_fade.hpp"
+#include "globe.hpp"
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -42,6 +43,14 @@ int main(){try{
             const double wx=t.cx+(px*co-py*si)/t.pixelsPerWorld(),wy=t.cy+(px*si+py*co)/t.pixelsPerWorld();
             require(pieceInView({17,std::uint32_t(wx*n),std::uint32_t(wy*n)},t),"a piece in sight on a turned map was dropped");}
         require(!pieceInView({17,std::uint32_t(t.cx*std::exp2(17))+9,std::uint32_t(t.cy*std::exp2(17))},t),"a piece far off screen was kept");}
+    // Zoomed out the map is the globe: everything seen lies within viewReach there too (it was three times too wide up to zoom 14).
+    {double most=0;for(const double z:{12.,12.6,13.3,13.99,14.,14.7})for(const double y:{.5,.42,.37,.3,.25,.62,.72})for(const double turn:{0.,.6,1.57,2.8})for(const double tilt:{0.,.4,.8,1.1}){
+        CameraState t;t.zoom=z;t.widthPx=1080;t.heightPx=2376;t.density=3;t.cx=.3;t.cy=y;t.bearing=turn;t.pitch=tilt;
+        const auto view=globe::makeView(t.cx,t.cy,t.zoom,t.widthPx,t.heightPx,t.density,t.bearing,t.pitch);double rx,ry;viewReach(t,rx,ry);
+        for(int gx=0;gx<=8;++gx)for(int gy=0;gy<=16;++gy){double wx,wy;if(!globe::groundPoint(view,float(gx*1080/8.),float(gy*2376/16.),wx,wy))continue;
+            const double k=std::max(std::abs(wx-t.cx)*t.pixelsPerWorld()/rx,std::abs(wy-t.cy)*t.pixelsPerWorld()/ry);
+            if(k>most){most=k;std::cout<<"reach used "<<k<<" zoom "<<z<<" y "<<y<<" turn "<<turn<<" tilt "<<tilt<<"\n";}}}
+     require(most<=1,"the map in sight reaches further than viewReach says");}
     TileFades<Item> tiles;auto coarse=source(parent),fine=source(child);
     tiles.select({coarse},camera,0,totals);tiles.advance(camera,.5);tiles.presented();
     const auto count=totals.tiles;tiles.select({coarse},camera,.6,totals);require(totals.tiles==count,"identical reupload restarted fade");

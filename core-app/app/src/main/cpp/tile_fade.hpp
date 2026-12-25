@@ -65,7 +65,9 @@ inline void viewReach(const CameraState& camera,double& x,double& y){
         constexpr double fifteen=0.2617993877991494,steepest=1.4835298641951802;   // 85 degrees: the horizon itself is endless
         const double top=std::min(camera.pitch+fifteen,steepest),eye=std::max(w,h)/std::tan(fifteen);
         x=y=std::hypot(eye*(std::tan(top)-std::tan(std::min<double>(camera.pitch,steepest))),std::max(w,h)*std::cos(camera.pitch)/std::cos(top));}
-    if(camera.zoom<14)x*=3,y*=3;                   // the globe: towards the poles its tiles are drawn smaller than the flat map says
+    // The globe: towards the poles its tiles are drawn smaller than the flat map says, by the cosine of the latitude; from far out it also bends.
+    if(camera.zoom<14){const double f=camera.zoom<12?3:std::min(3.0,1.1*std::cosh(3.141592653589793*(1-2*camera.cy)));x*=f;y*=f;}
+    x*=1.01;y*=1.01;                               // the round earth: up to 0.13 % more at zoom 14 (fade_check)
 }
 inline bool pieceInView(const TileKey& key,const CameraState& camera){
     float r[4];tileScreenRect(camera,key,r);double x,y;viewReach(camera,x,y);

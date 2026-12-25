@@ -126,6 +126,13 @@ bool Camera::setOblique(bool enabled) {
     return true;
 }
 
+// The place on a cubic curve from a to b at t 0..1; va, vb = its slope at the ends. speed = the slope at t.
+static double curveAt(double a, double b, double va, double vb, double t, double& speed) {
+    const double c3 = va + vb - 2 * (b - a), c2 = 3 * (b - a) - 2 * va - vb;
+    speed = va + t * (2 * c2 + 3 * t * c3);
+    return a + t * (va + t * (c2 + t * c3));
+}
+
 bool Camera::touch(int action, int count, const int* ids, const float* xs, const float* ys) {
     std::lock_guard<std::mutex> l(mutex_);
     if (action == kDown || action == kPointerDown) { flingActive_ = false; animating_ = false; }   // a new touch catches the moving map
@@ -260,6 +267,7 @@ void Camera::fling(float vxPxPerS, float vyPxPerS, double nowS) {
 
 bool Camera::step(double nowS) {
     std::lock_guard<std::mutex> l(mutex_);
+    const struct Stamp { double& at; double now; ~Stamp() { at = now; } } stamp{steppedAt_, nowS};
     if (!(state_.widthPx > 0)) return false;
     bool moved = false;
     // Settle (items 11/12): after a tilt the pitch eases back inside the zoom's limit; zoomed out to where iOS does not
@@ -287,6 +295,11 @@ bool Camera::step(double nowS) {
         double lo = 0, hi = 1, u = t;
         for (int i = 0; i < 30; ++i) { u = (lo + hi) / 2; (bez(u, 0.42, 0.58) < t ? lo : hi) = u; }
         const double e = t >= 1 ? 1.0 : bez(u, 0.0, 1.0);
+        if (curve_) {
+            double at[5];
+            for (int i = 0; i < 5; ++i) { double speed; at[i] = curveAt(animFrom_[i], animTo_[i], curveV0_[i], curveV1_[i], t, speed); }
+            state_.cx = at[0]; state_.cy = at[1]; state_.zoom = at[2]; state_.bearing = wrapAngle(at[3]); state_.pitch = std::max(0.0, at[4]);
+        } else {
         state_.cx = animFrom_[0] + (animTo_[0] - animFrom_[0]) * e;
         state_.cy = animFrom_[1] + (animTo_[1] - animFrom_[1]) * e;
         // iOS moves the eye in a straight line: height (proportional to 2^-zoom) changes linearly, zoom = -log2(lerped height).
@@ -294,6 +307,7 @@ bool Camera::step(double nowS) {
         state_.zoom = -std::log2(h0 + (h1 - h0) * e);
         state_.bearing = wrapAngle(animFrom_[3] + (animTo_[3] - animFrom_[3]) * e);
         state_.pitch = animFrom_[4] + (animTo_[4] - animFrom_[4]) * e;
+        }
         clamp();
         if (t >= 1) animating_ = false;
         moved = true;
@@ -338,6 +352,13 @@ void Camera::animateTo(double cx, double cy, double zoom, double bearing, double
     std::lock_guard<std::mutex> l(mutex_);
     flingActive_ = false;
     const bool same = glide == Glide::Follow && entering_ && animating_ && nowS < animStart_ + animDuration_;   // start, time and place it came from stay
+    double speed[5] = {};   // of the running curve, per second
+    // A running curve goes on from the last picture and its time (as Compose Animatable does): from now it would stand still for one picture.
+    const double from = glide == Glide::Follow && curve_ && animating_ && steppedAt_ >= animStart_ && nowS - steppedAt_ < 0.1 ? std::min(steppedAt_, nowS) : nowS;
+    if (glide == Glide::Follow && curve_ && animating_ && animDuration_ > 0 && nowS < animStart_ + animDuration_)
+        for (int i = 0; i < 5; ++i) { curveAt(animFrom_[i], animTo_[i], curveV0_[i], curveV1_[i], std::max(0.0, from - animStart_) / animDuration_, speed[i]); speed[i] /= animDuration_; }
+    else if (glide == Glide::Follow && curve_ && nowS < animStart_ + animDuration_ + 0.5)   // the next position came a little late: go on as it arrived
+        for (int i = 0; i < 5; ++i) speed[i] = curveV1_[i] / animDuration_;
     if (!same) { animFrom_[0] = state_.cx; animFrom_[1] = state_.cy; animFrom_[2] = state_.zoom; }
     animTo_[0] = animFrom_[0] + wrapHalf(cx - animFrom_[0]);   // clamp() wraps x back into 0..1 afterwards
     animTo_[1] = std::clamp(cy, 0.0, 1.0);
@@ -349,8 +370,16 @@ void Camera::animateTo(double cx, double cy, double zoom, double bearing, double
     settling_ = false;
     if (same) return;
     entering_ = glide == Glide::Enter;
-    animStart_ = nowS; animDuration_ = std::max(0.0, durationS);
+    animStart_ = from; animDuration_ = std::max(0.0, durationS);
     animating_ = true;   // step() applies it (a zero duration lands on the next frame)
+    curve_ = glide == Glide::Follow && animDuration_ > 0;
+    if (!curve_) return;
+    const double way = std::hypot(animTo_[0] - animFrom_[0], animTo_[1] - animFrom_[1]), v = std::hypot(speed[0], speed[1]) * animDuration_;
+    const double hold = v > 0 ? std::min(1.0, 1.5 * way / v) : 0;   // a handle is a third of the speed and at most half the way
+    for (int i = 0; i < 2; ++i) { curveV0_[i] = speed[i] * animDuration_ * hold; curveV1_[i] = animTo_[i] - animFrom_[i]; }
+    for (int i = 2; i < 5; ++i) {   // zoom, heading and tilt come to rest at their goal, without going past it
+        const double d = animTo_[i] - animFrom_[i], s = speed[i] * animDuration_;
+        curveV0_[i] = d * s > 0 ? std::copysign(std::min(std::abs(s), 2 * std::abs(d)), d) : 0; curveV1_[i] = 0; }
 }
 
 CameraState Camera::snapshot() const {

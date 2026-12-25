@@ -53,9 +53,13 @@ impl Move {
 }
 fn linear(t: f64) -> f64 { t }
 
+/// OURS: the dot fades in and out as everything on the map does (mark_fades.hpp).
+const FADE_S: f64 = 0.25;
+
 #[derive(Default)]
 pub struct Puck {
-    shown: bool, lost: bool, fixed_at: f64, x: Move, y: Move, metres: Move,
+    shown: bool, seen: Move,        // seen = 0..1, it comes and goes in FADE_S
+    lost: bool, fixed_at: f64, x: Move, y: Move, metres: Move,
     ring: Option<Move>,             // 0 = dot, 1 = ring
     heading: Move, half_angle: Move, cone: Move,
     shadow: Vec<f64>, out: Vec<Vertex>,
@@ -159,7 +163,7 @@ impl Pen<'_> {
 }
 
 impl Puck {
-    pub fn hide(&mut self) { self.shown = false; }
+    pub fn hide(&mut self) { self.shown = false; }   // frame() fades it out
     /// The phone cannot get a location: the dot stays where it is and turns grey until the next location.
     pub fn lost(&mut self) { self.lost = true; }
 
@@ -173,6 +177,7 @@ impl Puck {
         self.metres.go(now, metres.max(0.0), time, linear);
         if jump { self.ring = None; }
         if self.lost && self.cone.to > 0.0 { self.cone = Move { from: 0.0, to: 1.0, start: now, time: 0.5 }; }   // the wedge comes back
+        if !self.shown { self.seen.go(now, 1.0, FADE_S, linear); }
         self.lost = false;
         self.fixed_at = now;
         self.shown = true;
@@ -196,7 +201,9 @@ impl Puck {
     /// Triangles of this frame. None = nothing to show; else (x, y in the world, seconds until the picture changes by itself).
     pub fn frame(&mut self, now: f64, v: &View) -> Option<(f64, f64, f64)> {
         self.out.clear();
-        if !self.shown || !(v.points_per_m > 0.0 && v.density > 0.0) { return None; }
+        if !self.shown && self.seen.to > 0.0 { self.seen.go(now, 0.0, FADE_S, linear); }
+        let seen = self.seen.at(now, linear);
+        if !self.shown && seen <= 0.0 || !(v.points_per_m > 0.0 && v.density > 0.0) { return None; }
         if self.shadow.is_empty() { self.shadow = disc_shadow(5.0); }   // blur 10 = Gaussian 5
         let metres = self.metres.at(now, linear);
         let radius = (metres * v.points_per_m).max(DOT_R);
@@ -249,10 +256,11 @@ impl Puck {
             let step = if self.lost { 10 } else { pulse_step(now) };
             pen.disc(-height, CENTRE_R * (0.8125 + 0.1875 * step as f64 / 10.0), tint, dot);
         }
+        if seen < 1.0 { for p in self.out.iter_mut() { p.rgba = u32::from_le_bytes(p.rgba.to_le_bytes().map(|c| (c as f64 * seen).round() as u8)); } }
         // When to draw again: fades every frame, the wedge 30 times a second (Apple's rate), a glide when it has gone a quarter pixel (GPS
         // jitter while standing still must not keep the whole map redrawing), and the next pulse step.
         let mut wait = f64::INFINITY;
-        if change.running(now) || !self.lost && self.cone.running(now) { wait = 0.0; }
+        if self.seen.running(now) || change.running(now) || !self.lost && self.cone.running(now) { wait = 0.0; }
         if !self.lost && (self.heading.running(now) || self.half_angle.running(now)) { wait = wait.min(1.0 / 30.0); }
         let pixels_per_world = v.points_per_m * v.density * 40075016.686 * self.y_cos();
         let mut glide = |m: &Move, scale: f64| if m.running(now) {
@@ -324,7 +332,7 @@ mod tests {
     }
     #[test] fn the_dot_has_apples_sizes() {
         let mut p = Puck::default();
-        p.location(0.0, 0.3, 0.4, 5.0);
+        p.location(-1.0, 0.3, 0.4, 5.0);
         let (x, y, wait) = p.frame(1.499, &view(0.27)).unwrap();
         assert_eq!((x, y), (0.3, 0.4));
         assert!((reach(&p, true) - 24.5).abs() < 0.01, "{}", reach(&p, true));   // 16 pt across at 3 px per pt, plus half a pixel
@@ -390,6 +398,17 @@ mod tests {
         assert!(!has(&p, 0xffff8800) && has(&p, 0xff938e8e) && p.triangles().len() < with_wedge);
         p.location(20.0, 0.5, 0.5, 5.0); p.frame(21.0, &view(0.27));
         assert!(has(&p, 0xffff8800) && !has(&p, 0xff938e8e) && p.triangles().len() == with_wedge);
+    }
+    #[test] fn it_fades_in_and_out() {
+        let mut p = Puck::default();
+        let most = |p: &Puck| p.triangles().iter().map(|v| v.rgba >> 24).max().unwrap_or(0);
+        p.location(0.0, 0.5, 0.5, 5.0);
+        assert_eq!(p.frame(0.125, &view(0.27)).unwrap().2, 0.0);
+        assert!((most(&p) as i32 - 128).abs() < 2);
+        p.frame(1.0, &view(0.27)); assert_eq!(most(&p), 255);
+        p.hide(); assert!(p.frame(2.0, &view(0.27)).is_some());
+        p.frame(2.125, &view(0.27)); assert!((most(&p) as i32 - 128).abs() < 2);
+        assert!(p.frame(2.3, &view(0.27)).is_none());
     }
     #[test] fn hidden_or_bad_input_shows_nothing() {
         let mut p = Puck::default();
