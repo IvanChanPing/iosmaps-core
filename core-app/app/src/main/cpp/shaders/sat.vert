@@ -8,7 +8,7 @@ layout(push_constant) uniform Push {
     vec4 transform;   // flat: clip = pos * xy + zw (tile -> clip, y flipped)
     vec4 rotation;    // 2x2 Android surface pre-rotation
     vec4 crop;        // texture sub-rectangle u0, v0 (from the image top), du, dv
-    vec4 view;        // x = record index, y = 1 globe / 0 flat, z = oblique cos (flat)
+    vec4 view;        // x = record index, y = 1 globe / 0 flat, z = oblique cos (flat), w = opacity (sat.frag)
 } pc;
 struct TileRecord {
     mat4 mvp;

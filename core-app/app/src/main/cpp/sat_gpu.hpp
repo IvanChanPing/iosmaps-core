@@ -13,7 +13,7 @@
 namespace iosmaps::core {
 class VkSatellite {
 public:
-    struct Draw { TileKey tex; float crop[4]; float transform[4]; std::uint32_t record = 0; bool globe = false; };
+    struct Draw { TileKey tex; float crop[4]; float transform[4]; std::uint32_t record = 0; bool globe = false; float alpha = 1; };
     VkSatellite(VkDevice device, VkPhysicalDevice physical, VkQueue queue, std::uint32_t queueFamily);
     ~VkSatellite();
     VkSatellite(const VkSatellite&) = delete;
@@ -39,7 +39,7 @@ private:
     VkDevice device_; VkPhysicalDevice physical_; VkQueue queue_; std::uint32_t queueFamily_;
     VkDescriptorSetLayout texLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    VkPipeline pipe_ = VK_NULL_HANDLE;
+    VkPipeline pipe_ = VK_NULL_HANDLE, fadePipe_ = VK_NULL_HANDLE;   // solid; blended = a photo that fades out
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     VkCommandPool uploadPool_ = VK_NULL_HANDLE;

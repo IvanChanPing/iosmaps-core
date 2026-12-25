@@ -1256,6 +1256,17 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if (vkGetQueryPoolResults(device_, timestamps_, frame_ * 2, 2, sizeof ticks, ticks, sizeof(std::uint64_t),
                                   VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             const double ms = static_cast<double>((ticks[1] - ticks[0]) & timestampMask_) * timestampMsPerTick_;
+            Picture& p = pictures_[frame_];
+            p.gpu = ms;
+            const double cpu = p.parts[0] + p.parts[1] + p.parts[2] + p.parts[3];
+            const auto range = [](double v) { std::size_t i = 0; while (i < kTimeRanges.size() && v > kTimeRanges[i]) ++i; return i; };
+            ++gpuRanges_[range(ms)]; ++cpuRanges_[range(cpu)];
+            if (ms > 11.1 || cpu > 8) slowPictures_.push_back(p);
+            else {
+                ++goodPictures_; goodSum_.gpu += ms; goodSum_.tiles += p.tiles; goodSum_.batches += p.batches; goodSum_.vertices += p.vertices;
+                goodSum_.solid += p.solid; goodSum_.letters += p.letters; goodSum_.letterBytes += p.letterBytes; goodSum_.fading += p.fading;
+                for (std::size_t i = 0; i < 4; ++i) goodSum_.parts[i] += p.parts[i];
+            }
             gpuMsMax_ = std::max(gpuMsMax_, ms); gpuMsSum_ += ms; ++gpuSamples_; lastGpuMs_ = ms;
         }
         timestampWritten_[frame_] = false;
@@ -1328,6 +1339,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // them, and an empty selection covers nothing, so every pre-switch map tile stayed on screen over the imagery (globe /
     // tilted path: each kept tile's background grid painted in the satellite grey 0x7F7F7F, hiding imagery and near
     // Flyover; emulator run 50212806964 f-SATELLITE_FLYOVER.png). The imagery is opaque, so nothing is kept under it.
+    if(satelliteOn_)satellitePlan_.advance(clock_.dt);
     if(satelliteOn_&&items.empty()){tileFades_.clear();for(auto& kept:layerRetained_)kept.clear();paintItems_.clear();}
     // On rotated, tilted and globe views the ground pass spans the view. Running it once
     // per arrival stage erases roads from every earlier stage. Merge only the draw copies
@@ -1562,22 +1574,22 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if (globeOn_) vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, globeLayout_, 0, 1, &globeFrames_[frame_].set, 0, nullptr);
         // Satellite mode: opaque imagery tiles (sat_gpu.hpp). The core hands no vector items in this mode, so nothing else
         // of the map draws; on the globe / perspective camera each tile bends with its own record (after map + ground ones).
-        if (satelliteOn_ && satellite_ && !satellitePlan_.empty()) {
+        if (satelliteOn_ && satellite_) {
             std::vector<VkSatellite::Draw> sd;
-            sd.reserve(satellitePlan_.size());
-            for (const auto& p : satellitePlan_) {
-                if (!satellite_->has(p.tex)) continue;
+            satellitePlan_.each([&](const SatPlan& p, float alpha) {
+                if (!satellite_->has(p.tex)) return;
                 VkSatellite::Draw d{};
+                d.alpha = alpha;
                 d.tex = p.tex; std::copy(p.crop, p.crop + 4, d.crop);
                 if (globeOn_) {
                     const std::size_t index = live.size() + groundDraw_.size() + sd.size();
-                    if (index >= kGlobeRecords) break;
+                    if (index >= kGlobeRecords) return;
                     const globe::TileRecord record = globe::tileRecord(p.geom, globeView_);
                     std::memcpy(globeBytes + kGlobeHeaderBytes + index * sizeof record, &record, sizeof record);
                     d.record = static_cast<std::uint32_t>(index); d.globe = true;
                 } else tileTransform(camera_, p.geom, d.transform);
                 sd.push_back(d);
-            }
+            });
             vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, satellite_->layout(), 0, 1, &globeFrames_[frame_].set, 0, nullptr);
             setScissor(full);
             stats.batches += satellite_->draw(f.cmd, sd, push.rotation, camera_.groundCos(), frameNumber_);
@@ -1778,12 +1790,16 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             }
             return true;
         };
+        // Are the street areas told apart by height in this view? groundDepthW is set per stage below.
+        const auto streetHeights = [&] { return globeOn_ ? globeNearDraw && (flatTurned || terrainG_ > 0) : groundDepthW > 0; };
         const auto drawBatch = [&](const DrawBatch& b,int claim=0) {
             const BatchLook look = lookAt(b, current->step, current->part);
             const float opacity = look.argb >> 24 == 255 ? current->item->opacity : current->item->opacityThin;
             if (!shows(look.argb) || !(opacity > 0)) return false;
             // A see-through or fading line is masked, then covered over the same triangles, so its overlaps blend once.
-            if (!b.once || claim || (look.argb >> 24 == 255 && opacity >= 1)) return submitBatch(b, b.kind, look, opacity, claim);
+            // Street areas do not need that: their triangles do not overlap, and mask and cover know no heights, so the ground came through again.
+            const bool byHeight = b.lit && current->item->id.layer == 2 && streetHeights();
+            if (!b.once || claim || byHeight || (look.argb >> 24 == 255 && opacity >= 1)) return submitBatch(b, b.kind, look, opacity, claim);
             return submitBatch(b, DrawBatch::Kind::LineMask, look, opacity, 0) && submitBatch(b, DrawBatch::Kind::LineCover, look, opacity, 0);
         };
         // Purpose: source terrain sits below base land-use fills, exactly as MapFlatLayers orders the flat reference.
@@ -1828,7 +1844,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if (!markingsVisible_ && l.item->id.layer == 2 && (pass == 4 || pass == 5)) continue;
                 for (const auto& b : *l.batches) if (b.pass == pass && (shows(b.argb) || l.step != 0)) run.push_back({&l, &b});
             }
-            if(heightsOnly){for(const auto& [l,b]:run){use(*l);drawBatch(*b,2);}return;}
+            if(heightsOnly){for(const auto& [l,b]:run)if(lookAt(*b,l->step,l->part).argb>>24==255){use(*l);drawBatch(*b,2);}return;}   // see-through areas hide nothing
             std::sort(run.begin(),run.end(),[](const auto& a,const auto& b){
                 if(a.second->order!=b.second->order)return a.second->order<b.second->order;
                 return a.first!=b.first?a.first<b.first:a.second<b.second;});
@@ -1852,16 +1868,21 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         };
         // The street tiles' passes with heights of their own per sheet. `below` = their passes painted before, put back as height alone: a street
         // that lies under the green stays under it while pieces fade too (owner 2026-12-25 "Sam triangls flas unde gree").
-        const bool byDepth=globeOn_?globeNearDraw&&(flatTurned||terrainG_>0):groundDepthW>0;
+        const bool byDepth=streetHeights();
+        bool heightsIn=false;   // one sheet: its heights go in once per stage, nothing clears them
         const auto drawSheets=[&](std::initializer_list<std::uint8_t> below,std::initializer_list<std::uint8_t> passes,Of of){
-            if(sheets.size()<2){for(const auto pass:passes)drawPass(pass,0,0,of);return;}
+            const auto fading=[&](std::size_t sheet){return std::any_of(live.begin(),live.end(),[&](const Live& l){return l.item->paintStage==paintStage&&l.item->id.layer==2&&l.item->opacity>0&&l.item->opacity<1&&layerOf(l)==sheets[sheet];});};
+            // One sheet can fade too: the whole street layer comes and goes at its zoom limit (owner 2026-12-25, build 171: "Flas stil ther").
+            if(sheets.size()<2){
+                if(byDepth&&!heightsIn&&!sheets.empty()&&fading(0)){heightsIn=true;for(const std::uint8_t pass:{0,6,1,3})drawPass(pass,0,0,Of::Streets,true);}
+                for(const auto pass:passes)drawPass(pass,0,0,of);return;}
             for(std::size_t sheet=0;sheet<sheets.size();++sheet){
                 VkClearAttachment depth{};depth.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depth.clearValue.depthStencil={1,0};
                 VkClearRect rectangle{full,0,1};vkCmdClearAttachments(f.cmd,1,&depth,1,&rectangle);
                 // A fading piece blends every layer it paints: the ground first, then the street on it, so up to a quarter of the ground colour shone
                 // through every street for a moment (owner 2026-12-25 "a lot of flashes on the tiles as I zoom"). Its heights go in first, all of them:
                 // then only the uppermost surface passes the height test and is blended, once. Marks (4, 5) lie on top and stay out of it.
-                const bool fades=std::any_of(live.begin(),live.end(),[&](const Live& l){return l.item->paintStage==paintStage&&l.item->id.layer==2&&l.item->opacity>0&&l.item->opacity<1&&layerOf(l)==sheets[sheet];});
+                const bool fades=fading(sheet);
                 if(byDepth&&fades)for(const std::uint8_t pass:{0,6,1,3})drawPass(pass,sheet,1,Of::Streets,true);
                 else if(byDepth)for(const auto pass:below)drawPass(pass,sheet,1,Of::Streets,true);
                 for(const auto pass:passes)drawPass(pass,sheet,1,of);}
@@ -2168,6 +2189,16 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     si.commandBufferCount = 1; si.pCommandBuffers = &f.cmd; si.signalSemaphoreCount = 1; si.pSignalSemaphores = &rendered_[index];
     if ((r = vkQueueSubmit(queue_, 1, &si, f.fence)) != VK_SUCCESS) { error = vkError("vkQueueSubmit", r); return Result::Failed; }
     timestampWritten_[frame_] = timestamps_ != VK_NULL_HANDLE;
+    {
+        Picture& p = pictures_[frame_];
+        p = {};
+        for (std::size_t i = 0; i < 4; ++i) p.parts[i] = recordParts[i];
+        if (lastPresentAt_.time_since_epoch().count()) p.gapMs = std::chrono::duration<double, std::milli>(start - lastPresentAt_).count();
+        p.tiles = stats.tiles; p.batches = stats.batches; p.vertices = stats.vertices; p.solid = stats.solidTriangles; p.letters = stats.labels.quads;
+        p.letterBytes = stats.labels.uploadedBytes - std::min(letterBytesSeen_, stats.labels.uploadedBytes);
+        p.fading = tileFades_.active(); p.zoom = float(camera_.zoom); p.moving = cameraChanged; p.layout = layoutChanged; p.scene = sceneChanged;
+    }
+    letterBytesSeen_ = stats.labels.uploadedBytes;
     finishStage(3);
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &rendered_[index]; pi.swapchainCount = 1; pi.pSwapchains = &swapchain_; pi.pImageIndices = &index;
@@ -2214,6 +2245,22 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         diag::log("vk commands per second map pushes=%zu scissors=%zu skipped=%zu labels binds=%zu pushes=%zu skipped=%zu",
                   commandCounts_[0], commandCounts_[1], commandCounts_[2], commandCounts_[3], commandCounts_[4], commandCounts_[5]);
         if (gpuSamples_) diag::log("vk gpu frame ms samples=%zu max=%.2f avg=%.2f", gpuSamples_, gpuMsMax_, gpuMsSum_ / gpuSamples_);
+        if (gpuSamples_) {
+            const auto& g = gpuRanges_; const auto& c = cpuRanges_;
+            diag::log("vk pictures by ms (2 4 8 11.1 16.7 22.2 33.3 more) gpu=%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu cpu=%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu",
+                      g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+            gpuRanges_.fill(0); cpuRanges_.fill(0);
+        }
+        if (!slowPictures_.empty()) {
+            const double n = double(std::max<std::size_t>(goodPictures_, 1));
+            diag::log("vk slow pictures=%zu good=%zu good average gpu=%.2f setup=%.2f label=%.2f map=%.2f draw=%.2f tiles=%.0f batches=%.0f vertices=%.0f solid=%.0f letters=%.0f letterBytes=%.0f fading=%.1f",
+                      slowPictures_.size(), goodPictures_, goodSum_.gpu / n, goodSum_.parts[0] / n, goodSum_.parts[1] / n, goodSum_.parts[2] / n, goodSum_.parts[3] / n, goodSum_.tiles / n,
+                      goodSum_.batches / n, goodSum_.vertices / n, goodSum_.solid / n, goodSum_.letters / n, goodSum_.letterBytes / n, goodSum_.fading / n);
+            for (const Picture& p : slowPictures_)
+                diag::log("vk slow picture gpu=%.2f setup=%.2f label=%.2f map=%.2f draw=%.2f tiles=%zu batches=%zu vertices=%zu solid=%zu letters=%zu letterBytes=%zu fading=%zu zoom=%.2f moving=%d layout=%d scene=%d idleBeforeMs=%.1f",
+                          p.gpu, p.parts[0], p.parts[1], p.parts[2], p.parts[3], p.tiles, p.batches, p.vertices, p.solid, p.letters, p.letterBytes, p.fading, p.zoom, p.moving ? 1 : 0, p.layout ? 1 : 0, p.scene ? 1 : 0, p.gapMs);
+        }
+        slowPictures_.clear(); goodSum_ = {}; goodPictures_ = 0;
         gpuSamples_ = 0; gpuMsMax_ = gpuMsSum_ = 0;
         // Road style consistency for this second: frames that drew base/road tiles with more than one style zoom.
         if (styleFrames_) diag::log("map road styles frames=%zu mixed=%zu frame zoom=%d style zoom=%d",

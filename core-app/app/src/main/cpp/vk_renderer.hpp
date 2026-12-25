@@ -14,6 +14,7 @@
 #include "draw_culling.hpp"
 #include "ground_gpu.hpp"
 #include "landmark_gpu.hpp"
+#include "sat_fade.hpp"
 #include "sat_gpu.hpp"
 #include "marks_gpu.hpp"
 #include "glass_gpu.hpp"
@@ -44,7 +45,7 @@ public:
     bool detachSurface(std::string& error);
     bool attachSurface(ANativeWindow* window, std::string& error);
     bool hasSurface() const { return swapchain_ != VK_NULL_HANDLE; }
-    bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||lookBusy_||styleBusy_; }
+    bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
     void setBuildingLines(bool on) { buildingLines_ = on; }   // outlines around flat buildings; the iPhone shows none
@@ -79,7 +80,11 @@ public:
     // Satellite mode (style-7 imagery): this frame's tiles (geom = the tile square drawn, tex = the image used, crop = its
     // sub-rectangle when an ancestor stands in), resident check and upload.
     struct SatPlan { TileKey geom, tex; float crop[4]; };
-    void setSatelliteDraws(std::vector<SatPlan> plan, bool on) { satellitePlan_ = std::move(plan); satelliteOn_ = on; }
+    // holes = squares of the view that have no image at all yet: an old photo over one stays until there is (sat_fade.hpp).
+    void setSatelliteDraws(std::vector<SatPlan> plan, std::vector<TileKey> holes, bool on) {
+        satelliteOn_ = on;
+        if (on) satellitePlan_.set(std::move(plan), std::move(holes)); else satellitePlan_.clear();
+    }
     bool hasSatellite(const TileKey& key) const { return satellite_ && satellite_->has(key); }
     bool uploadSatellite(const TileKey& key, const satellite::Image& image, std::string& error) {
         return satellite_ && satellite_->upload(key, image.width, image.height, image.rgba.data(), frameNumber_, error);
@@ -323,7 +328,7 @@ private:
     std::unique_ptr<VkFlyover> flyover_;              // item 13c-S2: Apple Flyover tiles (flyover_gpu.hpp)
     std::vector<FlyDraw> flyDraws_;
     int flyPending_ = 0, flySorts_ = 0;                // last frame: splat tiles waiting for a re-sort / re-sorts done
-    std::vector<SatPlan> satellitePlan_;
+    SatFades<SatPlan> satellitePlan_;
     bool satelliteOn_ = false;
     std::vector<VkLandmarks::Key> landmarkMissing_;   // keys placed this frame without a resident model
     std::vector<std::pair<std::uint64_t, std::uint64_t>> treeKeys_;   // step 5: (model, map) groups of one tile, reused
@@ -386,6 +391,17 @@ private:
     std::uint64_t timestampMask_ = 0;
     bool timestampWritten_[2]{};
     double gpuMsMax_ = 0, gpuMsSum_ = 0;
+    // Every slow picture is logged with what was in it (owner 2026-12-25 "If it only shows one worst frame then you mis all the others"):
+    // graphics time over one 90 Hz step, or more than 8 ms spent on writing its commands. The good ones go into one average to compare with.
+    // As Google's tools do it: JankStats reports every frame with the state of the app during it (developer.android.com/topic/performance/jankstats),
+    // Android Performance Tuner counts every frame in time ranges and uploads the counts (developer.android.com/games/sdk/performance-tuner/custom-engine).
+    static constexpr std::array<double, 7> kTimeRanges{2, 4, 8, 11.1, 16.7, 22.2, 33.3};   // ms, the last range is everything above
+    std::array<std::size_t, 8> gpuRanges_{}, cpuRanges_{};
+    struct Picture { double gpu = 0; std::array<double, 4> parts{}; double gapMs = 0; std::size_t tiles = 0, batches = 0, vertices = 0, solid = 0, letters = 0, letterBytes = 0, fading = 0; float zoom = 0; bool moving = false, layout = false, scene = false; };
+    std::array<Picture, 2> pictures_{};   // the graphics time of a picture is read two pictures later
+    std::vector<Picture> slowPictures_;
+    Picture goodSum_{};
+    std::size_t goodPictures_ = 0, letterBytesSeen_ = 0;
     // Item 8 (owner 2026-12-21 "stutters while touching"): one log line per late frame (present gap > 50 ms), max 10 a
     // second, so each hitch can be split into GPU time, render-thread record parts and time spent outside drawTiles.
     std::chrono::steady_clock::time_point lastPresentAt_{};double lastGpuMs_ = 0;std::size_t hitchLogs_ = 0;

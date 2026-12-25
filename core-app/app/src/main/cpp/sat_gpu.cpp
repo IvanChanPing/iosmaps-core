@@ -27,6 +27,7 @@ VkSatellite::~VkSatellite() {
     if (pool_) vkDestroyDescriptorPool(device_, pool_, nullptr);
     if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
     if (pipe_) vkDestroyPipeline(device_, pipe_, nullptr);
+    if (fadePipe_) vkDestroyPipeline(device_, fadePipe_, nullptr);
     if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
     if (texLayout_) vkDestroyDescriptorSetLayout(device_, texLayout_, nullptr);
 }
@@ -80,6 +81,10 @@ bool VkSatellite::init(VkRenderPass renderPass, VkDescriptorSetLayout records, c
     pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pDepthStencilState = &dss; pi.pColorBlendState = &cb;
     pi.pDynamicState = &ds; pi.layout = layout_; pi.renderPass = renderPass; pi.subpass = 0;
     if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &pipe_)) != VK_SUCCESS) { error = vkFail("sat pipeline", r); return false; }
+    opaque.blendEnable = VK_TRUE;
+    opaque.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA; opaque.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA; opaque.colorBlendOp = VK_BLEND_OP_ADD;
+    opaque.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; opaque.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA; opaque.alphaBlendOp = VK_BLEND_OP_ADD;
+    if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &fadePipe_)) != VK_SUCCESS) { error = vkFail("sat fade pipeline", r); return false; }
     VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sc.magFilter = sc.minFilter = VK_FILTER_LINEAR; sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; sc.maxLod = 0.f;
@@ -202,23 +207,24 @@ bool VkSatellite::upload(const TileKey& key, int width, int height, const std::u
 
 std::size_t VkSatellite::draw(VkCommandBuffer cmd, const std::vector<Draw>& draws, const float rotation[4], float obliqueCos, std::uint64_t frame) {
     std::size_t drawn = 0;
-    bool bound = false;
+    VkPipeline bound = VK_NULL_HANDLE;
     for (const auto& d : draws) {
         const auto it = tiles_.find(d.tex);
         if (it == tiles_.end()) continue;
-        if (!bound) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_);
+        const VkPipeline pipe = d.alpha < 1 ? fadePipe_ : pipe_;
+        if (bound != pipe) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             const VkDeviceSize zero = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &mesh_, &zero);
             vkCmdBindIndexBuffer(cmd, mesh_, indexOffset_, VK_INDEX_TYPE_UINT16);
-            bound = true;
+            bound = pipe;
         }
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1, &it->second.set, 0, nullptr);
         SatPush p{};
         std::copy(d.transform, d.transform + 4, p.transform);
         std::copy(rotation, rotation + 4, p.rotation);
         std::copy(d.crop, d.crop + 4, p.crop);
-        p.view[0] = float(d.record); p.view[1] = d.globe ? 1.f : 0.f; p.view[2] = obliqueCos;
+        p.view[0] = float(d.record); p.view[1] = d.globe ? 1.f : 0.f; p.view[2] = obliqueCos; p.view[3] = d.alpha;
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDrawIndexed(cmd, indexCount_, 1, 0, 0, 0);
         it->second.lastFrame = frame;

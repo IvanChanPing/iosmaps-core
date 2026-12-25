@@ -2625,7 +2625,7 @@ void renderLoop() {
                     diag::log("satellite upload %d/%u/%u FAILED %s", k.z, k.x, k.y, why.c_str());
             }
             std::vector<VkRenderer::SatPlan> plan;
-            std::vector<TileKey> missing;
+            std::vector<TileKey> missing, holes;
             const bool sat = satelliteMode.load();
             if (sat && svc && !svc->satellite.endpoint.empty()) {
                 std::set<TileKey> seen;
@@ -2637,6 +2637,7 @@ void renderLoop() {
                     const bool emptyHere = emptyNow.count(s) != 0;
                     if (!emptyHere && !renderer->hasSatellite(s)) missing.push_back(s);
                     TileKey t = s;
+                    const std::size_t before = plan.size();
                     for (int d = 0; d <= 3; ++d) {
                         if ((d > 0 || !emptyHere) && !emptyNow.count(t) && renderer->hasSatellite(t)) {
                             const double n = std::ldexp(1.0, d);
@@ -2647,6 +2648,7 @@ void renderLoop() {
                         if (t.z <= 1) break;
                         t = t.parent();
                     }
+                    if (plan.size() == before) holes.push_back(s);
                 }
             }
             // Receipt: how much imagery this frame draws (own image or ancestor stand-in) and what is still on its way.
@@ -2655,7 +2657,7 @@ void renderLoop() {
                 diag::log("satellite plan draws=%zu missing=%zu resident=%zu", plan.size(), missing.size(), renderer->satelliteTiles());
                 lastPlan = plan.size(); lastMissing = missing.size();
             }
-            renderer->setSatelliteDraws(std::move(plan), sat);
+            renderer->setSatelliteDraws(std::move(plan), std::move(holes), sat);
             std::lock_guard<std::mutex> l(mutex);
             if (missing != satWanted) { satWanted = std::move(missing); changed.notify_all(); }
         }
