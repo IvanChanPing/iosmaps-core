@@ -6,6 +6,9 @@ projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 ## 2026-12-25
 - 2026-12-25 16:35 — Hiking map from Apple's own data: height lines with their heights (brown on rock, green in the woods), shaded mountains and trails. It comes up by itself while a place in one of Apple's hiking areas is open, such as Yosemite, as on the iPhone. To keep it on: Profile > Preferences > Map > Hiking map.
 - 2026-12-25 16:35 — Trails now look as on the iPhone: a thin white line with a soft dark edge and a grey name.
+- 2026-12-25 17:05 — Trips keep your destination and choices such as avoiding tolls, a planned departure shows the right arrival time, and a saved trip can be picked up again
+- 2026-12-25 17:05 — Search, shared links and Look Around recover by themselves after a failed connection; train and bus departures refresh
+- 2026-12-25 17:05 — Photos of a place stay inside the screen when you drag them, and updating the app retries and shows the complete release notes
 - 2026-12-25 16:35 — The phone stays cooler while you move the map: names are worked out about ten times a second, as on the iPhone, instead of for every single picture. In between they move and turn with the map
 - 2026-12-25 16:35 — Slow traffic shows on the blue route line in yellow, red and dark red, in the trip overview and while driving
 - 2026-12-25 16:35 — Highway signs are sharper and drawn like the iPhone's small ones; signs like Texas farm roads have their lettering back
