@@ -1949,6 +1949,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             l.visibility->each(view,buildingSelection_,[&](std::size_t index) {
                 const auto& b=(*l.batches)[index];
                 if(!buildingIntersects(b,view))return;
+                if(!buildingLines_&&b.kind==DrawBatch::Kind::Line)return;
                 ++buildingWork[0];
                 if(b.pass==0){use(l);if(drawBatch(b)&&b.kind==DrawBatch::Kind::Fill)++stats.footprints;}
             });

@@ -287,6 +287,9 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         RowDivider()
         SwitchRow("Lanes & crosswalks", MapDisplay.markings) { MapDisplay.setMarkings(ctx, it) }
         RowDivider()
+        // buildingLinesRow — green switch: thin grey outlines around the buildings of the flat map.
+        SwitchRow("Building lines", MapDisplay.buildingLines) { MapDisplay.setBuildingLines(ctx, it) }
+        RowDivider()
         // placeIconsRow — green switch: the round place icons and their names on the map (shops, stations, parks).
         SwitchRow("Place Icons", MapDisplay.placeIcons) { MapDisplay.setPlaceIcons(ctx, it) }
         RowDivider()

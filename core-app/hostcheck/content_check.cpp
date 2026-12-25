@@ -202,7 +202,7 @@ int main(int argc,char** argv){try{
      require(own.solid.vertices.front().r==222&&own.solid.vertices.front().a==255&&own.solid.vertices.front().slot==0,"3D building lost its colour");
      float tone[3];packTone(BuildingTone{},tone);require(tone[1]==float(2457<<12|4095)&&std::uint32_t(tone[1])==(2457u<<12|4095u),"packed range not exact");   // + 0.5 in the shader once wrapped 1.0 to 0
      auto look=std::make_shared<BuildingLook>();look->own=true;auto st=std::make_shared<MeshStyle>(*own.style);st->buildings=look;const auto city=styleMesh(*st,17);
-     require(!city.batches.empty()&&std::all_of(city.batches.begin(),city.batches.end(),[](const DrawBatch& b){return b.ownColours&&b.kind==DrawBatch::Kind::Fill;}),"outline left on a coloured building");}
+     require(!city.batches.empty()&&std::all_of(city.batches.begin(),city.batches.end(),[](const DrawBatch& b){return b.ownColours==(b.kind==DrawBatch::Kind::Fill);})&&std::any_of(city.batches.begin(),city.batches.end(),[](const DrawBatch& b){return b.kind==DrawBatch::Kind::Line;}),"city building: fill without its colour, or no outline for the switch");}
     double area=0;const auto& roof=mesh.style->features.front();
     for(unsigned i=roof.firstIndex;i<roof.firstIndex+roof.indexCount;i+=3){double x[3],y[3];
         for(unsigned j=0;j<3;++j){const auto& v=mesh.vertices[mesh.indices[i+j]];x[j]=v.x/32767.0*mesh.quant[0]+mesh.quant[2];y[j]=v.y/32767.0*mesh.quant[1]+mesh.quant[3];}

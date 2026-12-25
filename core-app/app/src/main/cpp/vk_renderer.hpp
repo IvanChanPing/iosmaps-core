@@ -47,6 +47,7 @@ public:
     bool fading() const { return tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||lookBusy_||styleBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
+    void setBuildingLines(bool on) { buildingLines_ = on; }   // outlines around flat buildings; the iPhone shows none
     void setHiddenPlaces(bool icons, std::uint64_t place) { if (labels_ && labels_->setHidden(icons, place)) labelRetry_ = true; }
     // Looks of the map (mesh.hpp kLook...): a style key = style zoom + kLookKeys x look. from >= 0: tiles still show look `from`, moving to the
     // drawn key's look by mix 0..1; buildings 0..1 = navigation colours of raised buildings. lookReady: every tile drawn since expectLook had it.
@@ -238,6 +239,7 @@ private:
     std::vector<TileId> solidDrawn_;
     CameraState layoutCamera_;
     bool labelRetry_=true,fadeWasActive_=false;double fadeLogAt_=0;
+    bool buildingLines_ = false;
     bool markingsVisible_ = true; // render-owned display option; skips only style58 lane/crosswalk passes
     int lookFrom_ = -1; float lookMix_ = 1, navBuildings_ = 0; bool lookBusy_ = false, lookReady_ = false;   // setLook, each frame
     // The whole style zoom the colours have faded to (-1 = none yet): moves to the camera's in kStyleSeconds and is never more than one behind.

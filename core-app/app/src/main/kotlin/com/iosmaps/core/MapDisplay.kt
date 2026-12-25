@@ -26,6 +26,14 @@ object MapDisplay {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("placeIcons", on).apply()
         NativeCore.setPlaceIcons(on)
     }
+    /** "Building lines" (owner 2026-12-25): thin grey outlines around the buildings of the flat map. Off as on the iPhone. Prefs key "buildingLines". */
+    var buildingLines by mutableStateOf(false); private set
+    fun restoreBuildingLines(on: Boolean) { buildingLines = on; NativeCore.setBuildingLines(on) }
+    fun setBuildingLines(ctx: Context, on: Boolean) {
+        buildingLines = on
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("buildingLines", on).apply()
+        NativeCore.setBuildingLines(on)
+    }
     /** "Status box" (owner 2026-12-23: "a setting to turn off the floating box that shows the error"): the small black
      *  status/error text box at the top left of the map (MainActivity CoreStatus). Off = hidden. Prefs key "statusBox". */
     var statusBox by mutableStateOf(false); private set

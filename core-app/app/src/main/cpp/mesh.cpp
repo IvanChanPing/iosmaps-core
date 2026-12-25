@@ -980,8 +980,8 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
         if(mesh.bounds.size()!=mesh.features.size())throw DecodeError("footprint bounds count");
         for(std::size_t i=0;i<mesh.features.size();++i){const auto& f=mesh.features[i];const auto& v=resolve(f);std::uint32_t color=0;float width=0;
             const auto firstBatch=out.batches.size();
-            if(mesh.buildings&&mesh.buildings->own){   // Apple's detailed city: own colours, no outline (building_look.hpp)
-                if(!f.rings)continue;
+            // The outline is always prepared; the renderer leaves it out unless "Building lines" is on (VkRenderer::setBuildingLines).
+            if(f.rings&&mesh.buildings&&mesh.buildings->own){   // Apple's detailed city: own colours (building_look.hpp)
                 out.batches.push_back({DrawBatch::Kind::Fill,f.firstIndex,f.indexCount,0xfff7f7f1u,0,0,0});out.batches.back().ownColours=true;
             }else if(f.rings){v.colour(163,color);if(visible(color))out.batches.push_back({DrawBatch::Kind::Fill,f.firstIndex,f.indexCount,color,0,0,0});}   // item 6: triangles, one direct draw
             else{v.colour(93,color);v.number(97,width);if(visible(color)&&width>0)out.batches.push_back({DrawBatch::Kind::Line,f.firstIndex,f.indexCount,color,width/2,0,0});}
