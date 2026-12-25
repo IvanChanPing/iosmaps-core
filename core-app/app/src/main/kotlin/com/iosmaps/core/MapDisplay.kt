@@ -27,6 +27,16 @@ object MapDisplay {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("placeIcons", on).apply()
         NativeCore.setPlaceIcons(on)
     }
+    /** "Map while zooming" (owner 2026-12-25 "Maybe switch between an se which bes"): how old map pieces give way to new ones. The place in
+     *  this list is the number the native map knows (ZoomChange in tile_fade.hpp). Prefs key "zoomChange". */
+    val zoomChanges = listOf("Fade small pieces" to "The way it was before", "Fade whole tiles" to "A fast zoom skips the steps in between",
+        "Change all together" to "Like Google Maps, no fade", "Change one by one" to "Like MapLibre, no fade")
+    var zoomChange by mutableStateOf(1); private set
+    fun restoreZoomChange(change: Int) { zoomChange = change.coerceIn(zoomChanges.indices); NativeCore.setZoomChange(zoomChange) }
+    fun setZoomChange(ctx: Context, change: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("zoomChange", change).apply()
+        restoreZoomChange(change)
+    }
     /** "Building lines" (owner 2026-12-25): thin grey outlines around the buildings of the flat map. Off as on the iPhone. Prefs key "buildingLines". */
     var buildingLines by mutableStateOf(false); private set
     fun restoreBuildingLines(on: Boolean) { buildingLines = on; NativeCore.setBuildingLines(on) }

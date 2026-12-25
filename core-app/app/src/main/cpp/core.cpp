@@ -116,6 +116,7 @@ ANativeWindow* currentWindow = nullptr;
 bool resized = false, goneRequested = false, goneDone = false;
 bool dirty = false;   // camera moved or new tile geometry arrived: the render thread draws a frame
 std::atomic<bool> placeIcons{true};std::atomic<std::uint64_t> pinnedPlace{0}; // map icons shown; the place under the selected pin (its own icon hides)
+std::atomic<int> zoomChange{1};   // ZoomChange (tile_fade.hpp), Preferences > Map while zooming
 std::atomic<bool> buildingLines{false}; // "Building lines": outlines around flat buildings
 std::atomic<bool> markingsVisible{true}; // UI changes visibility only; immutable source data remains resident
 // 3D switch (owner 2026-12-18 "u never fixed the 3d buildin always on prob"): raised buildings, landmark models and
@@ -3814,7 +3815,7 @@ void renderLoop() {
             renderer->setFloors(floorChoice);
             indoorButton = std::move(button);
         }
-        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildingLines(buildingLines.load());renderer->setHiddenPlaces(!placeIcons.load(),pinnedPlace.load());renderer->setBuildings3d(standing);renderer->setCamera(cam);
+        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setZoomChange(static_cast<ZoomChange>(zoomChange.load()),fallbackCount==0&&cov.blankRegions==0);renderer->setBuildingLines(buildingLines.load());renderer->setHiddenPlaces(!placeIcons.load(),pinnedPlace.load());renderer->setBuildings3d(standing);renderer->setCamera(cam);
         frameItems=fallback;
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetKey,
@@ -4705,6 +4706,11 @@ void setPlaceIcons(bool on) {
     if(placeIcons.exchange(on)==on)return;
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map place icons=%d",on?1:0);changed.notify_all();
+}
+void setZoomChange(int change) {
+    if(change<0||change>3||zoomChange.exchange(change)==change)return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    diag::log("map zoom change=%d",change);changed.notify_all();
 }
 void setBuildingLines(bool on) {
     if(buildingLines.exchange(on)==on)return;

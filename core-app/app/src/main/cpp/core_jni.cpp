@@ -186,6 +186,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_indoorF
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setExactGlobe(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setExactGlobe(on == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setZoomChange(JNIEnv*, jobject, jint change) {
+    iosmaps::core::setZoomChange(change);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setBuildingLines(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setBuildingLines(on == JNI_TRUE);
 }

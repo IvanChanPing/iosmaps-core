@@ -419,6 +419,22 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         SwitchRow("Status box", MapDisplay.statusBox) { MapDisplay.setStatusBox(ctx, it) }
     }
     Spacer(Modifier.height(20.dp))
+    // mapWhileZoomingRows — one choice of four, grey explanation under each, blue check mark at the chosen one.
+    SectionHeader("Map while zooming")
+    GroupBox {
+        MapDisplay.zoomChanges.forEachIndexed { i, (name, text) ->
+            if (i > 0) RowDivider()
+            Row(Modifier.fillMaxWidth().clickable(role = Role.RadioButton) { MapDisplay.setZoomChange(ctx, i) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    BasicText(name, style = title17)
+                    BasicText(text, style = grey17.copy(fontSize = 15.sp))
+                }
+                if (MapDisplay.zoomChange == i) BasicText("✓", style = title17.copy(color = ChromeGlass.blue, fontWeight = FontWeight.SemiBold))
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
     // updateCheckRow — green switch: on = look for a newer build when the app opens (core/Updater.kt, owner 2026-12-23).
     SectionHeader("App")
     GroupBox { SwitchRow("Check for updates", com.iosmaps.core.Updater.enabled) { com.iosmaps.core.Updater.setEnabled(ctx, it) } }

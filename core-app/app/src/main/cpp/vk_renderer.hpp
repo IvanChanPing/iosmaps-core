@@ -50,6 +50,7 @@ public:
     bool fading() const { return nameWait_>=0||landmarkFading_||floorFade_<1||shadeFade_.active()||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||paintFade_.active()||outlineFade_.active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
+    void setZoomChange(ZoomChange change, bool complete) { tileFades_.style(change, complete); }   // Preferences > Map while zooming; complete: no stand-ins on screen
     void setBuildingLines(bool on) { buildingLines_ = on; }   // outlines around flat buildings; the iPhone shows none
     // Indoor maps: the chosen floors. A change fades: the floors shown until now go out while the new ones come in (OURS; the iPhone switches at once).
     void setFloors(const ShownFloors& floors) {

@@ -271,6 +271,7 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         }
         NativeCore.setMarkingsVisible(stored.second)
         MapDisplay.restorePlaceIcons(withContext(Dispatchers.IO) { stored.first.getBoolean("placeIcons", true) })
+        MapDisplay.restoreZoomChange(withContext(Dispatchers.IO) { stored.first.getInt("zoomChange", 1) })
         MapDisplay.restoreBuildingLines(withContext(Dispatchers.IO) { stored.first.getBoolean("buildingLines", false) })
         MapDisplay.restoreIndoor(withContext(Dispatchers.IO) { stored.first.getBoolean("indoor", true) })
         MapDisplay.restoreHiking(withContext(Dispatchers.IO) { stored.first.getBoolean("hiking", false) })
