@@ -155,8 +155,10 @@ internal fun ProfileSheet(onDismiss: () -> Unit) {
         scope.launch { pageAnim.animateTo(0f, tween(LiveTune.profileCloseMs, easing = ProfileExitEase)); page = null }
     }
     val aside = OfflineMaps.aside
-    LaunchedEffect(aside) { if (aside) sheet.snapTo(0f) else sheet.animateTo(1f, tween(LiveTune.profileOpenMs, easing = ProfileEnterEase)) }
-    if (aside) return   // the crop frame of Offline Maps lies over the map; the sheet rises again afterwards
+    val risen = remember { booleanArrayOf(false) }
+    LaunchedEffect(aside) {   // away while the crop frame of Offline Maps is up; back at once, behind the page that covers it again
+        if (aside) sheet.snapTo(0f) else if (risen[0]) sheet.snapTo(1f) else { risen[0] = true; sheet.animateTo(1f, tween(LiveTune.profileOpenMs, easing = ProfileEnterEase)) }
+    }
     Dialog(onDismissRequest = { if (page != null) backToMain() else close() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -236,7 +238,7 @@ private fun ColumnScope.MainPage(ctx: Context, open: (ProfilePage) -> Unit) {
             "Reports", "") { open(ProfilePage.Reports) }
         RowDivider()
         ProfileRow(Color(0xFF8E8E93), { Image(painterResource(R.drawable.sf_cloud_fill), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(Color.White)) },
-            "Offline Maps", OfflineMaps.areas.size.takeIf { it > 0 }?.toString() ?: "Download") { OfflineMaps.openPages() }
+            "Offline Maps", OfflineMaps.areas.size.takeIf { it > 0 }?.toString() ?: "Download") { OfflineMaps.openPages(fromProfile = true) }
         RowDivider()
         ProfileRow(Color(0xFF8E8E93), { Image(painterResource(R.drawable.sf_line_3_horizontal), null, Modifier.size(15.dp), colorFilter = ColorFilter.tint(Color.White)) },
             "Preferences", modeName(RoutePrefs.defaultMode)) { open(ProfilePage.Preferences) }

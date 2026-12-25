@@ -112,9 +112,8 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
                 val trip = com.iosmaps.core.nav.NavTrip.state.collectAsState().value
                 if (trip == null || trip.trip == 0L || !trip.active || trip.ended) com.iosmaps.rea.UsingOfflineLabel(Modifier.align(Alignment.TopCenter))
                 // The search card and buttons are away while the crop frame is up (alpha only: they keep their state).
-                Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (com.iosmaps.rea.OfflineMaps.picking) 0f else 1f }) { ReaContent() }
-                com.iosmaps.rea.OfflineAreaPicker()   // the frame over the map: Profile > Offline Maps > Download New Map
-                com.iosmaps.rea.OfflinePages()   // Offline Maps: list, search, one map
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (com.iosmaps.rea.OfflineMaps.aside) 0f else 1f }) { ReaContent() }
+                com.iosmaps.rea.OfflinePages()   // Offline Maps: list, search, one map, and the crop frame over the map
                 UpdateDialog(this@MainActivity)   // "Build N is available" pop-up (Updater.kt)
             }
         }
@@ -309,8 +308,8 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         val navigating = trip != null && trip.trip != 0L && trip.active && !trip.ended
         // Browse 3D locks pitch and heading. During guidance keep the buildings but let
         // the follow camera tilt and turn. Restore the saved browse view on End Route.
-        LaunchedEffect(navigating, MapDisplay.oblique, preferences, com.iosmaps.rea.OfflineMaps.picking) {
-            if (preferences != null) NativeCore.setOblique(MapDisplay.oblique && !navigating && !com.iosmaps.rea.OfflineMaps.picking)
+        LaunchedEffect(navigating, MapDisplay.oblique, preferences, com.iosmaps.rea.OfflineMaps.aside) {
+            if (preferences != null) NativeCore.setOblique(MapDisplay.oblique && !navigating && !com.iosmaps.rea.OfflineMaps.aside)
         }
         // Turn-by-turn starts in 3D (owner 2026-12-24) unless its own Map card was set to 2D; after the trip the browse map's choice is back.
         var guided by remember { mutableStateOf(false) }

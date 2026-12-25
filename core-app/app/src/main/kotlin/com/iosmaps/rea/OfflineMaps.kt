@@ -34,7 +34,10 @@ object OfflineMaps {
 
     data class Area(val number: Long, val name: String, val bytes: Long, val whole: Boolean, val region: AppleSearch.Region? = null)
     class Piece(val file: String, val path: String, val bytes: Long, val here: Boolean)
-    class Offer(val name: String, val region: AppleSearch.Region, val pieces: List<Piece>) { val bytes = pieces.filterNot { it.here }.sumOf { it.bytes } }
+    class Offer(val name: String, val region: AppleSearch.Region, val pieces: List<Piece>) {
+        /** Still to fetch. */ val bytes = pieces.filterNot { it.here }.sumOf { it.bytes }
+        /** The whole map, as Apple shows it. */ val size = pieces.sumOf { it.bytes }
+    }
     data class Progress(val number: Long, val done: Long, val total: Long)
 
     var areas by mutableStateOf<List<Area>>(emptyList()); private set
@@ -49,7 +52,9 @@ object OfflineMaps {
     var pages by mutableStateOf<List<Page>>(emptyList()); private set
     /** The map whose page is open. */
     var shown by mutableStateOf<Long?>(null); private set
-    fun openPages() { pages = listOf(Page.List); DiagLog.post("offline page open") }
+    /** The profile sheet lies under the pages; else they were opened from the label on the map. */
+    var overProfile by mutableStateOf(false); private set
+    fun openPages(fromProfile: Boolean = false) { overProfile = fromProfile; pages = listOf(Page.List); DiagLog.post("offline page open") }
     fun openSearch() { message = null; pages = listOf(Page.List, Page.Search); DiagLog.post("offline search open") }
     fun openMap(a: Area) { message = null; shown = a.number; pages = listOf(Page.List, Page.Map) }
     fun closePage() { pages = pages.dropLast(1) }
@@ -57,9 +62,9 @@ object OfflineMaps {
     class Pick(val region: AppleSearch.Region, val name: String?, val at: Pair<Double, Double>?, val replaces: Area? = null)
     var pick by mutableStateOf<Pick?>(null); private set
     val picking get() = pick != null
-    /** The profile sheet stays away from the moment a place was chosen until the frame is gone. */
+    /** Profile sheet and search card stay away from the moment a place was chosen until a page covers the map again ([arrived]). */
     var aside by mutableStateOf(false); private set
-    fun stepAside() { aside = true }
+    fun arrived() { aside = false }
     /** The map itself (MainActivity), for the small picture of an area. */
     var surface: java.lang.ref.WeakReference<android.view.SurfaceView>? = null
     /** Counts up when a picture was saved, so the rows read it again. */
@@ -140,7 +145,7 @@ object OfflineMaps {
     }
 
     fun startPicking(p: Pick) { clearOffer(); pick = p; aside = true; DiagLog.post("offline picker open resize=${p.replaces != null}") }
-    fun stopPicking() { pick = null; aside = false; clearOffer() }
+    fun stopPicking() { pick = null; clearOffer() }
     fun say(text: String) { message = text }
 
     fun folder(c: Context) = File(c.filesDir, "offline")
@@ -186,20 +191,21 @@ object OfflineMaps {
         a?.locality ?: a?.subAdminArea ?: a?.adminArea
     } catch (e: java.io.IOException) { DiagLog.post("offline name failed ${e.javaClass.simpleName}"); null } ?: "Map Area"
 
-    /** [frame]: the rectangle on the map in its pixels, kept as the area's small picture. */
-    fun download(c: Context, o: Offer, frame: android.graphics.Rect) {
-        if (progress != null) return
+    /** [frame]: the rectangle on the map in its pixels, kept as the area's small picture; [after] runs when the map may move again. False = not started, see [message]. */
+    fun download(c: Context, o: Offer, frame: android.graphics.Rect, after: () -> Unit): Boolean {
+        if (progress != null) return false
         val dir = folder(c)
-        if (dir.usableSpace < o.bytes * 3 / 2) { message = "There isn't enough free space on this phone."; return }
-        if (waitsForWifi(c)) { message = "Connect to Wi-Fi, or allow cellular in Offline Maps > Downloads."; return }
+        if (dir.usableSpace < o.bytes * 3 / 2) { message = "There isn't enough free space on this phone."; return false }
+        if (waitsForWifi(c)) { message = "Connect to Wi-Fi, or allow cellular in Offline Maps > Downloads."; return false }
         val number = System.currentTimeMillis()
         pick?.replaces?.let { prefs(c).edit().putLong("replaces_$number", it.number).apply() }   // the old one goes when this one is complete
-        keepPicture(c.applicationContext, number, frame)
+        keepPicture(c.applicationContext, number, frame, 4, after)
         progress = Progress(number, 0, o.bytes); pages = listOf(Page.List); stopPicking()
         thread(name = "offline-download") {
             if (NativeCore.offlineAreaSave(number, areaFile(o.name, o.region, o.pieces))) { readAreas(); fetch(c, number, o.pieces.filterNot { it.here }) }
             else { message = "The area could not be saved."; DiagLog.post("offline area not saved"); progress = null }
         }
+        return true
     }
 
     /** Fetches what an unfinished area still misses. The path of a piece follows from its file name "<layer>-<version>-<id>.cpio". */
@@ -273,20 +279,23 @@ object OfflineMaps {
 
     /** The small picture of an area: our own map as it stood in the frame. */
     fun picture(c: Context, number: Long) = File(File(c.filesDir, "offline-pictures"), "$number.jpg")
-    private fun keepPicture(app: Context, number: Long, frame: android.graphics.Rect) {
-        val view = surface?.get() ?: return
-        if (!view.holder.surface.isValid || !frame.intersect(0, 0, view.width, view.height)) return
+    /** Android may refuse the copy while the graphics chip is busy (seen 2026-12-25: a resized map without its picture); it is asked again up to [tries] times. */
+    private fun keepPicture(app: Context, number: Long, frame: android.graphics.Rect, tries: Int, after: () -> Unit) {
+        val view = surface?.get()
+        if (view == null || !view.holder.surface.isValid || !frame.intersect(0, 0, view.width, view.height)) { DiagLog.post("offline picture: no map surface"); after(); return }
         val small = minOf(1f, 640f / maxOf(frame.width(), frame.height()))
         val bitmap = android.graphics.Bitmap.createBitmap((frame.width() * small).toInt().coerceAtLeast(1), (frame.height() * small).toInt().coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
         android.view.PixelCopy.request(view, frame, bitmap, { result ->
-            if (result != android.view.PixelCopy.SUCCESS) DiagLog.post("offline picture failed $result")
-            else thread(name = "offline-picture") {
+            if (result != android.view.PixelCopy.SUCCESS) {
+                DiagLog.post("offline picture failed result=$result left=${tries - 1}")
+                if (tries > 1) view.postDelayed({ keepPicture(app, number, frame, tries - 1, after) }, 300) else after()
+            } else { after(); thread(name = "offline-picture") {
                 try {
                     val f = picture(app, number); f.parentFile?.mkdirs()
                     f.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
                     ++pictures
                 } catch (e: java.io.IOException) { DiagLog.post("offline picture not saved ${e.javaClass.simpleName}") }
-            }
+            } }
         }, android.os.Handler(android.os.Looper.getMainLooper()))
     }
 
