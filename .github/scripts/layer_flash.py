@@ -178,6 +178,46 @@ def capture(name):
 
 
 adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
+if os.environ.get('FLASH_GPU') == '1':
+    # Use the upstream GPU recorder alone, with the original gestures unchanged.
+    # Runtime-trigger disable closes its file at the next presentation boundary;
+    # the final pan requests that boundary after the original scenario finishes.
+    # This workflow-only branch accepts a completed file only after the upstream
+    # close acknowledgement; syntax checks do not establish replay correctness.
+    gpu_close_timeout_seconds = 40  # same device-response budget as adb(), allowing a slow final frame
+    try:
+        try:
+            capture('gpu')
+        finally:
+            try:
+                event('gpu-stop-request')
+                adb('shell', 'setprop', 'debug.gfxrecon.capture_android_trigger', 'false')
+                adb('shell', 'input', 'swipe', '480', '320', '180', '320', '1800')
+                # Stream the actual producer acknowledgement instead of assuming
+                # the animation/input command means the render thread has ended.
+                closed = subprocess.run(
+                    ['bash', '-c', 'timeout "$1" adb logcat -s gfxrecon:I "*:S" | '
+                     'grep -m1 -F "Finished recording graphics API capture"',
+                     'gpu-close', str(gpu_close_timeout_seconds)],
+                    capture_output=True, text=True, timeout=gpu_close_timeout_seconds + 5)
+                OUT.joinpath('gfxrecon-close.txt').write_text(closed.stdout + closed.stderr)
+                closed.check_returncode()
+            finally:
+                files = adb('shell', 'find', '/data/user/0/' + PACKAGE, '-maxdepth', '1',
+                            '-name', 'layer-flash*.gfxr').splitlines()
+                for remote in files:
+                    adb('pull', remote, str(OUT / Path(remote).name))
+                logs = adb('shell', 'logcat', '-d', '-s', 'gfxrecon:I', '*:S')
+                OUT.joinpath('gfxrecon.txt').write_text(logs)
+                if not files or any(OUT.joinpath(Path(remote).name).stat().st_size == 0 for remote in files):
+                    raise RuntimeError('No nonempty GPU capture; retained available diagnostics')
+                if 'Finished recording graphics API capture' not in logs:
+                    raise RuntimeError('GPU capture close not acknowledged; retained partial output')
+    finally:
+        trace.close()
+        events.close()
+    print('Retained upstream GPU capture and original UI gestures; replay validation still required.')
+    raise SystemExit(0)
 device = frida.get_usb_device(timeout=20)
 pid = int(adb('shell', 'pidof', PACKAGE).strip())
 session = device.attach(pid)

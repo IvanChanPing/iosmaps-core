@@ -5,6 +5,11 @@ on:
     branches: [codex/layer-reload-frida-20261225]
     paths: [.github/workflows/layer-flash.yml, .github/scripts/layer_flash.py, .github/scripts/layer_flash.js]
   workflow_dispatch:
+    inputs:
+      gfx_run:
+        description: Completed GFXReconstruct x86 tool run to reuse (empty uses Frida)
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -16,6 +21,7 @@ jobs:
     timeout-minutes: 20
     env:
       FLASH_PROFILE: '1'
+      FLASH_GPU: ${{ inputs.gfx_run != '' && '1' || '0' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -36,6 +42,22 @@ jobs:
           python3 -m pip install 'frida==17.31.1' 'uiautomator2==3.15.2' 'mobly==1.13.1'
           curl -fL https://github.com/frida/frida/releases/download/17.31.1/frida-server-17.31.1-android-x86_64.xz -o "$RUNNER_TEMP/frida.xz"
           xz -dc "$RUNNER_TEMP/frida.xz" > "$RUNNER_TEMP/frida-server"
+      - name: Reuse the identified upstream capture layer
+        if: inputs.gfx_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GFX_RUN: ${{ inputs.gfx_run }}
+        run: |
+          set -euo pipefail
+          [[ "$GFX_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GFX_RUN" --jq .conclusion | grep -x success
+          gh run download "$GFX_RUN" -R "$GITHUB_REPOSITORY" -n "gfxreconstruct-x86-f051-$GFX_RUN" -D "$RUNNER_TEMP/gfxreconstruct"
+          unset GH_TOKEN
+          cd "$RUNNER_TEMP/gfxreconstruct"
+          test "$(cat source.txt)" = f051b2884fe9b949c96204d869d2dee4fade27aa
+          sha256sum -c layer.sha256
+          readelf -h libVkLayer_gfxreconstruct.so | grep 'Advanced Micro Devices X86-64'
+          cp source.txt layer.sha256 elf-header.txt "$GITHUB_WORKSPACE/capture/"
       - name: Enable KVM
         run: |
           set -euo pipefail
@@ -58,6 +80,7 @@ jobs:
             python3 -c 'import logging, subprocess; from pathlib import Path; from mobly.controllers.android_device_lib.adb import AdbProxy; logging.basicConfig(level=logging.DEBUG); device = AdbProxy(subprocess.check_output(["adb", "get-serialno"], text=True).strip()); Path("capture/adb-root.txt").write_bytes(device.root()); device.wait_for_device(); uid = device.shell(["id", "-u"]).decode().strip(); Path("capture/adb-root-uid.txt").write_text(uid); assert uid == "0", "ADB daemon is not root: " + uid'
             adb shell wm size 720x1280
             adb install -r iosmaps-core.apk
+            if [ "$FLASH_GPU" = 1 ]; then adb shell mkdir -p /data/local/debug/vulkan; adb push "$RUNNER_TEMP/gfxreconstruct/libVkLayer_gfxreconstruct.so" /data/local/debug/vulkan/; adb shell chmod 644 /data/local/debug/vulkan/libVkLayer_gfxreconstruct.so; adb shell setprop debug.gfxrecon.capture_process_name com.iosmaps.core; adb shell setprop debug.gfxrecon.capture_file /data/user/0/com.iosmaps.core/layer-flash.gfxr; adb shell setprop debug.gfxrecon.log_level info; adb shell setprop debug.gfxrecon.capture_android_trigger true; adb shell setprop debug.vulkan.layer.1 VK_LAYER_LUNARG_gfxreconstruct; fi
             adb push "$RUNNER_TEMP/frida-server" /data/local/tmp/frida-server
             adb shell chmod 755 /data/local/tmp/frida-server
             adb shell '/data/local/tmp/frida-server >/data/local/tmp/frida-server.log 2>&1 &'
