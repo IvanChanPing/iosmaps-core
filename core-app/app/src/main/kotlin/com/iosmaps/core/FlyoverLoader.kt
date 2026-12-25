@@ -54,9 +54,13 @@ object FlyoverLoader {
             FlyoverRules.refreshOnce(app.filesDir) { NativeCore.log("flyover rules: $it") }
             source = AppleFlyoverSource(app.cacheDir, 0.0) { NativeCore.log("flyover $it") }
             repeat(WORKERS) { i -> thread(name = "flyover-load-$i", isDaemon = true) { workLoop() } }
+            source.dropReplaced()   // also when Flyover is not used in this run
             planLoop()
         }
     }
+
+    /** The map update file was read again: old 3D versions leave the storage now. Background thread (FlyoverRules.onOpen). */
+    fun dropReplaced() { if (::source.isInitialized) source.dropReplaced() }
 
     private fun planLoop() {
         var last = -1L
