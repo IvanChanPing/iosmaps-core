@@ -9,6 +9,7 @@
 #include <cmath>
 #include <climits>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -44,6 +45,13 @@ private:
     }
     static void drop(void*,void*) {}
 };
+}
+std::array<std::uint64_t,kBuildingSlots> buildingMaterials(const std::vector<SolidRun>& runs) {
+    std::map<std::uint64_t,std::size_t> count;for(const auto& run:runs)if(run.material)++count[run.material];
+    std::vector<std::pair<std::size_t,std::uint64_t>> order;for(const auto& [id,n]:count)order.push_back({n,id});
+    std::sort(order.begin(),order.end(),[](const auto& a,const auto& b){return a.first!=b.first?a.first>b.first:a.second<b.second;});
+    std::array<std::uint64_t,kBuildingSlots> out{};for(std::size_t i=0;i<out.size()&&i<order.size();++i)out[i]=order[i].second;
+    return out;
 }
 SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]) {
     SolidMesh out;if(t.stream.empty())return out;
@@ -137,6 +145,9 @@ SolidMesh buildSolidMesh(const iosmaps::BuildingTopology& t,const float quant[4]
         }
         const auto count=static_cast<std::uint32_t>(out.indices.size())-first;if(count)out.runs.push_back({first,count,b.material});
     }
+    const auto slots=buildingMaterials(out.runs);   // no corner is shared between buildings yet
+    for(const auto& run:out.runs)if(const auto slot=slotOf(slots,run.material))
+        for(auto i=run.first;i<run.first+run.count;++i)out.vertices[out.indices[i]].slot=static_cast<std::int8_t>(slot);
     if(!out.indices.empty()) {
         std::vector<unsigned> remap(out.vertices.size());const auto count=meshopt_generateVertexRemap(remap.data(),out.indices.data(),out.indices.size(),out.vertices.data(),out.vertices.size(),sizeof(SolidVertex));
         std::vector<SolidVertex> shared(count);meshopt_remapVertexBuffer(shared.data(),out.vertices.data(),out.vertices.size(),sizeof(SolidVertex),remap.data());

@@ -493,7 +493,7 @@ std::string builtPath(const TileId& id, const apple::Manifest& svc, bool cityGro
     if (id.layer == 2) key += ":flat-detail-v2";
     if (id.layer == 2 && cityGround) key += ":gm1";   // item 16: DaVinci-area detail matched with GroundMode 1
     // v4 (2026-12-14): zero-height real buildings are kept (buildingSliver), so cached v3 tiles that dropped them rebuild.
-    if (id.layer == 3) key += ":buildings-v5-landmarks";   // v5 (2026-12-18): LDMK extension (ch147 landmarks)
+    if (id.layer == 3) key += ":buildings-v6-own-colours";   // v6 (2026-12-25): own colour and material slot per corner; v5: LDMK extension (ch147 landmarks)
     if (id.layer == 4) key += ":poi-points-v1";
     if (id.layer == 5) key += ":geolines-v1";
     if (id.layer == 6) key += ":droads-v2";   // style-66 roads + heights + distance along the line (v2) + labels (kind 6)
@@ -880,25 +880,14 @@ void netWorker() {
 std::vector<std::uint8_t> readWholeFile(const std::string& path);
 void writeWholeFile(const std::string& path, const std::vector<std::uint8_t>& bytes);
 
-// ---- 3D building colour (item 17, owner 2026-12-21 "colour should match iOS") -----------------------------------------
-// APPLE (on-box evidence, JOURNAL 2026-12-21 item 17): every style-73 ch142 building names one DvMt (style-60) material
-// (BuildingTopology::buildingMaterials, kept per run in SolidMesh::runs). The iOS simulator NYC 3D frames show two building
-// tones per mode, and they are the colours of the two main materials there: light roofs #eaeae8 / #f1e7d1 against
-// 110200000000010c -> #ebebe8 (z<16) / #e8e8e6 and 1102000000001772 -> #f1e4ce; dark frames blue #40536c.. / purple #585879..
-// = the key-1 = 1 variants of the same materials. The tile's own per-building RGB is NOT what iOS shows.
-// INFERRED (fit to the light capture, getter not traced): client {MapMode 0, light 1 = 0, 69 = 0, GroundMode 81 = 0};
-// the globe client (69 = 2, 81 = 1) gives #f7f7f5 / #fff8e8, 13+ levels brighter than iOS.
-// OURS (labelled): the colour is resolved at the tile's data zoom and baked into the vertices after every load/build (the
-// disk mesh keeps the tile RGB, so a later material change needs no cache bump); a material that cannot be read keeps
-// the old colour (tile RGB, else style fill). DvMt files are shared with the ground/landmark workers' disk cache.
-const ground::Client kBuildingClient = {{0, 0}, {1, 0}, {69, 0}, {81, 0}};
-// Navigation (owner 2026-12-24 "buildings look solid in relation to other buildings but see through in relation to roads"): MapMode 3
-// (DaVinciNavigationMapEngineMode::didBecomeActive 0x1b75e40fc). The same materials are then white with alpha 0.8 (DvMt key 26), over the tile's
-// own per-building RGB; checked against the iOS bridge drive (roof over road / over pavement = 0.80-0.82, tints visible).
-const ground::Client kBuildingNavClient = {{0, 3}, {1, 0}, {69, 1}, {81, 1}};
-struct BuildingColour { std::uint32_t browse = 0xffffffffu; std::array<float, 4> nav{1, 1, 1, 1}; };   // browse 0xRRGGBB, 0xffffffff = none; nav linear RGB + alpha
+// ---- building colours (owner 2026-12-21 "colour should match iOS", 2026-12-25 "Buildings in their own colours"); the rule: building_look.hpp ----
+// Which variant of the material: GroundMode 1 where Apple has its detailed city (detailGround), with Emphasis 2 as iOS logs it while browsing;
+// elsewhere GroundMode 0, whose ranges give one plain tone per material (fitted to the iPhone's 3D frames, 2026-12-21).
+// Navigation (2026-12-24): MapMode 3 (DaVinciNavigationMapEngineMode::didBecomeActive 0x1b75e40fc), white with opacity 0.8.
+const ground::Client kBuildingClients[2][2] = {{{{0, 0}, {1, 0}, {69, 0}, {81, 0}}, {{0, 3}, {1, 0}, {69, 1}, {81, 0}}},
+                                               {{{0, 0}, {1, 0}, {69, 2}, {81, 1}}, {{0, 3}, {1, 0}, {69, 1}, {81, 1}}}};   // [ground mode][trip]
 std::mutex buildingColourMutex;
-std::map<std::pair<std::uint64_t, int>, BuildingColour> buildingColours;   // (material, zoom)
+std::map<std::pair<std::array<std::uint64_t, kBuildingSlots>, std::uint32_t>, std::shared_ptr<const BuildingLook>> buildingLooks;   // (materials, ground mode)
 std::set<std::uint64_t> buildingColourFailed;                              // fetch failed this run: no retry per tile
 
 // One DvMt file from the disk cache or Apple; empty = not readable now (noted, not asked again this run). what = for the log.
@@ -923,67 +912,50 @@ std::vector<std::uint8_t> materialBytes(const apple::Manifest& svc, std::uint64_
     return bytes;
 }
 
-void colourBuildings(TileMesh& mesh, const apple::Manifest& svc, int zoom) {
-    auto& solid = mesh.solid;
-    if (solid.runs.empty() || svc.materials.endpoint.empty()) return;
-    solid.nav.resize(solid.vertices.size());   // before the browse colours replace the tile's own
-    const auto rgba = [](std::uint32_t r, std::uint32_t g, std::uint32_t b, std::uint32_t a) { return r | g << 8 | b << 16 | a << 24; };
-    for (std::size_t i = 0; i < solid.nav.size(); ++i) { const auto& v = solid.vertices[i]; solid.nav[i] = v.a ? rgba(v.r, v.g, v.b, 255) : 0xffffffffu; }
-    std::map<std::uint64_t, BuildingColour> colour;
-    for (const auto& run : solid.runs) if (run.material) colour.emplace(run.material, BuildingColour{});
-    for (auto& [id, out] : colour) {
-        {
-            std::lock_guard<std::mutex> l(buildingColourMutex);
-            const auto it = buildingColours.find({id, zoom});
-            if (it != buildingColours.end()) { out = it->second; continue; }
-            if (buildingColourFailed.count(id)) continue;
-        }
-        const auto bytes = materialBytes(svc, id, "building");
-        if (bytes.empty()) continue;   // keeps the tile colour
-        BuildingColour both;
-        std::uint32_t& c = both.browse;
-        try {
-            const auto n = ground::resolve(bytes.data(), bytes.size(), kBuildingNavClient, std::max(zoom, 15));   // hidden below 15 there
-            both.nav = {n.rgb[0], n.rgb[1], n.rgb[2], std::clamp(n.alpha, 0.f, 1.f)};
-            const auto m = ground::resolve(bytes.data(), bytes.size(), kBuildingClient, zoom);
-            const auto b = [&](int i) { return std::uint32_t(std::lround(ground::srgbFromLinear(m.rgb[std::size_t(i)]) * 255.f)); };
-            c = (b(0) << 16) | (b(1) << 8) | b(2);
-        } catch (const std::exception& ex) {
-            diag::log("building dvmt %016llx unreadable: %s", static_cast<unsigned long long>(id), ex.what());
-        }
-        diag::log("building dvmt %016llx z%d colour %06x nav alpha %.2f", static_cast<unsigned long long>(id), zoom, c & 0xffffffu, double(both.nav[3]));
+// Gives a building tile its look. After the tile is saved or loaded and before it is styled. True = the flat buildings changed.
+bool colourBuildings(TileMesh& mesh, const apple::Manifest& svc, const TileKey& key) {
+    if (!mesh.style || mesh.style->kind != 3 || mesh.solid.runs.empty()) return false;
+    const auto materials = buildingMaterials(mesh.solid.runs);
+    const std::uint32_t city = detailGround(svc, key) ? 1 : 0;
+    std::shared_ptr<const BuildingLook> look;
+    {
         std::lock_guard<std::mutex> l(buildingColourMutex);
-        buildingColours[{id, zoom}] = both;
-        out = both;
+        if (const auto it = buildingLooks.find({materials, city}); it != buildingLooks.end()) look = it->second;
     }
-    for (const auto& run : solid.runs) {
-        const auto it = colour.find(run.material);
-        if (it == colour.end() || it->second.browse == 0xffffffffu) continue;
-        const auto c = it->second.browse;
-        const auto& nav = it->second.nav;
-        std::map<std::uint32_t, std::uint32_t> tinted;   // tile colour -> tile colour x material: few per run
-        // Indices are chunk-relative after partitionDomain (mesh.cpp) splits a tile over 65536 vertices: the vertex is
-        // chunk.vertexOffset + index, exactly what vkCmdDrawIndexed adds (phone 38794bb: dense Manhattan tiles kept tints).
-        for (std::uint32_t i = run.first; i < run.first + run.count && i < solid.indices.size(); ++i) {
-            const auto chunk = std::upper_bound(solid.chunks.begin(), solid.chunks.end(), i,
-                                                [](std::uint32_t at, const MeshChunk& c) { return at < c.first; });
-            const std::uint32_t base = chunk == solid.chunks.begin() ? 0 : std::prev(chunk)->vertexOffset;
-            if (base + solid.indices[i] >= solid.vertices.size()) continue;
-            const std::size_t at = base + solid.indices[i];
-            auto& v = solid.vertices[at];
-            if (v.pad == 0) {   // once per vertex: triangles share them
-                v.pad = 1;
-                const auto [seen, fresh] = tinted.try_emplace(solid.nav[at], 0u);
-                if (fresh) {
-                    const auto t = seen->first;
-                    const auto part = [&](int k) { return std::uint32_t(std::lround(ground::srgbFromLinear(ground::linearFromSrgb(float(t >> 8 * k & 255) / 255.f) * nav[std::size_t(k)]) * 255.f)); };
-                    seen->second = rgba(part(0), part(1), part(2), std::uint32_t(std::lround(nav[3] * 255.f)));
+    if (!look) {
+        auto made = std::make_shared<BuildingLook>();
+        made->own = city != 0;
+        for (auto& zoom : made->tones[1]) for (auto& t : zoom) { t.rgb = {1, 1, 1}; t.alpha = .8f; t.light = {.6f, .95f}; t.strength = {0, .8f}; }
+        bool complete = true;
+        for (std::size_t slot = 0; slot < materials.size(); ++slot) {
+            const auto id = materials[slot];
+            if (!id) continue;
+            bool failed;
+            { std::lock_guard<std::mutex> l(buildingColourMutex); failed = buildingColourFailed.count(id) > 0; }
+            const auto bytes = failed || svc.materials.endpoint.empty() ? std::vector<std::uint8_t>() : materialBytes(svc, id, "building");
+            if (bytes.empty()) { complete = complete && failed; continue; }   // keeps Apple's most common values
+            try {
+                for (int trip = 0; trip < 2; ++trip) for (int z = 0; z < 24; ++z) {
+                    const auto m = ground::resolve(bytes.data(), bytes.size(), kBuildingClients[city][trip], trip ? std::max(z, 15) : z);   // on a trip Apple hides them below 15
+                    auto& t = made->tones[trip][z][slot];
+                    for (int i = 0; i < 3; ++i) t.rgb[i] = ground::srgbFromLinear(m.rgb[i]);
+                    t.alpha = std::clamp(m.alpha, 0.f, 1.f); t.light = m.light; t.strength = m.strength;
                 }
-                solid.nav[at] = seen->second;
+                const auto& t = made->tones[0][17][slot];
+                diag::log("building dvmt %016llx city=%u z17 colour %.0f,%.0f,%.0f light %.2f-%.2f strength %.2f-%.2f trip alpha %.2f", static_cast<unsigned long long>(id), city,
+                          double(t.rgb[0] * 255), double(t.rgb[1] * 255), double(t.rgb[2] * 255), double(t.light[0]), double(t.light[1]), double(t.strength[0]), double(t.strength[1]),
+                          double(made->tones[1][17][slot].alpha));
+            } catch (const std::exception& ex) {
+                diag::log("building dvmt %016llx unreadable: %s", static_cast<unsigned long long>(id), ex.what());
             }
-            v.r = std::uint8_t(c >> 16); v.g = std::uint8_t(c >> 8); v.b = std::uint8_t(c); v.a = 255;
         }
+        look = made;
+        if (complete) { std::lock_guard<std::mutex> l(buildingColourMutex); buildingLooks[{materials, city}] = look; }
     }
+    auto style = std::make_shared<MeshStyle>(*mesh.style);   // the shared table is read-only once other threads can see it
+    style->buildings = look;
+    mesh.style = std::move(style);
+    return look->own;
 }
 
 // ---- colours of the street detail (owner 2026-12-24: yes to all street colours, "It needs to come from REA") ------------------------------
@@ -1225,7 +1197,7 @@ void localWorker(bool textOnly) {
                     continue;
                 }
                 utimensat(AT_FDCWD, path.c_str(), nullptr, 0);   // least-recently-used order: this file was just used
-                colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: material colours (not stored in the disk mesh)
+                colourBuildings(*mesh, *svc, job.id.key);
                 colourStreets(*mesh, *svc);
                 paintRoads(*mesh);
                 StyledTile styled = styleMesh(*mesh->style, zoom, look);
@@ -1254,7 +1226,7 @@ void localWorker(bool textOnly) {
                 saved = writeMesh(path, *mesh, why);
                 if (!saved) diag::log("disk cache write failed %s: %s", tileName(job.id).c_str(), why.c_str());
             }
-            colourBuildings(*mesh, *svc, job.id.key.z);   // item 17: after the save, so the disk mesh keeps the tile colours
+            if (colourBuildings(*mesh, *svc, job.id.key)) styled = styleMesh(*mesh->style, zoom, look);
             if (paintRoads(*mesh)) styled = styleMesh(*mesh->style, zoom, look);
             bool trim = false;
             {

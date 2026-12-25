@@ -51,14 +51,35 @@ vec4 bernstein(float t) {
     return vec4(s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t);
 }
 
+// Apple's building colour (building_look.hpp): the own colour keeps its hue, its brightness moves into the material's range, its strength is scaled,
+// then it is multiplied by the material colour and the light. tone = the material's three packed numbers. Result: screen values, a = opacity.
+vec4 buildingColour(vec3 own, vec3 tone, float light) {
+    uvec3 t = uvec3(tone);   // whole numbers already; + 0.5 would round up above 2^23
+    vec3 base = vec3((t.x >> 16) & 255u, (t.x >> 8) & 255u, t.x & 255u) / 255.0;
+    vec2 bright = vec2((t.y >> 12) & 4095u, t.y & 4095u) / 4095.0, strength = vec2((t.z >> 16) & 255u, (t.z >> 8) & 255u) / 255.0;
+    float y = mix(bright.x, bright.y, dot(own, vec3(0.2126, 0.7152, 0.0722)));
+    vec2 hue = vec2(dot(own, vec3(-0.114572, -0.385428, 0.5)), dot(own, vec3(0.5, -0.454153, -0.045847)));
+    hue *= strength.y - strength.x + strength.x * 0.5 * min(inversesqrt(max(dot(hue, hue), 1e-8)), 1.0);
+    vec3 l = clamp(vec3(y + 1.5748 * hue.y, y - 0.187324 * hue.x - 0.468124 * hue.y, y + 1.8556 * hue.x), 0.0, 1.0);
+    l = clamp(l * mix(base * 0.07739938, pow(base * 0.947867334 + 0.0521327034, vec3(2.4)), greaterThanEqual(base, vec3(0.040449936))) * light, 0.0, 1.0);
+    return vec4(mix(12.92 * l, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, greaterThan(l, vec3(0.0031308))), float(t.z & 255u) / 255.0);
+}
+// A flat building's corner: own colour and material slot in the two direction numbers (building_look.hpp packOwn); a roof seen from above, light 1.02.
+vec3 roofColour() {
+    ivec2 n = ivec2(round(normal * 32767.0));
+    int slot = (n.y >> 8) & 255;
+    return buildingColour(vec3(n.x & 255, (n.x >> 8) & 255, n.y & 255) / 255.0, slot == 0 ? pc.color.rgb : slot == 1 ? pc.lift.xyz : pc.stripe.xyz, 1.02).rgb;
+}
 void main() {
-    tint = tinted(pc.color.rgb, 1.0 + pc.line.y * height.y);
+    bool building = pc.extra.y < 0.0;   // flat buildings in their own colours; they have no heights and no width
+    vec2 high = building ? vec2(0.0) : height;
+    tint = building ? roofColour() : tinted(pc.color.rgb, 1.0 + pc.line.y * height.y);
     // Lane lines (extra.z != 0): height.y = side * (1 + distance * 32766) / 32767, distance 0..1 of the line's Apple mesh (mesh.cpp pushAlong).
     stripePhase = pc.extra.z != 0.0 ? (abs(height.y) * 32767.0 - 1.0) / 32766.0 * pc.extra.z + pc.stripe.z : dot(position, pc.stripe.xy) + pc.stripe.z;
     TileRecord r = records[int(pc.view.x)];
     // Tile-local position (north-positive), widened in tile space first (ribbon_vertex order). Normals are stored at half
     // length (mesh.hpp miter <= 2), hence * 2 as in map.vert.
-    vec2 p = position * pc.transform.xy + pc.transform.zw + normal * 2.0 * (pc.line.z + height.y * pc.extra.y + sign(height.y) * pc.extra.w);
+    vec2 p = position * pc.transform.xy + pc.transform.zw + normal * 2.0 * (pc.line.z + high.y * pc.extra.y + sign(high.y) * pc.extra.w);
     // Clip the widened road and its mask to the same coverage region after interpolation.
     regionUV = pc.view.w == 0.0 ? vec2(0.5) : vec2(p.x, 1.0 - p.y) * pc.view.w - pc.view.yz;
     float y = p.y;
@@ -72,8 +93,8 @@ void main() {
     }
     // iOS terrain-on street ground (DaVinci ground_base_vertex, z = localZ * T * G * W) under the perspective camera:
     // raised along the tile's geodetic up, the same direction solid_globe.vert raises walls (owner 2026-12-21 3D button).
-    vec4 clip = r.mvp * vec4(P, 1.0), raised = clip + pc.lift * height.x;
-    vec4 tested = raised + pc.lift * pc.line.x;   // a little higher for the height test alone (DrawBatch::rise)
+    vec4 clip = r.mvp * vec4(P, 1.0), raised = clip + (building ? vec4(0.0) : pc.lift * high.x);
+    vec4 tested = raised + (building ? vec4(0.0) : pc.lift * pc.line.x);   // a little higher for the height test alone (DrawBatch::rise)
     // The depth-writing raised ground keeps real perspective z so solid_globe buildings compare against it (step 4).
     // Flat map: the point stays where it is and takes the depth of its real height, so the higher of two roads is on top.
     if (pc.extra.x > 1.5) clip.z = tested.z / tested.w * clip.w;

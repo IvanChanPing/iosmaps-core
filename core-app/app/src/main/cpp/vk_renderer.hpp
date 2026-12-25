@@ -344,7 +344,7 @@ private:
         std::shared_ptr<const MeshStyle> style;     // per-feature table for restyling (small)
         std::vector<MeshChunk> chunks;             // immutable UInt16 index domains, shared by every style
         std::vector<MeshChunk> solidChunks;
-        VkDeviceSize solidVertexOffset=0,solidNavOffset=0,solidIndexOffset=0;
+        VkDeviceSize solidVertexOffset=0,solidIndexOffset=0;
         std::size_t solidIndexCount=0;
         float heightScale=1;
         // Street-detail ground heights (TileMesh::heights) at heightOffset, binding 1; heightMetres 0 = tile has none.

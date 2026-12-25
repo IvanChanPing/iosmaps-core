@@ -194,6 +194,15 @@ int main(int argc,char** argv){try{
     const auto tiers=buildFootprintMesh(tier,sheet);
     require(std::abs(tiers.solid.heightScale-130)<0.001&&tiers.solid.runs.front().material==12345,"upper tier datum/material lost");
     roundtrip(tiers,argv[3]);
+    // Own colours (building_look.hpp): kept per corner in the flat and the 3D building, white without one, and Apple's rule gives the iPhone's roof.
+    {auto painted=tier;painted.rgb={222,175,161};painted.buildingMaterials={0x110200000000010cull};const auto own=buildFootprintMesh(painted,sheet);
+     const std::uint8_t rgb[]={222,175,161},white[]={255,255,255};const auto want=packOwn(rgb,0),none=packOwn(white,0);const auto& fill=own.style->features.front();
+     require(own.vertices[own.indices[fill.firstIndex]].nx==want[0]&&own.vertices[own.indices[fill.firstIndex]].ny==want[1],"flat building lost its colour");
+     require(tiers.vertices[tiers.indices[tiers.style->features.front().firstIndex]].nx==none[0],"building without a colour is not white");
+     require(own.solid.vertices.front().r==222&&own.solid.vertices.front().a==255&&own.solid.vertices.front().slot==0,"3D building lost its colour");
+     float tone[3];packTone(BuildingTone{},tone);require(tone[1]==float(2457<<12|4095)&&std::uint32_t(tone[1])==(2457u<<12|4095u),"packed range not exact");   // + 0.5 in the shader once wrapped 1.0 to 0
+     auto look=std::make_shared<BuildingLook>();look->own=true;auto st=std::make_shared<MeshStyle>(*own.style);st->buildings=look;const auto city=styleMesh(*st,17);
+     require(!city.batches.empty()&&std::all_of(city.batches.begin(),city.batches.end(),[](const DrawBatch& b){return b.ownColours&&b.kind==DrawBatch::Kind::Fill;}),"outline left on a coloured building");}
     double area=0;const auto& roof=mesh.style->features.front();
     for(unsigned i=roof.firstIndex;i<roof.firstIndex+roof.indexCount;i+=3){double x[3],y[3];
         for(unsigned j=0;j<3;++j){const auto& v=mesh.vertices[mesh.indices[i+j]];x[j]=v.x/32767.0*mesh.quant[0]+mesh.quant[2];y[j]=v.y/32767.0*mesh.quant[1]+mesh.quant[3];}

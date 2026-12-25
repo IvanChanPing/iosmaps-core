@@ -721,10 +721,7 @@ bool VkRenderer::createPipelines(std::string& error) {
     if(r==VK_SUCCESS)r=make(4,&solidPipe_);
     // Items 11-13: the same depth-tested solid state with solid_globe.vert and the globe record layout.
     stages[0].module=modules.m[11];pipeLayout=globeLayout_;
-    // Second stream: the navigation colours. Pipeline 7 writes their depth first, so that only the nearest wall or roof is blended over the roads.
-    VkVertexInputBindingDescription solidBindings[]={binding,{1,4,VK_VERTEX_INPUT_RATE_VERTEX}};
-    VkVertexInputAttributeDescription solidGlobeAttrs[]={solidAttrs[0],solidAttrs[1],solidAttrs[2],solidAttrs[3],solidAttrs[4],{5,1,VK_FORMAT_R8G8B8A8_UNORM,0}};
-    vin.vertexBindingDescriptionCount=2;vin.pVertexBindingDescriptions=solidBindings;vin.vertexAttributeDescriptionCount=6;vin.pVertexAttributeDescriptions=solidGlobeAttrs;
+    // Pipeline 7 writes the depth of see-through buildings first, so that only the nearest wall or roof is blended over the roads.
     if(r==VK_SUCCESS)r=make(4,&solidGlobePipe_);
     if(r==VK_SUCCESS)r=make(7,&solidGlobeDepthPipe_);
     stages[0].module=modules.m[2];pipeLayout=layout_;
@@ -999,8 +996,8 @@ bool VkRenderer::uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, in
     const VkDeviceSize heightBytes = mesh->heights.size() * 2;                     // 4 per vertex, keeps 2-byte index alignment
     t.heightOffset = vertexBytes; t.heightMetres = mesh->heights.empty() ? 0.f : mesh->heightMetres;
     t.indexOffset = vertexBytes + heightBytes;
-    t.solidVertexOffset=mesh->solidOffset();t.solidNavOffset=t.solidVertexOffset+mesh->solid.vertices.size()*sizeof(SolidVertex);
-    t.solidIndexOffset=t.solidNavOffset+mesh->solid.vertices.size()*4;
+    t.solidVertexOffset=mesh->solidOffset();
+    t.solidIndexOffset=t.solidVertexOffset+mesh->solid.vertices.size()*sizeof(SolidVertex);
     const VkDeviceSize bytes = mesh->gpuBytes();
     std::size_t batchCount = 0;
     for (const auto& [z, b] : t.styled) batchCount += b->batches.size();
@@ -1034,8 +1031,6 @@ bool VkRenderer::uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, in
         }
         if(!mesh->solid.vertices.empty()) {
             std::memcpy(out+t.solidVertexOffset,mesh->solid.vertices.data(),mesh->solid.vertices.size()*sizeof(SolidVertex));
-            if(mesh->solid.nav.size()==mesh->solid.vertices.size())std::memcpy(out+t.solidNavOffset,mesh->solid.nav.data(),mesh->solid.nav.size()*4);
-            else for(std::size_t i=0;i<mesh->solid.vertices.size();++i)std::memcpy(out+t.solidNavOffset+i*4,&mesh->solid.vertices[i].r,4);   // the browse colour
             auto* idx=reinterpret_cast<std::uint16_t*>(out+t.solidIndexOffset);
             for(std::size_t i=0;i<mesh->solid.indices.size();++i)idx[i]=static_cast<std::uint16_t>(mesh->solid.indices[i]);
         }
@@ -1619,6 +1614,14 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         float groundDepthW = 0.f;
         float metrePx = 0.f;   // flat map: pixels per metre at the current tile
         float railLiftPx = 0.f, railLift[4] = {};   // the current layer-6 tile's heights for the height test of its railways (submitBatch)
+        // The three building materials of a tile at this moment, each as three numbers in a place the shader does not use otherwise (building_look.hpp).
+        // They follow the fade between whole zooms (styleAt_) like every other colour. trip: 0..1 towards the look on a trip.
+        const auto buildingTones = [&](const GpuTile& tile, float trip, float* first, float* second, float* third) {
+            static const BuildingLook plain;
+            const BuildingLook& look = tile.style && tile.style->buildings ? *tile.style->buildings : plain;
+            float* const out[kBuildingSlots] = {first, second, third};
+            for (std::size_t slot = 0; slot < kBuildingSlots; ++slot) packTone(toneAt(look, slot, styleAt_, trip), out[slot]);
+        };
         const auto use = [&](const Live& l) {
             if (current == &l) return;
             current = &l;
@@ -1745,6 +1748,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 const float k = tilePx / (b.dashPeriodPt * density_);
                 push.stripe[0] = k * q[0]; push.stripe[1] = 0.f; push.stripe[2] = k * q[2] + 0.5f; push.stripe[3] = 0.5f;   // + 0.5: the painted half comes first
             }
+            if (b.ownColours) { push.extra[1] = -1.f; buildingTones(*current->tile, 0.f, push.color, push.lift, push.stripe); }   // map.vert / map_globe.vert
             if (havePush && std::memcmp(&push, &pushed, sizeof push) == 0) ++stats.commandsSkipped;
             else { vkCmdPushConstants(f.cmd, globeOn_ ? globeLayout_ : layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
                    pushed = push; havePush = true; ++stats.pushes; }
@@ -2009,11 +2013,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 vkCmdBindVertexBuffers(f.cmd,0,1,&l.tile->buffer,&l.tile->solidVertexOffset);
                 vkCmdBindIndexBuffer(f.cmd,l.tile->buffer,l.tile->solidIndexOffset,VK_INDEX_TYPE_UINT16);
                 push.view[2]=static_cast<float>(l.tile->heightScale*pixelsPerMetre(l.item->id));push.view[3]=static_cast<float>(1/depthRange);
-                push.stripe[0]=terrainG_;push.stripe[1]=push.stripe[2]=push.stripe[3]=0.f;   // solid.vert G
-
-                std::uint32_t color=0xffd8d5cfu;
-                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=lookAt(b,l.step,l.part).argb;break;}
-                colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
+                push.stripe[0]=terrainG_;   // solid.vert G
+                buildingTones(*l.tile,0.f,push.color,push.lift,push.stripe+1);push.color[3]=1.f;push.line[3]=l.item->opacity;
                 if(havePush&&std::memcmp(&push,&pushed,sizeof push)==0)++stats.commandsSkipped;
                 else{vkCmdPushConstants(f.cmd,layout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
                 for(const auto& c:l.tile->solidChunks){vkCmdDrawIndexed(f.cmd,c.count,1,c.first,static_cast<std::int32_t>(c.vertexOffset),0);++stats.batches;stats.vertices+=c.count;stats.solidTriangles+=c.count/3;}
@@ -2050,17 +2051,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             vkCmdBindPipeline(f.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipe);bound=pipe;setScissor(full);
             for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==3&&l.tile->solidIndexCount&&std::find(drawn.begin(),drawn.end(),l.item->id)==drawn.end()){
                 drawn.push_back(l.item->id);use(l);setScissor(full);
-                const VkBuffer streams[]={l.tile->buffer,l.tile->buffer};const VkDeviceSize offsets[]={l.tile->solidVertexOffset,l.tile->solidNavOffset};
-                vkCmdBindVertexBuffers(f.cmd,0,2,streams,offsets);
+                vkCmdBindVertexBuffers(f.cmd,0,1,&l.tile->buffer,&l.tile->solidVertexOffset);
                 vkCmdBindIndexBuffer(f.cmd,l.tile->buffer,l.tile->solidIndexOffset,VK_INDEX_TYPE_UINT16);
                 double up[4];globe::upClip(l.item->id.key,globeView_,up);
                 for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale);
                 push.extra[1]=terrainG_;   // solid_globe.vert G (terrain-on in the 3D-button view; 0 = flat ground as before)
-                push.extra[2]=0.f;
-                push.extra[3]=seeThrough?navBuildings_:0.f;   // solid_globe.vert: share of the navigation colours
-                std::uint32_t color=0xffd8d5cfu;
-                for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=lookAt(b,l.step,l.part).argb;break;}
-                colorOf(color,push.color);push.color[3]=1.f;push.line[3]=l.item->opacity;
+                push.extra[2]=push.extra[3]=0.f;
+                buildingTones(*l.tile,seeThrough?navBuildings_:0.f,push.color,push.lift,push.view+1);push.color[3]=1.f;push.line[3]=l.item->opacity;
                 if(havePush&&std::memcmp(&push,&pushed,sizeof push)==0)++stats.commandsSkipped;
                 else{vkCmdPushConstants(f.cmd,globeLayout_,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof push,&push);pushed=push;havePush=true;++stats.pushes;}
                 for(const auto& c:l.tile->solidChunks){vkCmdDrawIndexed(f.cmd,c.count,1,c.first,static_cast<std::int32_t>(c.vertexOffset),0);++stats.batches;stats.vertices+=c.count;stats.solidTriangles+=c.count/3;}

@@ -19,6 +19,7 @@
 // per-feature table into a draw-batch list for one style zoom. iOS does the same kind of split: VectorKit updates styles on
 // tile data it already holds (md::PolygonRenderLayer<...>::updateStyles(PolygonTileData const*, ...), REA 2026-12-10).
 // Disk: writeMesh/readMesh store the built tile so a revisit, a zoom back or a new surface never decodes or builds again.
+#include "building_look.hpp"
 #include "scene.hpp"
 #include "style.hpp"
 #include "vmp4.hpp"
@@ -144,6 +145,7 @@ struct MeshStyle {
         bool twin = false;
     };
     std::map<std::uint64_t, StreetPaint> streetPaint;
+    std::shared_ptr<const BuildingLook> buildings;   // kind 3 only, core.cpp colourBuildings, not saved
     std::vector<std::array<float,4>> bounds; // kind3 only: one immutable tile-space bounding box per feature
     // Kind 2 only: the tile's chapter-101 terrain elevation raster (iOS DaVinciElevationRasterLayerDataSource), null when
     // absent. Read by VkLabels to put point labels / pins on the raised ground (elevation_raster.hpp).
@@ -175,7 +177,8 @@ struct MeshChunk { std::uint32_t first = 0, count = 0, vertexOffset = 0; };
 // z = ABSOLUTE source height, base = the section's iOS terrain elevation T (same SNORM scale, SolidMesh::heightScale);
 // iOS DaVinci ground_base_vertex preserveHeight draws z - base*(1 - G) (solid.vert). bottom = 127 on footprint (wall
 // bottom) vertices: solid.vert keeps them at or above the ground there (G * z), as iOS's depth-tested ground hides the rest.
-struct SolidVertex { std::int16_t x,y,z,base; std::int8_t nx,ny; std::uint8_t r,g,b,a; std::int8_t bottom,pad; };
+// r,g,b = the building's own colour (a = 0: none, drawn as white), slot = its material (buildingMaterials).
+struct SolidVertex { std::int16_t x,y,z,base; std::int8_t nx,ny; std::uint8_t r,g,b,a; std::int8_t bottom,slot; };
 static_assert(sizeof(SolidVertex)==16,"building vertex with iOS section base");
 struct SolidRun { std::uint32_t first=0,count=0; std::uint64_t material=0; };
 struct SolidMesh {
@@ -183,7 +186,6 @@ struct SolidMesh {
     std::vector<std::uint32_t> indices;
     std::vector<MeshChunk> chunks;
     std::vector<SolidRun> runs;
-    std::vector<std::uint32_t> nav; // R,G,B,A bytes per vertex for navigation (core.cpp colourBuildings; not on disk; empty = as while browsing)
     float heightScale=1; // metres = signed normalized Z * scale, common tile domain
 };
 struct TileMesh {
@@ -211,12 +213,18 @@ struct TileMesh {
     bool smallIndices() const { return true; }       // partitioned at build time, never widened on the GPU
     std::size_t flatBytes() const { return vertices.size()*sizeof(MeshVertex)+heights.size()*2+indices.size()*2; }
     std::size_t solidOffset() const { return solid.vertices.empty()?flatBytes():(flatBytes()+15)&~std::size_t{15}; }
-    std::size_t gpuBytes() const { return solidOffset()+solid.vertices.size()*(sizeof(SolidVertex)+4)+solid.indices.size()*2; }
+    std::size_t gpuBytes() const { return solidOffset()+solid.vertices.size()*sizeof(SolidVertex)+solid.indices.size()*2; }
 };
 inline constexpr std::uint32_t kRoadDecal = 0xdeca;   // attribute 100 of the areas addRoadDecals adds (not an Apple number)
 void partitionMesh(TileMesh& mesh);
 void partitionMesh(SolidMesh& mesh);
 SolidMesh buildSolidMesh(const iosmaps::BuildingTopology&,const float quant[4]);
+// The materials with the most buildings, slot 0 first, 0 = none. A building with another one uses slot 0.
+std::array<std::uint64_t,kBuildingSlots> buildingMaterials(const std::vector<SolidRun>& runs);
+inline std::uint8_t slotOf(const std::array<std::uint64_t,kBuildingSlots>& list,std::uint64_t material){
+    for(std::size_t i=1;i<list.size();++i)if(material&&list[i]==material)return static_cast<std::uint8_t>(i);
+    return 0;
+}
 // libtess2 NONZERO triangles of one area cell (solid_mesh.cpp, shared per-worker pool). contours/xy: x,y float pairs.
 void tessellateNonzero(const std::vector<std::vector<float>>& contours, std::vector<float>& xy, std::vector<std::uint32_t>& triangles);
 // Purpose: drop only the zero-height sliver parts seen in Central Park (s73 15/9651/12312: five 3-point parts, outline 32 raw

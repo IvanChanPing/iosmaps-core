@@ -106,6 +106,8 @@ Material resolve(const std::uint8_t* data, std::size_t size, const Client& clien
     };
     Material m;
     if (const auto* r = find(27, 7)) for (int i = 0; i < 3; ++i) m.rgb[i] = linearFromSrgb(r->bytes[i] / 255.f);   // 0x1b6931b08
+    if (const auto* r = find(22, 5)) m.light = {f32(r->bytes.data()), f32(r->bytes.data() + 4)};
+    if (const auto* r = find(21, 5)) m.strength = {f32(r->bytes.data()), f32(r->bytes.data() + 4)};
     if (const auto* r = find(26, 3)) m.alpha = f32(r->bytes.data());
     if (const auto* r = find(9, 2)) { std::int32_t z; std::memcpy(&z, r->bytes.data(), 4); m.zIndex = z; }
     if (const auto* r = find(11, 4)) m.visible = r->bytes[0] != 0;

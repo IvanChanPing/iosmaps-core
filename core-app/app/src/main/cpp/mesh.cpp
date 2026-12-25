@@ -854,7 +854,7 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
     if(t.xyScaleBits<1||t.xyScaleBits>32)throw DecodeError("footprint XY scale");
     const double scale=1.0/double(std::uint64_t{1}<<(t.xyScaleBits-1));
     ShapeLayer rings;rings.attrs={{},{{19,0},{85,16},{65573,0},{65671,0}}};
-    std::vector<std::pair<std::uint32_t,std::uint32_t>> parts;
+    std::vector<std::pair<std::uint32_t,std::uint32_t>> parts;std::vector<std::uint32_t> partBuilding;
     const auto& s=t.stream;std::size_t at=0;
     auto need=[&](std::size_t n){if(n>s.size()-at)throw DecodeError("footprint topology truncated");};
     while(at<s.size()){
@@ -877,7 +877,7 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
                 for(const auto& v:points){rings.xy.push_back(v[0]);rings.xy.push_back(v[1]);}
                 rings.shapes.push_back(range);rings.shapeAttrs.push_back(1);
             }
-            if(!buildingSliver(anyZ,outerArea)&&roof>ground)parts.push_back({first,holes+1});
+            if(!buildingSliver(anyZ,outerArea)&&roof>ground){parts.push_back({first,holes+1});partBuilding.push_back(m.featuresIn-1);}
         }
     }
     setQuant(m,rings.xy);const float quad[]={0,0,1,0,1,1,0,1};
@@ -897,12 +897,17 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
         if(!(b[0]<=b[2]))continue;
         const int cx=std::clamp(int(std::floor((b[0]+b[2])*2)),0,3),cy=std::clamp(int(std::floor((b[1]+b[3])*2)),0,3);
         cellParts[cy*4+cx].push_back(k);}
+    m.solid=buildSolidMesh(t,m.quant);const auto slots=buildingMaterials(m.solid.runs);
+    const auto own=[&](std::uint32_t building){   // white = no colour of its own (0,0,1 in the tile), as Apple's texture has it
+        std::uint8_t c[3]={255,255,255};const auto k=3*std::size_t{building};
+        if(k+2<t.rgb.size()&&(t.rgb[k]!=0||t.rgb[k+1]!=0||t.rgb[k+2]!=1))std::copy_n(t.rgb.data()+k,3,c);
+        return packOwn(c,slotOf(slots,building<t.buildingMaterials.size()?t.buildingMaterials[building]:0));};
     std::vector<std::vector<float>> contours;std::vector<float> tessXY;std::vector<std::uint32_t> tessTri;
     for(const auto& group:cellParts){if(group.empty())continue;
         std::array<float,4> bounds{1e30f,1e30f,-1e30f,-1e30f};
         for(auto k:group){const auto& b=partBounds[k];bounds[0]=std::min(bounds[0],b[0]);bounds[1]=std::min(bounds[1],b[1]);bounds[2]=std::max(bounds[2],b[2]);bounds[3]=std::max(bounds[3],b[3]);}
         MeshFeature fill;fill.firstIndex=static_cast<std::uint32_t>(m.indices.size());fill.style=styleIndex;fill.attrs=0;fill.source=parts[group.front()].first;
-        for(auto k:group){const auto& part=parts[k];unsigned valid=0;bool convex=true;
+        for(auto k:group){const auto& part=parts[k];unsigned valid=0;bool convex=true;const auto firstCorner=m.vertices.size();
             for(std::uint32_t r=part.first;r<part.first+part.second;++r){const auto range=rings.shapes[r];if(range.count<3)continue;++valid;
                 for(std::uint32_t i=0;i<range.count&&convex;++i){const auto a=2*std::size_t{range.start+i},b=2*std::size_t{range.start+(i+1)%range.count},c=2*std::size_t{range.start+(i+2)%range.count};
                     if((double(rings.xy[b])-rings.xy[a])*(double(rings.xy[c+1])-rings.xy[b+1])-(double(rings.xy[b+1])-rings.xy[a+1])*(double(rings.xy[c])-rings.xy[b])<0)convex=false;}}
@@ -920,6 +925,8 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
                 for(std::size_t i=0;i+1<tessXY.size();i+=2)pushVertex(m,tessXY[i],tessXY[i+1],0,0);
                 for(auto i:tessTri)m.indices.push_back(base+i);
             }
+            const auto colour=own(partBuilding[k]);
+            for(auto i=firstCorner;i<m.vertices.size();++i){m.vertices[i].nx=colour[0];m.vertices[i].ny=colour[1];}
         }
         fill.indexCount=static_cast<std::uint32_t>(m.indices.size())-fill.firstIndex;if(fill.indexCount){st->features.push_back(fill);st->bounds.push_back(bounds);m.rings+=fill.rings;}
         MeshFeature line;line.firstIndex=static_cast<std::uint32_t>(m.indices.size());line.style=styleIndex;line.source=parts[group.front()].first;
@@ -936,7 +943,7 @@ TileMesh buildFootprintMesh(const iosmaps::BuildingTopology& t,std::shared_ptr<c
         }}
         line.indexCount=static_cast<std::uint32_t>(m.indices.size())-line.firstIndex;if(line.indexCount){st->features.push_back(line);st->bounds.push_back(bounds);}
     }
-    m.style=std::move(st);partitionMesh(m);m.solid=buildSolidMesh(t,m.quant);return m;
+    m.style=std::move(st);partitionMesh(m);return m;
 }
 
 bool lanePavement(const style::Attrs& attrs) {
@@ -973,7 +980,10 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
         if(mesh.bounds.size()!=mesh.features.size())throw DecodeError("footprint bounds count");
         for(std::size_t i=0;i<mesh.features.size();++i){const auto& f=mesh.features[i];const auto& v=resolve(f);std::uint32_t color=0;float width=0;
             const auto firstBatch=out.batches.size();
-            if(f.rings){v.colour(163,color);if(visible(color))out.batches.push_back({DrawBatch::Kind::Fill,f.firstIndex,f.indexCount,color,0,0,0});}   // item 6: triangles, one direct draw
+            if(mesh.buildings&&mesh.buildings->own){   // Apple's detailed city: own colours, no outline (building_look.hpp)
+                if(!f.rings)continue;
+                out.batches.push_back({DrawBatch::Kind::Fill,f.firstIndex,f.indexCount,0xfff7f7f1u,0,0,0});out.batches.back().ownColours=true;
+            }else if(f.rings){v.colour(163,color);if(visible(color))out.batches.push_back({DrawBatch::Kind::Fill,f.firstIndex,f.indexCount,color,0,0,0});}   // item 6: triangles, one direct draw
             else{v.colour(93,color);v.number(97,width);if(visible(color)&&width>0)out.batches.push_back({DrawBatch::Kind::Line,f.firstIndex,f.indexCount,color,width/2,0,0});}
             for(auto b=firstBatch;b<out.batches.size();++b){out.batches[b].bounds=mesh.bounds[i];out.batches[b].bounded=true;}
         }

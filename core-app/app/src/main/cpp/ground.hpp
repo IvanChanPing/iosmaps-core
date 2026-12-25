@@ -41,6 +41,9 @@ struct Material {
     std::array<float, 3> rgb{1, 1, 1};
     float alpha = 1;
     int zIndex = 0;
+    // Keys 22 and 21: a building's own colour keeps its hue, its brightness 0..1 lands in light[0]..light[1], its strength is scaled by about
+    // strength[1] (DaVinci::colorCorrection, building_look.hpp).
+    std::array<float, 2> light{1, 1}, strength{0, 0};
     bool visible = true;     // key 11 (see header: inferred)
     float width = 0.2f;      // key 10: line width in metres, 0.2 when the file has none (VectorKit layoutRibbons 0x1b6aae4ec)
     bool tinted = false;
