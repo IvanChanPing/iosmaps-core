@@ -87,7 +87,8 @@ internal fun coordinatesOf(id: String?): Pair<Double, Double>? {
 
 /** poiType = iOS POI type from Apple's place data (styleAttributes key 6, AppleSearch); picks the iOS badge in [placeGlyph].
  * Null for Google/marked/saved records, which fall back to matching the [type] text. */
-data class PlaceResult(val id: String, val name: String, val address: String?, val type: String?, val lat: Double, val lon: Double, val poiType: Int? = null)
+data class PlaceResult(val id: String, val name: String, val address: String?, val type: String?, val lat: Double, val lon: Double, val poiType: Int? = null,
+                       /** Apple's map area to show for it; null = not known (saved places, dropped pins). */ val area: AppleSearch.Region? = null)
 
 /** mainMatches = character ranges of [main] that match what was typed (Places autocomplete "matches"; iOS shows them bold). */
 data class PlaceSuggestion(val placeId: String?, val main: String, val secondary: String?, val full: String, val mainMatches: List<IntRange> = emptyList())
@@ -125,6 +126,11 @@ object PlaceSearch {
     /** Place X went back to the results (user 2026-12-05 "search minimize but return"): MainScreen lowers the sheet. */
     var onBackToResults: () -> Unit = {}
     var onPlaceSelected: (PlaceResult) -> Unit = {}
+    /** The area Apple wants shown for the results just listed; null = fit the pins. */
+    internal var resultsArea: AppleSearch.Region? = null
+        private set
+    /** Id of a place tapped on the map itself: it is in sight already, so the map keeps its zoom (OURS). */
+    internal var tappedOnMap: String? = null
     /** Selected place-card X/Back tells the map to fade only this place's added pin. */
     var onPlaceDeselected: (String) -> Unit = {}
     var onCleared: () -> Unit = {}
@@ -412,7 +418,7 @@ object PlaceSearch {
                 if (gen != generation) return@post
                 suggestions.clear(); results.clear(); results.addAll(list)
                 status = when { json == null -> "Search failed"; list.isEmpty() && here -> ChromeStrings.searchHereEmpty; list.isEmpty() -> "No Results"; else -> null }
-                onResultsShown(list, !here)
+                resultsArea = reply?.region; onResultsShown(list, !here); resultsArea = null
                 if (list.isNotEmpty() && !here) onResultsListed()
             }
         }.start()
@@ -495,7 +501,7 @@ object PlaceSearch {
         val gen = ++generation
         Thread {
             val place = placeAt(muid, name, lat, lon)
-            main.post { if (gen == generation && place != null) openPlace(place) }
+            main.post { if (gen == generation && place != null) { tappedOnMap = place.id; openPlace(place) } }
         }.start()
     }
     /** The place behind [openFromMap]'s tap; blocking, null = nothing there. Also used during a trip (NavStops). */

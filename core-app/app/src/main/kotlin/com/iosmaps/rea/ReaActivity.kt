@@ -363,6 +363,20 @@ abstract class ReaActivity : ComponentActivity() {
         val a = placeFlight ?: return
         placeFlight = null; a.cancel(); JankTrace.clear("flight"); DiagLog.post("camera flight cancel why=$why")
     }
+    /** The camera for one place: Apple's area for it (a shop, a park, a city), the close indoor zoom for a row of an airport list, the zoom the
+     *  map has for a place tapped on it, else 16 (saved places and dropped pins have no area). */
+    private fun flyToPlace(map: GoogleMap, p: PlaceResult, label: String) {
+        val tapped = PlaceSearch.tappedOnMap == p.id
+        PlaceSearch.tappedOnMap = null
+        val at = LatLng(p.lat, p.lon); val area = p.area
+        DiagLog.post("camera place $label airport=${isAirportRowId(p.id)} tapped=$tapped area=${area != null}")
+        when {
+            isAirportRowId(p.id) -> flyCameraTo(map, at, LiveTune.indoorPlaceZoom, label)
+            tapped -> flyCameraTo(map, at, map.cameraPosition.zoom, label)
+            area != null -> map.fit(LatLngBounds(LatLng(area.south, area.west), LatLng(area.north, area.east))).let { (centre, zoom) -> flyCameraTo(map, centre, zoom, label) }
+            else -> flyCameraTo(map, at, 16f, label)
+        }
+    }
     private fun flyCameraTo(map: GoogleMap, dest: LatLng, z1: Float, label: String) {
         cancelPlaceFlight("new fly")
         val start = map.cameraPosition
@@ -523,10 +537,12 @@ abstract class ReaActivity : ComponentActivity() {
             showPins(places) { DiagLog.post("search pins=${pins.markers.size}") }
             if (flyCamera) when (places.size) {
                 0 -> Unit
-                1 -> flyCameraTo(map, LatLng(places[0].lat, places[0].lon), 16f, "result")
+                1 -> flyToPlace(map, places[0], "result")
                 else -> {
-                    val b = LatLngBounds.Builder().apply { places.forEach { include(LatLng(it.lat, it.lon)) } }.build()
-                    map.animateCamera(CameraUpdateFactory.newLatLngBounds(b, (64 * resources.displayMetrics.density).toInt()), LiveTune.placeFlyMs, null)
+                    val area = PlaceSearch.resultsArea   // iOS shows the area Apple sends with the results
+                    val b = area?.let { LatLngBounds(LatLng(it.south, it.west), LatLng(it.north, it.east)) }
+                        ?: LatLngBounds.Builder().apply { places.forEach { include(LatLng(it.lat, it.lon)) } }.build()
+                    map.animateCamera(CameraUpdateFactory.newLatLngBounds(b, if (area != null) 0 else (64 * resources.displayMetrics.density).toInt()), LiveTune.placeFlyMs, null)
                 }
             }
         }
@@ -535,7 +551,7 @@ abstract class ReaActivity : ComponentActivity() {
             showPins()
             val from = map.cameraPosition.target; val d = FloatArray(1); android.location.Location.distanceBetween(from.latitude, from.longitude, p.lat, p.lon, d)
             DiagLog.post("camera fly select dist=${(d[0] / 1000).toInt()}km ms=${LiveTune.placeFlyMs} pad=$appliedMapPadding")
-            flyCameraTo(map, LatLng(p.lat, p.lon), if (isAirportRowId(p.id)) LiveTune.indoorPlaceZoom else 16f, "select")
+            flyToPlace(map, p, "select")
             if (locationState != LocationState.Off) locationState = LocationState.Off
         }
         map.setOnMarkerClickListener { marker ->
@@ -547,7 +563,7 @@ abstract class ReaActivity : ComponentActivity() {
             } else {
                 val result = marker.tag as? PlaceResult
                 DiagLog.post("map marker tap tag=${marker.tag?.javaClass?.simpleName} id=${result?.id} inResults=${result != null && PlaceSearch.results.any { it.id == result.id }}")
-                if (result != null) { if (PlaceSearch.results.any { it.id == result.id }) PlaceSearch.select(result) else PlaceSearch.openPlace(result); true } else false
+                if (result != null) { PlaceSearch.tappedOnMap = result.id; if (PlaceSearch.results.any { it.id == result.id }) PlaceSearch.select(result) else PlaceSearch.openPlace(result); true } else false
             }
         }
         // The map's own icons, station dots and names open their place card (owner 2026-12-24), as in iOS; during a trip its card offers "Add Stop"; not in Directions.

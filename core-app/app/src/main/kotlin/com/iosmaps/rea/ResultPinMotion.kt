@@ -137,7 +137,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                     animate(old, FADE_MS, { p -> old.marker.alpha = alpha + (1f - alpha) * p })
                 } else if (old.retiring) {
                     old.retiring = false
-                    if (old.parts == null) grow(old) else play(old, old.time, 0f)   // null: it left before its pictures were drawn
+                    if (old.parts == null) grow(old) else whenInSight(old) { play(old, old.time, 0f) }   // null: it left before its pictures were drawn
                 }
             } else {
                 val small = id != PlaceSearch.selectedId && !isMarkedId(id)
@@ -146,7 +146,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                     .anchor(0.5f, 0.5f).alpha(0f))
                 marker.tag = place
                 val entry = Entry(marker).also { entries[id] = it; it.small = small }
-                if (small) { animate(entry, FADE_MS, { p -> marker.alpha = p }); continue }
+                if (small) { whenInSight(entry) { animate(entry, FADE_MS, { p -> marker.alpha = p }) }; continue }
                 grow(entry)
             }
             }
@@ -190,9 +190,30 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                     part(entry, BitmapDescriptorFactory.fromBitmap(art.dot), 0.5f, 0.9f),
                     art.label?.let { part(entry, BitmapDescriptorFactory.fromBitmap(it), art.labelV, 0.8f) },
                     badge?.let { part(entry, it, 0.5f, 1.2f) })
-                play(entry, 0f, 1f)
+                poseIn(entry, 0f, 1f)
+                whenInSight(entry) { play(entry, 0f, 1f) }
             }
         }
+    }
+
+    /** Runs [start] as soon as the pin's place is in sight (owner 2026-12-25 "pin ani shoul wait til on scr": it played while the map was still on its
+     * way). One look at all waiting pins per frame while the map moves, five a second while it stands still; stop() makes a waiting start void. */
+    private val waiting = LinkedHashMap<Entry, Pair<Int, () -> Unit>>()
+    private var looking = false
+    private var lookedAt = -1.0
+    private fun whenInSight(entry: Entry, start: () -> Unit) {
+        if (map.inSight(listOf(entry.marker.position))[0]) { waiting.remove(entry); start(); return }
+        waiting[entry] = entry.generation to start
+        if (!looking) { looking = true; main.post { look() } }
+    }
+    private fun look() {
+        waiting.entries.removeAll { (entry, wait) -> entry.generation != wait.first }
+        if (closed || waiting.isEmpty()) { looking = false; waiting.clear(); return }
+        val pins = waiting.entries.map { it.key to it.value.second }
+        val seen = map.inSight(pins.map { it.first.marker.position })
+        pins.forEachIndexed { i, (entry, start) -> if (seen[i]) { waiting.remove(entry); start() } }
+        val frame = com.iosmaps.core.NativeCore.mapCamera()[0]
+        main.postDelayed({ look() }, if (frame != lookedAt) 16L else 200L); lookedAt = frame
     }
 
     private fun part(entry: Entry, icon: BitmapDescriptor, v: Float, z: Float): Marker =

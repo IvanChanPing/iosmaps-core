@@ -20,7 +20,7 @@ import java.net.URL
  * Only the fields the app uses are written/read (hand-written protobuf: a protobuf library would need Apple's .proto
  * files, which we only have as Python descriptors). Blocking calls: worker threads only. Failures return null, logged.
  */
-internal object AppleSearch {
+object AppleSearch {
     private const val URL_DISPATCHER = "https://gsp-ssl.ls.apple.com/dispatcher.arpc"
     private const val UA = "geod/1 CFNetwork/3826.400.120 Darwin/25.1.0"
     const val ID_PREFIX = "apple:"
@@ -28,7 +28,7 @@ internal object AppleSearch {
     const val ADDRESS_PREFIX = "address:"
 
     /** [south, west, north, east] in degrees. */
-    class Region(val south: Double, val west: Double, val north: Double, val east: Double)
+    data class Region(val south: Double, val west: Double, val north: Double, val east: Double)
     class SearchReply(val places: List<PlaceResult>, val region: Region?)
     enum class EntryType { QUERY, BUSINESS, ADDRESS, OTHER }
     class Entry(val type: EntryType, val main: String, val mainSpans: List<IntRange>, val extra: String?, val completion: String?, val muid: Long?)
@@ -40,7 +40,7 @@ internal object AppleSearch {
         val sp = Pb().varint(2, max.toLong()).str(3, query).also { b -> viewport?.let { b.msg(4, Pb().msg(1, region(it))) } }
         val r = call(1, Pb().msg(1, sp)) ?: return null
         val gr = r.msg(3)?.msg(1)?.msg(1)
-        val reg = gr?.let { Region(it.dbl(5) ?: return@let null, it.dbl(6) ?: return@let null, it.dbl(7) ?: return@let null, it.dbl(8) ?: return@let null) }
+        val reg = gr?.let(::regionOf)
         return SearchReply(places(r), reg)
     }
 
@@ -64,12 +64,13 @@ internal object AppleSearch {
     /** PLACE_LOOKUP (requestType 5): placeLookupParameters { muids 2 }. */
     fun lookup(muid: Long): PlaceResult? = call(5, Pb().msg(5, Pb().varint(2, muid)))?.let { places(it).firstOrNull() }
 
+    private fun regionOf(m: Pb): Region? = Region(m.dbl(5) ?: return null, m.dbl(6) ?: return null, m.dbl(7) ?: return null, m.dbl(8) ?: return null)
     private fun region(r: Region) = Pb().dbl(5, r.south).dbl(6, r.west).dbl(7, r.north).dbl(8, r.east)
 
     /** legacyPlaceResults 4 [ { muid 1, components 4 [ { values 8 [ entity 1 | placeInfo 2 | address 5 ] } ] } ]. */
     private fun places(r: Pb): List<PlaceResult> = r.msgs(4).mapNotNull { p ->
         val muid = p.long(1)?.takeIf { it != 0L }
-        var name: String? = null; var cat: String? = null; var poi: Int? = null; var lat: Double? = null; var lon: Double? = null; var addr: String? = null
+        var name: String? = null; var cat: String? = null; var poi: Int? = null; var lat: Double? = null; var lon: Double? = null; var addr: String? = null; var area: Region? = null
         for (c in p.msgs(4)) for (v in c.msgs(8)) {
             v.msg(1)?.let { e ->
                 name = e.msgs(10).firstNotNullOfOrNull { it.str(3)?.takeIf(String::isNotBlank) } ?: name
@@ -78,17 +79,20 @@ internal object AppleSearch {
                 cat = cats.firstOrNull { it.first == 99L }?.second ?: cats.firstOrNull { it.first == 2L }?.second ?: cats.lastOrNull()?.second ?: cat
                 e.msg(25)?.msgs(1)?.firstOrNull { it.long(1) == 6L }?.long(2)?.let { poi = it.toInt() }
             }
+            // bounds 4 { mapRegion 1, area to show 2 }: about 1 km around a shop, a whole park, a whole city (asked live 2026-12-25; the
+            // search's own area equals field 2 when one place is found).
+            v.msg(4)?.let { b -> (b.msg(2) ?: b.msg(1))?.let(::regionOf) }?.let { area = it }
             v.msg(2)?.msg(1)?.let { ll -> lat = ll.dbl(1); lon = ll.dbl(2) }
             // address 5 { localizedAddress 1 [ { address 3 { formattedAddressLines 11 } } ] }: drop the country line.
             v.msg(5)?.msgs(1)?.firstOrNull()?.msg(3)?.strs(11)?.let { lines -> addr = (if (lines.size >= 3) lines.dropLast(1) else lines).joinToString(", ").takeIf { it.isNotBlank() } }
         }
         val la = lat ?: return@mapNotNull null; val lo = lon ?: return@mapNotNull null
-        PlaceResult(if (muid != null) "$ID_PREFIX${muid.toULong()}" else "$ADDRESS_PREFIX$la,$lo", name ?: addr ?: return@mapNotNull null, addr, cat, la, lo, poi)
+        PlaceResult(if (muid != null) "$ID_PREFIX${muid.toULong()}" else "$ADDRESS_PREFIX$la,$lo", name ?: addr ?: return@mapNotNull null, addr, cat, la, lo, poi, area)
     }
 
     private fun call(type: Int, params: Pb): Pb? {
         val req = Pb().str(3, "en-US")
-        for (c in intArrayOf(1, 2, 5)) req.msg(5, Pb().varint(1, c.toLong()).varint(3, 1))   // ENTITY, PLACE_INFO, ADDRESS
+        for (c in intArrayOf(1, 2, 4, 5)) req.msg(5, Pb().varint(1, c.toLong()).varint(3, 1))   // ENTITY, PLACE_INFO, BOUNDS, ADDRESS
         req.varint(7, type.toLong()).msg(8, params).str(9, "US")
         val body = req.bytes()
         val env = ByteArrayOutputStream()

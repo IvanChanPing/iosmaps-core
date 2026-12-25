@@ -269,10 +269,17 @@ class CoreMap internal constructor(private val context: Context) {
             }
         }
         // Padding: put the target at the centre of the padded area -> the camera centre sits half the padding
-        // difference away (flat Mercator at the destination zoom; OURS approximation under tilt/rotation).
+        // difference away (flat Mercator at the destination zoom).
         if (padL != padR || padT != padB) {
+            // The middle of the free area lies `right` / `up` pixels from the middle of the screen: that spot on the ground of the turned and
+            // tilted map (camera distance = half the height / tan 15 deg, globe.cpp tanHalfV). Before 2026-12-25 it was taken as north up.
             val s = 256 * Math.pow(2.0, zoom) * density
-            val cx = mercX(lon) - (padL - padR) / 2.0 / s; val cy = mercY(lat) - (padT - padB) / 2.0 / s
+            val turn = Math.toRadians(if (bearing.isNaN()) c[4] else bearing); val lean = Math.toRadians(if (tilt.isNaN()) c[5] else tilt)
+            val up = (padB - padT) / 2.0
+            val far = (Math.cos(lean) - up * Math.tan(Math.toRadians(15.0)) / (h / 2) * Math.sin(lean)).coerceAtLeast(0.2)
+            val ahead = up / far; val aside = (padL - padR) / 2.0 * Math.cos(lean) / far
+            val cx = mercX(lon) - (aside * Math.cos(turn) + ahead * Math.sin(turn)) / s
+            val cy = mercY(lat) - (aside * Math.sin(turn) - ahead * Math.cos(turn)) / s
             val ll = latLonOf(cx, cy); lat = ll.latitude; lon = ll.longitude
         }
         // AUTO_MS = iOS -[VKMapCameraController durationToAnimateToMapRegion:]: clamp(1300 * |eye move|, 0.2, 1.0) s, eye move in
@@ -287,6 +294,25 @@ class CoreMap internal constructor(private val context: Context) {
         moveStarted?.onCameraMoveStarted(reason)
         NativeCore.flyTo(lat, lon, zoom, bearing, tilt, ms / 1000.0)
         if (callback != null) { pending = callback; pendingUntilMs = android.os.SystemClock.uptimeMillis() + ms }
+    }
+
+    /** Centre and zoom that show all of [area] in the free part of the screen, with the turn the map has. */
+    fun fit(area: LatLngBounds): Pair<LatLng, Float> {
+        val c = NativeCore.mapCamera(); val turn = Math.toRadians(c[4])
+        val x0 = mercX(area.southwest.longitude); var x1 = mercX(area.northeast.longitude); if (x1 < x0) x1 += 1.0
+        val y0 = mercY(area.northeast.latitude); val y1 = mercY(area.southwest.latitude)
+        val a = Math.abs(Math.cos(turn)); val b = Math.abs(Math.sin(turn))
+        val wide = ((x1 - x0) * a + (y1 - y0) * b).coerceAtLeast(1e-9); val high = ((x1 - x0) * b + (y1 - y0) * a).coerceAtLeast(1e-9)
+        val zoom = log2(min((c[6] - padL - padR).coerceAtLeast(1.0) / wide, (c[7] - padT - padB).coerceAtLeast(1.0) / high) / (256 * density))
+        return latLonOf((x0 + x1) / 2, (y0 + y1) / 2) to zoom.coerceIn(minZoomLevel.toDouble(), 20.5).toFloat()
+    }
+
+    /** Which of these places are in sight now: on the screen and not under the card. */
+    fun inSight(places: List<LatLng>): BooleanArray {
+        val c = NativeCore.mapCamera(); val xy = FloatArray(places.size * 2)
+        if (c[0] == 0.0 || NativeCore.project(DoubleArray(places.size * 2) { val p = places[it / 2]; if (it % 2 == 0) p.latitude else p.longitude }, xy) == 0L)
+            return BooleanArray(places.size)
+        return BooleanArray(places.size) { xy[2 * it] >= padL && xy[2 * it] <= c[6] - padR && xy[2 * it + 1] >= padT && xy[2 * it + 1] <= c[7] - padB }   // NaN = no
     }
 
     fun setPadding(left: Int, top: Int, right: Int, bottom: Int) { padL = left; padT = top; padR = right; padB = bottom }

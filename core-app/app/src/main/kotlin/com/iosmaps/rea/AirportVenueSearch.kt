@@ -23,7 +23,9 @@ import java.net.URL
 /** Place ids for places opened from an airport list ("apple:<muid>"): not Google ids, so PlaceDetailsStore first finds the
  * matching Google place by name near the coordinates (PlaceSearch.resolveGoogleId) before loading Call/Website/Hours/photos. */
 internal const val AIRPORT_ROW_ID_PREFIX = "apple:"
-internal fun isAirportRowId(id: String?) = id?.startsWith(AIRPORT_ROW_ID_PREFIX) == true
+/** Every place Apple finds has an "apple:" id, so only ids that really came from an airport list count (owner 2026-12-25: every search zoomed in to 18). */
+private val airportRowIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+internal fun isAirportRowId(id: String?) = id != null && id in airportRowIds
 
 internal object AirportVenueSearch {
     private const val ENDPOINT = "https://gsp-ssl.ls.apple.com/dispatcher.arpc"
@@ -69,7 +71,7 @@ internal object AirportVenueSearch {
         val level = h.levelId?.let { d.levelNames[it.toULong().toString()] }
         val place = listOfNotNull(listOfNotNull(d.code, building).joinToString(" ").ifBlank { null }, level).joinToString(", ").ifBlank { null }
         return AirportCategoryRow(h.name!!, listOfNotNull(h.category, place).joinToString(" · "), h.rating(), h.photo(), building,
-            lat = h.lat, lon = h.lon, id = AIRPORT_ROW_ID_PREFIX + h.muid.toULong().toString(), category = h.category)
+            lat = h.lat, lon = h.lon, id = (AIRPORT_ROW_ID_PREFIX + h.muid.toULong().toString()).also { airportRowIds += it }, category = h.category)
     }
 
     private fun post(body: ByteArray): ByteArray? = runCatching {

@@ -4,6 +4,10 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 16:15 — Search shows a place at the right size: about a kilometre around a shop or restaurant, a whole park, a whole city, instead of always zooming in to a few houses
+- 2026-12-25 16:15 — On a turned or tilted map the place you open is in the middle above its card, not pushed to the side
+- 2026-12-25 16:15 — The pin of a place you open waits with its pop-up and swing until its spot is on the screen
+- 2026-12-25 16:15 — Tapping a place on the map keeps the zoom you have
 - 2026-12-25 15:45 — Less work for every picture of the map: roads and areas that are not on the screen are left out before anything is prepared for them
 - 2026-12-25 15:16 — Zooming in and out costs the phone less: names it has just worked out are kept for a while instead of being worked out again at every zoom step
 - 2026-12-25 15:06 — Streets are back on a turned map near special buildings like the Chrysler Building or Grand Central; build 178 left them out there
