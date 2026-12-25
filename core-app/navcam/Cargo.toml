@@ -6,6 +6,9 @@ edition = "2021"
 [lib]
 crate-type = ["staticlib", "rlib"]
 
+[dependencies]
+lzfse_rust = "0.2.1"   # offline map pieces are packed with Apple's LZFSE (offline.rs)
+
 [profile.release]
 panic = "abort"
 lto = true
