@@ -1,4 +1,4 @@
-# Diagnostic-only: install the exact published APK and retain real Android frames.
+# Diagnostic build186: native libraries byte-matched to the retained public control.
 name: Layer reload flash on Android
 on:
   push:
@@ -11,15 +11,20 @@ jobs:
   capture:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      FLASH_PROFILE: '1'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - name: Fetch published app and matching Frida
+      - name: Fetch existing build186 diagnostics and matching Frida
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p capture
-          curl -fL https://github.com/IvanChanPing/iosmaps-core/releases/download/build-186-57c4d68/iosmaps-core.apk -o iosmaps-core.apk
-          curl -fL https://github.com/IvanChanPing/iosmaps-core/releases/download/build-186-57c4d68/iosmaps-core.apk.sha256 -o capture/apk.sha256
+          gh api -H 'Accept: application/octet-stream' repos/IvanChanPing/iosmaps-core/releases/assets/941860410 > iosmaps-core.apk
+          echo 'ba1cce385fd45e110d438e46500be2a840179ab4e8ec0b5ab27136a35dc3b106  iosmaps-core.apk' > capture/apk.sha256
           sha256sum -c capture/apk.sha256
+          echo 'source=57c4d684ac625fa1eb73b2c85748e4c0fec97183 variant=diagnostic native-libraries=public186-identical control-run=51842360806' > capture/identity.txt
           unzip -l iosmaps-core.apk | tee capture/apk-files.txt
           grep 'lib/x86_64/libiosmapscore.so' capture/apk-files.txt
           python3 -m pip install 'frida==17.31.1' 'uiautomator2==3.15.2' 'mobly==1.13.1'
@@ -50,7 +55,7 @@ jobs:
             adb push "$RUNNER_TEMP/frida-server" /data/local/tmp/frida-server
             adb shell chmod 755 /data/local/tmp/frida-server
             adb shell '/data/local/tmp/frida-server >/data/local/tmp/frida-server.log 2>&1 &'
-            if python3 .github/scripts/layer_flash.py; then rc=0; else rc=$?; fi; adb logcat -d -v threadtime > capture/logcat.txt; adb shell cat /data/local/tmp/frida-server.log > capture/frida-server.txt; adb pull /data/anr capture/anr > capture/anr-pull.txt 2>&1; exit "$rc"
+            if python3 .github/scripts/layer_flash.py; then rc=0; else rc=$?; fi; adb logcat -d -v threadtime | sed -E 's#https?://[^[:space:]"]+#[redacted-url]#g' > capture/logcat.txt; adb shell cat /data/local/tmp/frida-server.log > capture/frida-server.txt; adb pull /data/anr capture/anr > capture/anr-pull.txt 2>&1; exit "$rc"
       - name: Keep the original trace and recordings
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

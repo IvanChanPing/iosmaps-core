@@ -1,5 +1,6 @@
-"""Capture real UI gestures and bounded Frida data from the published APK."""
+"""Capture real UI gestures and bounded Frida data from a retained build186 APK."""
 import json
+import os
 import subprocess
 import threading
 import re
@@ -46,7 +47,7 @@ def message(value, data):
             observed_pushes += value['payload'].get('pushes', 0)
 
 
-def tap_label(label, prefix=False, optional=False, dismiss=False, dialog_title=None):
+def tap_label(label, prefix=False, optional=False, dismiss=False, dialog_title=None, hold=False):
     """Use actual accessibility bounds for mode controls, never fixed UI positions.
 
     capture invokes this for real layer switches. Every dump is retained; missing
@@ -57,6 +58,8 @@ def tap_label(label, prefix=False, optional=False, dismiss=False, dialog_title=N
     title, Android package and aerr_close ID; target-app ANRs remain failures.
     Required selectors use UiAutomator's condition wait, matching GestureTest's
     30s lookup window; retain the resulting XML even when the lookup expires.
+    hold uses the existing diagnostic build's real profiling gesture; its log
+    acknowledgement is checked by capture, rather than assuming it executed.
     """
     # Keep one UiAutomation connection while the animated map is active. The
     # shell dump command can return without a file after its idle-state wait.
@@ -83,7 +86,10 @@ def tap_label(label, prefix=False, optional=False, dismiss=False, dialog_title=N
                 event('dismiss-update-offer')
                 return True
             x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.attrib['bounds']))
-            ui.click((x1 + x2) // 2, (y1 + y2) // 2)
+            if hold:
+                ui.long_click((x1 + x2) // 2, (y1 + y2) // 2, duration=1)
+            else:
+                ui.click((x1 + x2) // 2, (y1 + y2) // 2)
             if dialog_title:
                 event('dismiss-launcher-anr')
             return True
@@ -95,7 +101,8 @@ def tap_label(label, prefix=False, optional=False, dismiss=False, dialog_title=N
 def capture(name):
     """Run real pans, supported camera links and menu taps; retain original video.
 
-    Driver invokes baseline and observed phases. Recorder gets the entire
+    Driver invokes Frida-attached and detached phases; optional system profiling
+    may span both. Recorder gets the entire
     gesture window, then SIGINT closes the MP4 before its bounded 20s join.
     Python/JS/YAML syntax checks cover setup; CI artifacts cover actual Android.
     """
@@ -120,6 +127,19 @@ def capture(name):
             tap_label('Build ', prefix=True, optional=True, dismiss=True)
             if step == 'buildings':
                 tap_label('3D mode')
+                if name == 'traced' and os.environ.get('FLASH_PROFILE') == '1':
+                    # The 2D label acknowledges the installed map-ready callback.
+                    # Two real holds restore logging on and start AppTrace through
+                    # ReaActivity's supported UI action. Profiling can continue
+                    # into the later phase after the Frida observer is detached.
+                    tap_label('2D mode', hold=True)
+                    tap_label('2D mode', hold=True)
+                    logs = adb('shell', 'logcat', '-d', '-s', 'DiagLog:I', '*:S')
+                    ack = [line for line in logs.splitlines() if 'logging ON (3D hold)' in line]
+                    OUT.joinpath('profile-ui.txt').write_text('\n'.join(ack))
+                    if not ack:
+                        raise RuntimeError('Profiling UI action did not acknowledge logging on')
+                    event('profiling-ui-on')
             event(name + '-pan-' + step)
             adb('shell', 'input', 'swipe', '480', '320', '180', '320', '1800')
             adb('shell', 'input', 'swipe', '180', '320', '480', '320', '1800')
