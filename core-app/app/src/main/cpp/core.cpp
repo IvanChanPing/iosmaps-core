@@ -4362,6 +4362,11 @@ void setBuildingLines(bool on) {
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map building lines=%d",on?1:0);changed.notify_all();
 }
+void setExactGlobe(bool on) {
+    if(globe::setExactPieces(on)==on)return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    diag::log("map new land position=%d",on?1:0);changed.notify_all();
+}
 void setPinnedPlace(std::uint64_t place) {
     if(pinnedPlace.exchange(place)==place)return;
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}

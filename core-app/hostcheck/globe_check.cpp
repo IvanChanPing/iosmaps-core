@@ -57,6 +57,12 @@ Clip shader(const globe::TileRecord& r, float x, float y) {
             p[k] += bu[i]*row;
         }
     }
+    if (r.scaleCoeffs[3] > 0) {   // earthAxes + onGlobe
+        const float lon = 6.283185307f*(r.scaleCoeffs[0]+x*r.scaleCoeffs[3]), t = std::exp(6.283185307f*(r.scaleCoeffs[1]+y*r.scaleCoeffs[3]));
+        const float co = 2*t/(t*t+1), si = (t*t-1)/(t*t+1), n = 1/std::sqrt(1-0.00669437999014f*si*si);
+        const float e[3] = {n*co*std::cos(lon), n*co*std::sin(lon), n*0.99330562000986f*si};
+        for (int k = 0; k < 3; ++k) p[k] = r.controls[0][k]*e[0] + r.controls[1][k]*e[1] + r.controls[2][k]*e[2] + r.earthCentreLocal[k];
+    }
     Clip clip{};
     for (int i = 0; i < 4; ++i)
         clip[i] = p[0]*r.mvp[i] + p[1]*r.mvp[i+4] + p[2]*r.mvp[i+8] + r.mvp[i+12];
@@ -82,6 +88,12 @@ std::array<double,4> reference(const globe::TileRecord& r, double x, double y) {
             row[i] = cubic(q[0][k],q[1][k],q[2][k],q[3][k],v);
         }
         p[k] = cubic(row[0],row[1],row[2],row[3],x);
+    }
+    if (r.scaleCoeffs[3] > 0) {
+        const double turn = 2*std::acos(-1.0), lon = turn*(double(r.scaleCoeffs[0])+x*r.scaleCoeffs[3]), m = turn*(double(r.scaleCoeffs[1])+y*r.scaleCoeffs[3]);
+        const double si = std::tanh(m), co = 1/std::cosh(m), n = 1/std::sqrt(1-0.00669437999014*si*si);
+        const double e[3] = {n*co*std::cos(lon), n*co*std::sin(lon), n*0.99330562000986*si};
+        for (int k = 0; k < 3; ++k) p[k] = r.controls[0][k]*e[0] + r.controls[1][k]*e[1] + r.controls[2][k]*e[2] + r.earthCentreLocal[k];
     }
     std::array<double,4> clip{};
     for (int i = 0; i < 4; ++i)
@@ -661,8 +673,21 @@ void check() {
         worst = std::max(worst,err.precision);
         std::cout << "patch z=" << z << " max_m=" << err.metres
                   << " px=" << err.visible << "/" << err.hidden << '\n';
+        // The land must not move when the level changes (owner 2026-12-25: it jumped up to 29 pixels between levels 2 and 1).
+        if (z <= globe::kExactLevels + 1) require(err.visible < 0.5, "level " + std::to_string(z) + " is off its place");
     }
 
+    {   // The setting "New land position": off must give Apple's bent patch back, on again the exact place.
+        const auto v = globe::makeView(0.25, 0.37, zoomAt(1), width, height, density);
+        globe::setExactPieces(false);
+        const auto bent = globe::tileRecord({1, 0, 0}, v);
+        globe::setExactPieces(true);
+        const auto placed = globe::tileRecord({1, 0, 0}, v);
+        const Clip p = shader(bent, 0.9f, 0.3f), q = shader(placed, 0.9f, 0.3f);
+        const double apart = std::hypot((p[0]/p[3]-q[0]/q[3])*width/2, (p[1]/p[3]-q[1]/q[3])*height/2);
+        std::cout << "old and new land position are " << apart << " px apart\n";
+        require(bent.scaleCoeffs[3] == 0 && placed.scaleCoeffs[3] > 0 && apart > 1, "the land position setting does nothing");
+    }
     const double minimum = globe::minOurZoom(width,density);
     require(std::abs(minimum-2) < 1e-12 && globe::minOurZoom(1024,2) == 2 &&
             globe::minOurZoom(2048,2) == 3, "minimum zoom conversion");

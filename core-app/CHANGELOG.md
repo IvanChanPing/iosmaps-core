@@ -8,6 +8,10 @@ projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 - 2026-12-25 14:42 — Starting a trip moves the map to your car in one smooth 1.5 second move, as on the iPhone, instead of zooming in step by step for about 6 seconds
 - 2026-12-25 14:40 — Specially modelled buildings, like the natural history museum and Rockefeller Center, now also show on the flat map, seen from above, instead of an empty block
 - 2026-12-25 14:40 — Less to draw while streets fade in and out, so zooming costs the phone less
+- 2026-12-25 14:55 — Zooming far out no longer makes the land jump and stretch. To compare, turn off Profile > Preferences > Map > New land position.
+- 2026-12-25 14:55 — Satellite: the land fades into a light blue haze towards the horizon, like on the iPhone.
+- 2026-12-25 14:55 — Satellite: the distance bar at the top is white with a dark edge, so it can be read on the night side.
+- 2026-12-25 14:30 — Satellite: real mountains (already in build 177). Tilt the map and the ground rises to its true height; nearer ridges hide what is behind them, and pins, routes and the 3D city models stand on the same ground.
 - 2026-12-25 14:22 — Zooming is lighter on the phone: while streets fade, each piece now draws only its own part of the map instead of the whole big square, which is meant to make it smoother and cooler.
 - 2026-12-25 14:03 — Streets no longer vanish for a moment near the edges while you zoom with the map turned or tilted.
 - 2026-12-25 13:53 — Apple Maps links open in the app: places, searches, directions and map views. Share a link to the app, or allow links once under App info > Open by default.

@@ -32,6 +32,16 @@ layout(location = 1) out float waterDepth;
 layout(location = 2) out float direct;
 layout(location = 3) out vec3 ambient;
 
+// Exact place on the globe for the big pieces (levels 0 to 4, TileRecord::scaleCoeffs.w > 0). Apple bends every piece with one cubic patch, which is up to 29
+// pixels off on level 1, so the land jumped whenever the level changed (owner 2026-12-25). x, y = the piece's south-west corner in the world (-0.5 .. 0.5,
+// y north), w = its size; controls 0 to 2 turn Earth's axes into the piece's own. exp instead of atan: some phone chips are imprecise there (MapLibre).
+vec3 earthAxes(TileRecord r, vec2 p) {
+    vec2 a = 6.283185307 * (r.scaleCoeffs.xy + p * r.scaleCoeffs.w);
+    float t = exp(a.y), c = 2.0 * t / (t * t + 1.0), s = (t * t - 1.0) / (t * t + 1.0), n = inversesqrt(1.0 - 0.00669437999014 * s * s);
+    return n * vec3(c * cos(a.x), c * sin(a.x), 0.99330562000986 * s);
+}
+vec3 onGlobe(TileRecord r, vec3 e) { return r.controls[0].xyz * e.x + r.controls[1].xyz * e.y + r.controls[2].xyz * e.z + r.earthCentreLocal.xyz; }
+
 vec4 bernstein(float t) {
     float s = 1.0 - t;
     return vec4(s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t);
@@ -77,6 +87,11 @@ void main() {
                    bv.z * r.controls[4 * i + 2].xyz + bv.w * r.controls[4 * i + 3].xyz;
         P += bu[i] * row;
         Tx += du[i] * row;
+    }
+    if (r.scaleCoeffs.w > 0.0) {
+        vec3 e = earthAxes(r, p);
+        P = onGlobe(r, e);
+        Tx = r.controls[1].xyz * e.x - r.controls[0].xyz * e.y;   // east
     }
     vec3 nl = terrainNormal();
     direct = dayDirect(r, P, Tx, nl);

@@ -22,7 +22,7 @@ layout(push_constant) uniform Push {
 struct TileRecord {
     mat4 mvp;                 // Tile::View.modelViewProjectionMatrix: normalized tile frame -> Vulkan clip
     vec4 latCoeffs;           // Tile::Transform.mercatorToLatCoeffs (0, b, c, 1-b-c)
-    vec4 scaleCoeffs;         // Tile::Transform.mercatorScaleCoeffs (xyz)
+    vec4 scaleCoeffs;         // earthAxes below (w = 0: use the patch); Apple's mercatorScaleCoeffs are not needed here
     vec4 controls[16];        // Tile::Transform.splinePoints (xyz, w = 1)
     vec4 earthCentreLocal;    // Tile::Transform.earthCenterLocal
     vec4 boundsScale;         // Tile::Transform.boundsScale
@@ -45,6 +45,16 @@ vec3 tinted(vec3 c, float light) {
     l = clamp(l * light, 0.0, 1.0);
     return mix(12.92 * l, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, greaterThan(l, vec3(0.0031308)));
 }
+
+// Exact place on the globe for the big pieces (levels 0 to 4, TileRecord::scaleCoeffs.w > 0). Apple bends every piece with one cubic patch, which is up to 29
+// pixels off on level 1, so the land jumped whenever the level changed (owner 2026-12-25). x, y = the piece's south-west corner in the world (-0.5 .. 0.5,
+// y north), w = its size; controls 0 to 2 turn Earth's axes into the piece's own. exp instead of atan: some phone chips are imprecise there (MapLibre).
+vec3 earthAxes(TileRecord r, vec2 p) {
+    vec2 a = 6.283185307 * (r.scaleCoeffs.xy + p * r.scaleCoeffs.w);
+    float t = exp(a.y), c = 2.0 * t / (t * t + 1.0), s = (t * t - 1.0) / (t * t + 1.0), n = inversesqrt(1.0 - 0.00669437999014 * s * s);
+    return n * vec3(c * cos(a.x), c * sin(a.x), 0.99330562000986 * s);
+}
+vec3 onGlobe(TileRecord r, vec3 e) { return r.controls[0].xyz * e.x + r.controls[1].xyz * e.y + r.controls[2].xyz * e.z + r.earthCentreLocal.xyz; }
 
 vec4 bernstein(float t) {
     float s = 1.0 - t;
@@ -92,6 +102,7 @@ void main() {
                    bv.z * r.controls[4 * i + 2].xyz + bv.w * r.controls[4 * i + 3].xyz;
         P += bu[i] * row;
     }
+    if (r.scaleCoeffs.w > 0.0) P = onGlobe(r, earthAxes(r, p));
     // iOS terrain-on street ground (DaVinci ground_base_vertex, z = localZ * T * G * W) under the perspective camera:
     // raised along the tile's geodetic up, the same direction solid_globe.vert raises walls (owner 2026-12-21 3D button).
     vec4 clip = r.mvp * vec4(P, 1.0), raised = clip + (building ? vec4(0.0) : pc.lift * high.x);

@@ -82,11 +82,13 @@ double globeMaxOurZoom(float widthPx, float density);
 
 // OURS: map_globe.vert uses the MVP and the first 320 bytes of Tile::Transform.
 // The unused height fields of the 368-byte Metal buffer are absent here.
+constexpr int kExactLevels = 4;   // OURS: pieces up to this level are placed exactly instead of with Apple's bent patch (29 pixels off on level 1)
+bool setExactPieces(bool on);     // setting "New land position" (owner 2026-12-25): off = Apple's bent patch on every level, as before. Returns the old value.
 struct alignas(16) TileRecord {
     float mvp[16];
     float latCoeffs[4];
-    float scaleCoeffs[4];
-    float controls[16][4]; // 4 * east index + north index
+    float scaleCoeffs[4];  // z = haze counts twice (sat.vert)
+    float controls[16][4]; // 4 * east index + north index; up to kExactLevels: 0..2 = Earth's axes in the piece's own. w of 0..3 and boundsScale[3] = haze (sat.vert)
     float earthCentreLocal[4];
     float boundsScale[4];
 };

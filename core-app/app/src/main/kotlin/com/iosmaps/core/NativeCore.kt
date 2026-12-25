@@ -60,6 +60,8 @@ object NativeCore {
     external fun setPlaceIcons(on: Boolean)
     /** Outlines around the buildings of the flat map. */
     external fun setBuildingLines(on: Boolean)
+    /** "New land position": false = the big pieces of the far zoomed-out globe as they were before 2026-12-25. */
+    external fun setExactGlobe(on: Boolean)
     /** Apple place id whose map icon hides because the selected pin stands there; 0 = none. */
     external fun setPinnedPlace(place: Long)
     /** Persisted45degree oblique view; retained geometry, labels and native input share the same camera. */

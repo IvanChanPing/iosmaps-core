@@ -2,6 +2,7 @@
 #include "globe.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <unordered_set>
@@ -352,6 +353,24 @@ std::vector<float> starVertices(const unsigned char* data, std::size_t size) {
     return out;
 }
 
+// Haze over the satellite photos (iOS FlyoverRenderLayer::layout 0x1b71c3314): how far a place is beyond the camera's own height, as a share of the way to the
+// horizon (half of it near the ground, all of it from 8 km up). perMetre = the record's units in one metre, axes = its axes in Earth's.
+static void haze(const View& v, double perMetre, const V axes[3], bool squared, TileRecord& r) {
+    const V eye = read3(v.eye); const double p = std::hypot(eye[0], eye[1]);
+    if (!(p > 0)) return;
+    constexpr double b = a*0.9966471893352525;
+    const double t = std::atan2(eye[2]*a, p*b), lat = std::atan2(eye[2]+42841.31151331357*std::pow(std::sin(t),3), p-42697.67270717997*std::pow(std::cos(t),3));
+    const double height = p*std::cos(lat)+eye[2]*std::sin(lat)-a*std::sqrt(1-e2*std::sin(lat)*std::sin(lat)), up = std::max(height, 1.0);
+    const double horizon = std::sqrt(up*up+up*12742017.5428)-height, near = std::min(up, 8000.0)/8000, reach = horizon*(0.5+0.5*near*near*(3-2*near));
+    for (int k = 0; k < 3; ++k) r.controls[k][3] = float(dot(eye, axes[k])/reach);
+    r.controls[3][3] = float(height/reach);
+    r.boundsScale[3] = float(1/(reach*perMetre));
+    r.scaleCoeffs[2] = squared ? 1.f : 0.f;
+}
+
+static std::atomic<bool> exactPieces{true};
+bool setExactPieces(bool on) { return exactPieces.exchange(on); }
+
 TileRecord tileRecord(const TileKey& tile, const View& v) {
     TileRecord r{};
     // 0x1b6600e80 and 0x1b67dbc14, ground at zero height, default D off.
@@ -366,9 +385,15 @@ TileRecord tileRecord(const TileKey& tile, const View& v) {
     }
     r.earthCentreLocal[3] = 1;
     for (int i = 0; i < 4; ++i) r.mvp[12+i] = float(rowDot(v.viewProj, i, base)+v.viewProj[12+i]);
-    r.scaleCoeffs[0] = 1;
     fitLatitude(f, r.latCoeffs);
-    patch(f, r);
+    const bool exact = tile.z <= kExactLevels && exactPieces.load(std::memory_order_relaxed);
+    if (!exact) patch(f, r);
+    haze(v, s, f.axes, tile.z <= 7, r);   // iOS: squares up to level 7 have a city light photo and use the FlyoverNight shader, where the haze counts twice
+    if (!exact) return r;
+    // The big pieces: earthAxes / onGlobe in the shaders instead of Apple's patch.
+    r.scaleCoeffs[0] = float(f.west-0.5); r.scaleCoeffs[1] = float(f.south-0.5); r.scaleCoeffs[3] = float(1/f.n);
+    for (int axis = 0; axis < 3; ++axis)
+        for (int k = 0; k < 3; ++k) r.controls[axis][k] = float(f.axes[k][axis]*a/extent[k]);
     return r;
 }
 
@@ -383,6 +408,8 @@ TileRecord boxRecord(const double centre[3], const double half[3], const View& v
     }
     r.earthCentreLocal[3] = 1;
     for (int row = 0; row < 4; ++row) r.mvp[12+row] = float(rowDot(v.viewProj, row, read3(centre))+v.viewProj[12+row]);
+    const V earth[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
+    haze(v, 1, earth, v.centreZoomIos < 7.5, r);
     return r;
 }
 
