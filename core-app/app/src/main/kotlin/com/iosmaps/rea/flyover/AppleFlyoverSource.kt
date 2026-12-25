@@ -260,6 +260,30 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
     private fun liveVersion(style: Int): Long = FlyoverRules.current.pinVersion[style]?.takeIf { "$style/$it" !in gone } ?: knownVersion(style)
         ?: run { manifest(); styles[style]!!.second }
 
+    private val dropLock = Any()
+    private var keptNames: Set<String> = emptySet()   // version endings kept by the last clean-up (dropLock)
+
+    /** Deletes saved 3D tiles of replaced versions (owner 2026-12-25: old ones are not held in storage), also those the app
+     *  saved before names had a version. Kept: the version in use, a pinned one, and the fallback for tiles that do not
+     *  decode. Lists the folders only when the versions changed. Any background thread; does nothing until a version is known. */
+    fun dropReplaced() = synchronized(dropLock) {
+        val rules = FlyoverRules.current
+        if (knownVersion(98) == null || knownVersion(100) == null) return@synchronized
+        fun keep(style: Int) = setOfNotNull(knownVersion(style), rules.pinVersion[style], rules.fallbackVersion[style])
+        val keep = keep(98).flatMap { listOf("s98_$it", "m_$it") }.toSet() + keep(100).map { "s100_$it" }
+        if (keep == keptNames) return@synchronized
+        keptNames = keep
+        var n = 0; var bytes = 0L; var left = 0
+        for (dir in listOf(rawDir, meshDir)) dir.listFiles()?.forEach { f ->
+            if (!f.name.endsWith(".bin")) return@forEach
+            val version = f.name.removeSuffix(".bin").substringAfterLast("_v", "")
+            if ("${f.name.substringBefore('_')}_$version" in keep) { left++; return@forEach }
+            val size = f.length()
+            if (f.delete()) { n++; bytes += size }
+        }
+        log("map update: deleted $n saved 3D files of replaced versions, ${bytes / 1_000_000} MB; kept $left")
+    }
+
     /** Purpose: preserve Flyover signing while sharing it with raster style 7.
      * Invocation: existing download workers. Contract: same token and random source.
      * Verification: signing body preserved; device requests not executed. */
@@ -482,7 +506,8 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
                  stillWanted: () -> Boolean = { true }): Tile? {
         val tf = System.nanoTime()
         onStage?.invoke("height-index")
-        val hs = heightCandidates(z, x, y)
+        val hs = heightCandidates(z, x, y)   // makes the versions known
+        dropReplaced()
         onStage?.invoke("fetch")
         val got = if (resourcePriority == null) {
             hs.map { h -> fetchPool.submit { appleTileInfo(98, z, x, y, h) } }.map { it.get() }

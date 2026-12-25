@@ -7,6 +7,7 @@ projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 - 2026-12-25 02:48 — Towns have a small dot when you are zoomed out, and the biggest cities a ring, with the name beside it, as on the iPhone.
 - 2026-12-25 02:48 — State and country borders are drawn with long, short and dot dashes over a pale band instead of one solid line.
 - 2026-12-25 02:48 — Buildings in the 3D view are lit like on the iPhone: the sun stands in the west and walls are no longer too dark.
+- 2026-12-25 02:35 — Saves space: when a new version of the map, the satellite photos or the 3D buildings replaces the old one, the old saved tiles are deleted from the phone right away.
 - 2026-12-25 02:32 — In the 3D view raised train tracks, bridges and slopes have darker sides, with the sun where Apple puts it, so they stand out from the street below.
 - 2026-12-25 02:32 — Names keep the same free space around them as on the iPhone, so they no longer crowd each other.
 - 2026-12-25 02:32 — In the 3D view the ground stays under your fingers when you drag, zoom or turn the map, also where the land is high.

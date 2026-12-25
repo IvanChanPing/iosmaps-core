@@ -14,6 +14,7 @@
 #include "puck.hpp"
 #include "road_decal.hpp"
 #include "satellite.hpp"
+#include "saved_versions.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
 #include "net.hpp"
@@ -130,6 +131,7 @@ using TileId = VkRenderer::TileId;
 std::shared_ptr<const apple::Manifest> service;          // current manifest (tilesets + auth); replaced on refresh
 std::shared_ptr<const style::Sheet> sheet;               // parsed stylesheet
 std::uint64_t serviceRevision = 1;   // content identity, not credentials or camera zoom
+std::uint64_t newestStreet = 0;                          // newest street version the map update file named (mapUpdate)
 bool manifestRefreshWanted = false;                      // a tile was refused kTileRefusalsBeforeNewManifest times in a row
 enum class Work : std::uint8_t { None, Load, Fetch, Build, Restyle, Text };
 const char* workName(Work w) {
@@ -475,8 +477,8 @@ std::uint64_t fnv1a(const std::string& s) {
     return h;
 }
 // Built-tile file of this tile for the current manifest version + stylesheet (a new version or sheet = new name; old files
-// age out by the LRU trim). Empty when the disk cache is off.
-std::string meshPath(const TileId& id, const apple::Manifest& svc) {
+// are deleted by dropReplacedFiles). Empty when the disk cache is off. `cityGround` = detailGround of the tile (layer 2 only).
+std::string builtPath(const TileId& id, const apple::Manifest& svc, bool cityGround) {
     if (cacheDir.empty() || id.layer == kTrafficLayer || id.layer == kTransitLayer) return {};   // live speeds and transit lines are never saved
     const apple::Tileset& set = tilesetFor(svc, id.layer);
     std::string key = set.endpoint + ":" + set.query + ":" + set.version + ":" + std::to_string(set.style) + ":";
@@ -489,7 +491,7 @@ std::string meshPath(const TileId& id, const apple::Manifest& svc) {
     // Invocation: both base/road disk identities; detail caches and immutable GPU geometry format stay unchanged.
     if (id.layer < 2) key += ":labels-v3-shields";
     if (id.layer == 2) key += ":flat-detail-v2";
-    if (id.layer == 2 && detailGround(svc, id.key)) key += ":gm1";   // item 16: DaVinci-area detail matched with GroundMode 1
+    if (id.layer == 2 && cityGround) key += ":gm1";   // item 16: DaVinci-area detail matched with GroundMode 1
     // v4 (2026-12-14): zero-height real buildings are kept (buildingSliver), so cached v3 tiles that dropped them rebuild.
     if (id.layer == 3) key += ":buildings-v5-landmarks";   // v5 (2026-12-18): LDMK extension (ch147 landmarks)
     if (id.layer == 4) key += ":poi-points-v1";
@@ -499,6 +501,53 @@ std::string meshPath(const TileId& id, const apple::Manifest& svc) {
     std::snprintf(name, sizeof name, "/%s-%d-%u-%u-%016llx.imc", layerName(id.layer), id.key.z, id.key.x, id.key.y,
                   static_cast<unsigned long long>(fnv1a(key)));
     return cacheDir + name;
+}
+std::string meshPath(const TileId& id, const apple::Manifest& svc) {
+    return builtPath(id, svc, id.layer == 2 && !cacheDir.empty() && detailGround(svc, id.key) != 0);
+}
+// Owner 2026-12-25: saved tiles of a replaced map version are deleted, not kept until the disk budget is full. Nothing can open
+// them any more (the version is in every name). Load thread, once the workers run and after every new version list.
+void dropReplacedFiles() {
+    if (cacheDir.empty()) return;
+    std::shared_ptr<const apple::Manifest> svc;
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        svc = service;
+        // A lagging Apple server can answer with an older list than the update file names: do not delete the newer tiles for it.
+        if (!svc || std::strtoull(svc->base.version.c_str(), nullptr, 10) < newestStreet) return;
+    }
+    const std::map<std::string, std::string> versions{
+        {"sat", svc->satellite.version}, {"ground", svc->detail.version}, {"pole", svc->poles.version},
+        {"dvmt", svc->materials.version}, {"lmodel", svc->models.version}, {"dvem", svc->detailCoverage.version}};
+    const auto isCurrentBuilt = [&](const std::string& layer, int z, std::uint32_t x, std::uint32_t y, const std::string& name) {
+        for (std::uint8_t i = 0; i < kMeshLayers; ++i) {
+            if (layer != layerName(i)) continue;
+            TileId id{};
+            id.layer = i;
+            id.key = {z, x, y};
+            const std::string path = cacheDir + "/" + name;
+            return path == builtPath(id, *svc, false) || (i == 2 && path == builtPath(id, *svc, true));
+        }
+        return true;   // a layer this build does not know: leave it to the disk budget
+    };
+    DIR* dir = opendir(cacheDir.c_str());
+    if (!dir) return;
+    const auto t0 = Clock::now();
+    std::vector<std::string> old;
+    std::size_t kept = 0;
+    while (const dirent* e = readdir(dir)) {
+        if (saved::replaced(e->d_name, versions, isCurrentBuilt)) old.push_back(cacheDir + "/" + e->d_name);
+        else ++kept;
+    }
+    closedir(dir);
+    std::uint64_t freed = 0;
+    std::size_t removed = 0;
+    for (const auto& path : old) {
+        struct stat st;
+        const bool sized = stat(path.c_str(), &st) == 0;
+        if (std::remove(path.c_str()) == 0) { ++removed; if (sized) freed += static_cast<std::uint64_t>(st.st_size); }
+    }
+    diag::log("map update: deleted %zu saved files of replaced versions, %.1f MB; kept %zu (%.0f ms)", removed, freed / 1048576.0, kept, msSince(t0));
 }
 // Keeps the built-tile files under kDiskBudget: deletes the least recently used (mtime; every read touches its file) down
 // to 90 % of the budget, and left-over .tmp files older than a minute. Local worker / load thread only.
@@ -1266,6 +1315,7 @@ void load() {
         std::thread(satelliteWorker).detach();
         diag::log("tile workers started count=%d local=%d disk cache=%s", kFetchThreads, kLocalThreads,
                   cacheDir.empty() ? "off" : cacheDir.c_str());
+        dropReplacedFiles();
         // From here this thread only renews the manifest + token when workers report repeated refusals (process lifetime).
         for (;;) {
             {
@@ -1275,7 +1325,7 @@ void load() {
             bool renewed = false;
             try { renewed = refreshService(sheetDigest); }
             catch (const std::exception& e) { fail(std::string("version list: ") + e.what()); }
-            if (renewed) continue;
+            if (renewed) { dropReplacedFiles(); continue; }
             // Keep drawing with the versions already loaded: every tile worker waits while manifestRefreshWanted is set, and
             // this thread is the only one that renews. The next refusal or app open tries again.
             diag::log("map update: refresh failed, keeping the loaded map versions");
@@ -3630,6 +3680,7 @@ void mapUpdate(std::uint64_t street, std::uint64_t satellite, const std::string&
     {
         std::lock_guard<std::mutex> l(mutex);
         if (flyoverChanged) { flyFlush = true; dirty = true; }
+        newestStreet = street;
         if (service) {
             have = service->base.version + " satellite " + service->satellite.version + " " + service->stylesheetName;
             renew = number(service->base) < street || (!service->satellite.version.empty() && number(service->satellite) < satellite) ||
