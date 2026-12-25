@@ -52,6 +52,23 @@ template<class Item> void joinPieces(std::vector<Item>& items,const CameraState&
     for(std::size_t i=0;i<items.size();++i)if(!gone[i]){if(kept!=i)items[kept]=items[i];++kept;}
     items.resize(kept);
 }
+// Can this square be on screen? An old piece that is not is dropped at once instead of fading out (else pieces would pile up while the map moves).
+// The flat rectangle knows no turn and no tilt: in the corners of a turned map it dropped pieces that were still in sight, and bare land stood
+// there until the new ones had faded in (owner 2026-12-25 "same triangle thing underneath the roa"; measured with tools-notes/hostmap).
+// Never says no to a square that is in sight; may say yes to one a little outside. Verification: hostcheck/fade_check.cpp.
+inline bool pieceInView(const TileKey& key,const CameraState& camera){
+    float r[4];tileScreenRect(camera,key,r);
+    const double w=camera.widthPx/2,h=camera.groundHeight()/2,half=(double(r[2])-r[0])/2;
+    const double dx=std::abs((double(r[0])+r[2])/2-w),dy=std::abs((double(r[1])+r[3])/2-camera.heightPx/2);
+    const double c=std::abs(std::cos(camera.bearing)),s=std::abs(std::sin(camera.bearing));
+    double x=w*c+h*s,y=w*s+h*c;                    // half the size of the turned screen, measured along the tiles
+    if(camera.pitch>0){                            // how far the ground reaches at the top of a tilted screen: half the view angle is 15 degrees
+        constexpr double fifteen=0.2617993877991494,steepest=1.4835298641951802;   // 85 degrees: the horizon itself is endless
+        const double top=std::min(camera.pitch+fifteen,steepest),eye=std::max(w,h)/std::tan(fifteen);
+        x=y=std::hypot(eye*(std::tan(top)-std::tan(std::min<double>(camera.pitch,steepest))),std::max(w,h)*std::cos(camera.pitch)/std::cos(top));}
+    if(camera.zoom<14)x*=3,y*=3;                   // the globe: towards the poles its tiles are drawn smaller than the flat map says
+    return dx<half+x&&dy<half+y;
+}
 template<class Item> class TileFades {
     static constexpr std::size_t none=std::numeric_limits<std::size_t>::max();
     struct Group { TileKey family;std::uint64_t revision,stage;double started;float p; };   // p = 0..1 of kSeconds
@@ -63,8 +80,6 @@ template<class Item> class TileFades {
     bool haveShown_=false,begun_=false;
     static float arrived(const Paint& old){return old.item.opacity>=1?old.in:old.item.opacity/2;}   // so that a change of mind goes on from what is seen
     static bool same(const Item& a,const Item& b){return a.id==b.id&&a.family==b.family&&a.region==b.region;}
-    static bool inView(const TileKey& key,const CameraState& camera){float r[4];tileScreenRect(camera,key,r);
-        return r[2]>0&&r[0]<camera.widthPx&&r[3]>camera.groundTop()&&r[1]<camera.heightPx-camera.groundTop();}
 public:
     static constexpr float kSeconds=.5f;
     bool changed(const std::vector<Item>& items)const{
@@ -96,7 +111,7 @@ public:
             for(const auto& old:shown_)if(old.enabled&&old.item.id==item.id&&tileContains(old.item.region,item.region)&&(!best||arrived(old)>arrived(*best)))best=&old;
             return best;};
         const auto retain=[&](auto&& self,const Paint& old,const TileKey& region)->void{
-            if(!inView(region,camera))return;
+            if(!pieceInView(region,camera))return;
             std::size_t cover=none;bool subdivide=false;
             for(const auto& item:items){
                 if(tileContains(item.region,region)){cover=groupFor(item);break;}

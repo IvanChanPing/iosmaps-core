@@ -26,6 +26,7 @@
 #include "elevation_raster.hpp"
 #include "../../../../../renderer-core/dv3d.hpp"
 #include "../../../../../renderer-core/bldg142.hpp"
+#include "piece_blocks.hpp"
 #include <array>
 #include <cstdint>
 #include <map>
@@ -67,6 +68,7 @@ struct MeshLabel {
     std::int32_t style = -1;
     std::uint64_t shield = 0; // original tag31 kind; isShield alone distinguishes references, including numerical kind0
     bool isShield = false; // source reference presence is distinct from the numerical kind, including0
+    bool arrow = false;    // no text: the arrows of a one way street (text = its name); the path runs the way the traffic does
     ShapeRange path;  // range in MeshStyle::labelPoints; multilingual refs share the same source shape
     // Station names of a transit tile (kind 8, never on disk): map zooms the name is shown at, and the radius in points of the dot it stands beside.
     float fromZoom = 0, toZoom = 252, dotPoints = 0;
@@ -199,6 +201,7 @@ struct TileMesh {
     float heightMetres = 0;
     std::vector<std::uint32_t> indices;             // widened CPU storage of chunk-local UInt16 values
     std::vector<MeshChunk> chunks;
+    PieceBlocks blocks;                             // boxes around stretches of the index list, never saved (piece_blocks.hpp); empty = draws whole
     SolidMesh solid;
     // Style-73 chapter-147 landmarks (item 13, landmark.hpp readLandmarks): kind-8 DVas models placed in this tile (tile units,
     // y up). Persisted with the building tile (LDMK extension, mesh.cpp).

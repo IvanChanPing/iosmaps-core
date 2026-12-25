@@ -986,6 +986,7 @@ bool VkRenderer::uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, in
     t.indexCount = mesh->indices.size();
     t.style = mesh->style;
     t.chunks = mesh->chunks;
+    if (mesh->blocks.boxes.size() == (mesh->indices.size() + PieceBlocks::kIndices - 1) / PieceBlocks::kIndices) t.blocks = std::move(mesh->blocks);
     t.solidChunks=mesh->solid.chunks;t.solidIndexCount=mesh->solid.indices.size();t.heightScale=mesh->solid.heightScale;
     t.landmarks=mesh->landmarks;
     std::memcpy(t.quant, mesh->quant, sizeof t.quant);
@@ -1771,15 +1772,27 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Purpose: split a material range across immutable UInt16 domains without changing stencil/pass order.
             // Invocation: every indexed batch; contract: all chunks share one buffer and a per-draw vertex base.
             // Verification: CI reconstructs oversized mesh triangles and exercises this path in the emulator.
+            // A piece of the tile (piece_blocks.hpp): only the stretches with something in its square, widened by what the vertex shaders widen
+            // lines with, 2 * (line.z + height.y * extra.y + extra.w), pixels in map.vert and tile units in map_globe.vert. Not on a tilted
+            // flat map with heights: there a point is drawn above its own place.
+            float box[4]; const auto& blocks = current->tile->blocks; const auto* tf = current->item->transform;
+            const double widened = 2 * (std::abs(double(push.line[2])) + std::max(0.0, double(push.extra[1])) + std::abs(double(push.extra[3])));
+            const bool part = !blocks.boxes.empty() && (globeOn_ || !camera_.oblique || push.view[2] == 0) &&
+                PieceBlocks::square(current->item->id.key, current->item->region, current->tile->quant,
+                                    globeOn_ ? widened : widened / (std::abs(double(tf[0])) * w / 2),
+                                    globeOn_ ? widened : widened / (std::abs(double(tf[1])) * h / 2), box);
+            std::size_t corners = 0;
             const auto& chunks = current->tile->chunks;
             auto c = std::lower_bound(chunks.begin(), chunks.end(), b.first,
                 [](const MeshChunk& chunk, std::uint32_t first) { return chunk.first + chunk.count <= first; });
             for (; c != chunks.end() && c->first < b.first + b.count; ++c) {
                 const auto first = std::max(b.first, c->first);
                 const auto end = std::min(b.first + b.count, c->first + c->count);
-                vkCmdDrawIndexed(f.cmd, end - first, 1, first, static_cast<std::int32_t>(c->vertexOffset), 0);
+                const auto draw = [&](std::uint32_t from, std::uint32_t count) {
+                    vkCmdDrawIndexed(f.cmd, count, 1, from, static_cast<std::int32_t>(c->vertexOffset), 0); corners += count; };
+                if (part) blocks.each(first, end, box, draw); else draw(first, end - first);
             }
-            ++stats.batches; stats.vertices += b.count;
+            ++stats.batches; stats.vertices += corners;
             // Purpose: distinguish prepared content from submitted visible colour draws for parity acceptance.
             // Invocation: this frame's clipped detail batches; contract: exclude stencil-only masks, no per-draw logging.
             // Verification: Actions requires surfaces, lanes and crosswalk submissions during the real-touch tour.

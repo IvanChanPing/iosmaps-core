@@ -75,6 +75,15 @@ inline void roadSpots(float length,float name,float repeat,float edge,std::vecto
     if(n>=1&&repeat+name+edge<length/2){out.push_back((edge+name/2)/length);out.push_back(1-(edge+name/2)/length);}
     if(k>2)for(int step=k/4;step>=1;step/=2)for(int i=step;i<k;i+=2*step)out.push_back(float(i)/float(k));
 }
+// Where the arrows of a one way street stand (0..1 of the line, points). APPLE: LineLabelPlacer::doUpdatePositions 0x1b727d4d0: a street whose
+// name fits has the name in the middle and an arrow near either end, if half the name, two arrows and the edge fit in half the line; a street
+// without a name, or too short for it, has arrows where names would stand, `every` apart. An arrow counts as 15 points (0x1b6a37994).
+inline constexpr float kArrowWide=15;
+inline void arrowSpots(float length,float name,float every,std::vector<float>& out) {
+    out.clear();if(!(length>0))return;
+    if(name>0&&name<=length){if(name/2+2*kArrowWide+kNameEdge<length/2){const float at=(kNameEdge+kArrowWide/2)/length;out={at,1-at};}return;}
+    if(length>=kArrowWide)roadSpots(length,kArrowWide,every,kNameEdge,out);
+}
 // The point at that fraction of a road line. A name's kept place is the middle of its TEXT: keeping its middle letter instead moved a name of
 // an even number of letters by half a letter at every layout (owner 2026-12-24 "they go back and forth really fast").
 inline std::array<float,2> pointOnRoad(const std::vector<std::array<float,2>>& path,float fraction) {

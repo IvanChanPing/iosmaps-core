@@ -324,7 +324,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         struct Piece { double away;std::size_t slot; };
         std::map<std::tuple<const RoadKeep*,std::uint32_t,float,float>,std::vector<Piece>> streets;
         for(std::size_t i=0;i<candidates_.size();++i){const auto& c=candidates_[i];const auto& t=tiles[c.tile];const auto& source=t.style->labels[c.index];
-            if(source.point||source.isShield||!t.text||c.index>=t.text->labels.size()||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size())continue;
+            if(source.point||source.isShield||source.arrow||!t.text||c.index>=t.text->labels.size()||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size())continue;
             const auto& r=t.text->labels[c.index];double nearest=1e9;auto keep=roadKeeps_.end();
             for(int place=0;place<kNamePlaces;++place){const auto known=roadKeeps_.find(roadKey(source.text,place));if(known==roadKeeps_.end())continue;
             double best=1e9;std::array<double,2> last{};
@@ -376,8 +376,10 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     std::map<std::pair<std::size_t,std::size_t>,SignPlan> signPlans;std::set<std::string> signsShown;
     // Every street once in the order of rank; then further places for the names that found one.
     std::vector<Candidate> order=nearestFirst.empty()?candidates_:nearestFirst;const std::size_t once=order.size();
+    // One way arrows take the room that names, signs and icons leave (OURS: Apple ranks them like the name of their street).
+    std::stable_partition(order.begin(),order.end(),[&](const Candidate& c){return !tiles[c.tile].style->labels[c.index].arrow;});
     for(int again=1;again<kNamePlaces;++again)for(std::size_t i=0;i<once;++i){const auto& l=tiles[order[i].tile].style->labels[order[i].index];
-        if(!l.point&&!l.isShield)order.push_back(order[i]);}
+        if(!l.point&&!l.isShield&&!l.arrow)order.push_back(order[i]);}
     for(std::size_t turn=0;turn<order.size();++turn){const Candidate candidate=order[turn];const auto& t=tiles[candidate.tile];if(!t.text)continue;
         const auto& source=t.style->labels[candidate.index];const auto& ready=t.text->labels[candidate.index];
         if(turn>=once){const auto known=namePlaces.find(source.text);if(known==namePlaces.end()||known->second.empty()||known->second.size()>=std::size_t(kNamePlaces))continue;}
@@ -386,6 +388,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         int row=zoom;
         if(const auto made=t.text->preparedZooms;made&&!(made>>zoom&1u))for(int d=1;d<24&&row==zoom;++d){
             if(zoom>=d&&(made>>(zoom-d)&1u))row=zoom-d;else if(zoom+d<24&&(made>>(zoom+d)&1u))row=zoom+d;}
+        if(source.arrow&&!(ready.arrows&&ready.arrows->half[zoom]>0&&ready.artwork))continue;
         const float rowPart=row==zoom?zoomFraction:row<zoom?1.f:0.f;
         if((job.hideIcons&&t.style->kind==4&&!source.sign)||(job.hidePlace&&source.place==job.hidePlace))continue;
         tracked.cuts.clear();tracked.glyphs.clear();
@@ -423,6 +426,44 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         // the ground anchor, so a raised label stays owned by its own tile.
         const float lift=source.point&&!t.globe&&job.elevationLift>0?groundLiftPx(t,t.style->labelPoints[source.path.start],job):0.f;
         if(lift!=0)for(auto& q:path)q[1]-=lift;
+        // oneWayArrow — grey arrows along a one way street, turned the way the traffic goes.
+        if(source.arrow){
+            float length=0;for(std::size_t i=1;i<path.size();++i)length+=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);
+            if(!(length>0))continue;
+            // The room the name of the street needs. OURS: half its letter height per letter; Apple guesses from the number of letters too.
+            const float letterHigh=ready.looks?(*ready.looks)[zoom].height:0;
+            const float name=.5f*letterHigh*float(std::count_if(source.text.begin(),source.text.end(),[](char c){return (c&0xc0)!=0x80;}));
+            const float most=std::max(10.f,(float(width)+float(height))/density*.375f);
+            arrowSpots(length/density,name,std::clamp(ready.arrows->every[zoom],10.f,most),spots);
+            const float half=ready.arrows->half[zoom]*density;
+            const auto start=worldOf(t,t.style->labelPoints[source.path.start].x,t.style->labelPoints[source.path.start].y);
+            const std::string street="arrow:"+source.text+":"+std::to_string(std::llround(start[0]*1e8))+","+std::to_string(std::llround(start[1]*1e8));
+            for(std::size_t s=0;s<spots.size();++s){
+                const auto mid=pointOnRoad(path,spots[s]),back=pointOnRoad(path,std::max(0.f,spots[s]-half/length)),front=pointOnRoad(path,std::min(1.f,spots[s]+half/length));
+                if(mid[0]<t.clip[0]||mid[1]<t.clip[1]||mid[0]>=t.clip[2]||mid[1]>=t.clip[3]||plannedQuads>=4096)continue;
+                const float dx=front[0]-back[0],dy=front[1]-back[1],chord=std::hypot(dx,dy);
+                if(!(chord>=.9f*2*half))continue;   // the street bends too much here
+                const float cx=(front[0]+back[0])/2,cy=(front[1]+back[1])/2,tx=dx/chord,ty=dy/chord;
+                const float wide=half*(std::abs(tx)+.43f*std::abs(ty)),high=half*(std::abs(ty)+.43f*std::abs(tx));   // the arrow fills 43 % of the picture's height
+                const std::string identity=street+"#"+std::to_string(s);
+                if(seen.count(identity)||!collision.admit({cx-wide,cy-high,cx+wide,cy+high}))continue;
+                seen.insert(identity);
+                Quad q{{},{},0,float(ready.artwork->width),0,float(ready.artwork->height),ready.artwork.get(),.5f};
+                const float xs[]={-half,half,half,-half},ys[]={-half,-half,half,half};
+                for(int j=0;j<4;++j){q.x[j]=cx+tx*xs[j]-ty*ys[j];q.y[j]=cy+ty*xs[j]+tx*ys[j];}
+                PlannedUnit planned;planned.identity=identity;planned.family=t.family;planned.revision=t.revision;planned.opacity=t.opacity;
+                planned.anchorX=cx;planned.anchorY=cy;planned.globe=t.globe!=nullptr;planned.text=t.text;planned.quads.push_back(q);++plannedQuads;
+                const auto ground=[&](float x,float y){const auto spot=nearestOnRoad(path,x,y);float left=spot.fraction*spot.length;std::size_t i=1;float len=0;
+                    for(;i<path.size();++i){len=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);if(left<=len||i+1==path.size())break;left-=len;}
+                    const double f=len>0?std::clamp(left/len,0.f,1.f):0;const auto a=t.style->labelPoints[source.path.start+i-1],b=t.style->labelPoints[source.path.start+i];
+                    const auto w=worldOf(t,a.x+(double(b.x)-a.x)*f,a.y+(double(b.y)-a.y)*f);return std::array<double,3>{w[0],w[1],roadH(a)};};
+                if(planned.globe){const auto at=ground(cx,cy);float px=0,py=0;bool on=false;planned.lat=latOf(at[1]);planned.lon=2*pi*at[0]-pi;planned.h=at[2];
+                    globe::project(*t.globe,planned.lat,planned.lon,planned.h,px,py,on);planned.offX=cx-px;planned.offY=cy-py;
+                    float ex[2],ey[2];for(int e=0;e<2;++e){const auto w=ground(e?front[0]:back[0],e?front[1]:back[1]);
+                        planned.ends.lat[e]=latOf(w[1]);planned.ends.lon[e]=2*pi*w[0]-pi;globe::project(*t.globe,planned.ends.lat[e],planned.ends.lon[e],planned.h,ex[e],ey[e],on);}
+                    planned.ends.set=std::hypot(ex[1]-ex[0],ey[1]-ey[0])>1;planned.ends.angle=std::atan2(ey[1]-ey[0],ex[1]-ex[0]);}
+                out.units.push_back(std::move(planned));}
+            continue;}
         TextLook look;std::shared_ptr<const Word> lowerRun,upperRun;const Word* run=nullptr;
         if(ready.looks){look=(*ready.looks)[row];look.height+=((*ready.looks)[std::min(23,row+1)].height-look.height)*rowPart;
             if(job.hidePlace&&ready.muted&&((*ready.muted)[row].fill>>24)){look.fill=(*ready.muted)[row].fill;look.halo=(*ready.muted)[row].halo;}   // a place is open: the other names step back

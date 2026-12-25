@@ -116,7 +116,7 @@ void readPolygonFeatures(const std::vector<std::uint8_t>& bytes, ShapeLayer& lay
 
 // tag 31 (_readLines 0x1905a9b98): header vertex chapter, initial shape, label/shield/lane capacities, feature count; per
 // feature one byte (labels high nibble, shields low nibble), labels 2 varuints, shields 2 varuints, flags byte: 0x80 shape
-// count, 0x40 8 bytes, 0x20 2 bytes, 0x10 varuint, 0x08 4 bytes, 0x04 24 bytes lane geometry, 0x02 attribute changes.
+// count, 0x40 8 bytes, 0x20 2 bytes (first 4 bits = travel direction: 1 and 2 = one way, along or against the line, 3 = both ways), 0x10 varuint, 0x08 4 bytes, 0x04 24 bytes lane geometry, 0x02 attribute changes.
 // Purpose: resolve tile_wire.cpp's tag-10 contract, including offset zero.
 // Invocation: line/point decoders. Contract: invalid offsets, absent tables and strings over 4096 bytes fail the tile;
 // no text or locale is synthesized. Verification: malformed-reference and real-tile Actions fixtures.
@@ -132,7 +132,7 @@ std::string labelText(const std::vector<std::uint8_t>& strings, std::uint32_t of
 // Invocation: decodeVectorTile. Contract: preserve every locale and inherited feature attrs, including invisible names;
 // label visibility is a later style decision. Verification: real-tile reference comparison in Actions.
 void readLineFeatures(const std::vector<std::uint8_t>& bytes, ShapeLayer& layer,
-                      const std::vector<std::uint8_t>& strings, std::vector<VectorTile::Label>& labels) {
+                      const std::vector<std::uint8_t>& strings, std::vector<VectorTile::Label>& labels, std::vector<VectorTile::Label>& oneWays) {
     BitReader r(bytes.data(), bytes.size());
     r.varuint();
     std::uint32_t start = r.varuint();
@@ -154,7 +154,8 @@ void readLineFeatures(const std::vector<std::uint8_t>& bytes, ShapeLayer& layer,
         const auto flags = r.bits(8);
         const std::uint32_t n = (flags & 0x80) ? r.varuint() : 1;
         if (flags & 0x40) { r.bits(32); r.bits(32); }
-        if (flags & 0x20) r.bits(16);
+        std::uint32_t way = 0;
+        if (flags & 0x20) { way = r.bits(4); r.bits(12); }
         if (flags & 0x10) r.varuint();
         if (flags & 0x08) r.bits(32);
         if (flags & 0x04) for (int k = 0; k < 6; ++k) r.bits(32);
@@ -162,6 +163,8 @@ void readLineFeatures(const std::vector<std::uint8_t>& bytes, ShapeLayer& layer,
         assign(layer, start, n, running);
         for (const auto& ref : refs) labels.push_back({start, n, ref.second, labelText(strings, ref.first)});
         for(const auto& ref:shields)labels.push_back({start,n,0,labelText(strings,ref.first),ref.second,true});
+        if (way == 1 || way == 2) for (std::uint32_t s = 0; s < n; ++s)
+            oneWays.push_back({start + s, 1, 0, refs.empty() ? std::string() : labelText(strings, refs.front().first), 0, false, way});
         start += n;
     }
 }
@@ -242,7 +245,7 @@ VectorTile decodeVectorTile(const std::uint8_t* data, std::size_t size, unsigned
         if (c.tag != 31) continue;
         const auto bytes = payload(data, size, c);
         readPool(data, size, chapters, bytes, zoom, tile.lines);
-        readLineFeatures(bytes, tile.lines, strings, tile.roadLabels);
+        readLineFeatures(bytes, tile.lines, strings, tile.roadLabels, tile.oneWays);
         break;
     }
     for (const auto& c : chapters) {

@@ -90,6 +90,7 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
         coreMap = com.iosmaps.rea.coremap.CoreMap(this)
         coreEvents = com.iosmaps.rea.coremap.CoreMapEvents(this, coreMap)
         firstMapDraw=FirstMapDraw(window.decorView)
+        if (savedInstanceState == null) openMapLink(intent)   // started by an Apple Maps link
         setContent {
             Box(Modifier.fillMaxSize()) {
                 CoreScreen(
@@ -108,6 +109,12 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
                 UpdateDialog(this@MainActivity)   // "Build N is available" pop-up (Updater.kt)
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openMapLink(intent)
     }
 
     // Retry admission follows the activity lifecycle (resumed = in front of the user), not the surface: screen-off can

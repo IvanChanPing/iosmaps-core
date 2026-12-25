@@ -216,6 +216,65 @@ abstract class ReaActivity : ComponentActivity() {
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) {
             snapshotFlow { MapsAppearance.mode to MapsAppearance.systemNight }.collect { applyAppearance() }
         } }
+        runMapLink()
+    }
+
+    // Apple Maps links (MapLinks.kt; owner 2026-12-25). A link that starts the app waits here until the map is ready.
+    private var pendingLink: MapLinks.Link? = null
+    private var linkSeq = 0
+    /** A tapped maps.apple.com / maps.apple / maps: link, or text with such a link shared to the app. Other intents are ignored. */
+    protected fun openMapLink(intent: Intent?) {
+        val shared = intent?.action == Intent.ACTION_SEND
+        val text = when (intent?.action) {
+            Intent.ACTION_SEND -> MapLinks.find(intent.getStringExtra(Intent.EXTRA_TEXT))
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        }
+        if (text == null) { if (shared) linkNote("There is no Apple Maps link in that text"); return }
+        val seq = ++linkSeq
+        Thread({
+            val short = MapLinks.isShort(text)
+            val link = (if (short) MapLinks.expand(text) else text)?.let { MapLinks.parse(it) }
+            mainHandler.post {
+                if (seq != linkSeq || isDestroyed) return@post
+                DiagLog.post("map link shared=$shared short=$short kind=${link?.action?.javaClass?.simpleName} map=${link?.map}")   // never what is in it
+                if (link == null) linkNote("Couldn't open this link") else { pendingLink = link; runMapLink() }
+            }
+        }, "map-link").start()
+    }
+    private fun linkNote(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    private fun runMapLink() {
+        val map = googleMap ?: return; val link = pendingLink ?: return
+        pendingLink = null
+        if (navigating) { linkNote("End the route first to open a link"); return }
+        if (Directions.place != null) Directions.close()
+        centreOnNextFix = false; cancelPlaceFlight("link")
+        when (link.map) { "explore" -> MapMode.Explore; "driving" -> MapMode.Driving; "transit" -> MapMode.Transit; "satellite", "hybrid" -> MapMode.Satellite; else -> null }
+            ?.let { mapMode = it; if (it == MapMode.Driving) trafficOn = true; applyMapMode() }
+        when (val a = link.action) {
+            is MapLinks.Home -> Unit
+            is MapLinks.MyLocation -> onLocationTap()
+            is MapLinks.Place -> PlaceSearch.openLinked(this, a.spot, a.name)
+            is MapLinks.Search -> {
+                if (a.center != null) showLinkArea(map, a.center, a.latSpan, a.lonSpan)
+                PlaceSearch.search(a.query, around = a.center?.let { c ->
+                    val la = (a.latSpan ?: .05) / 2; val lo = (a.lonSpan ?: .05) / 2
+                    AppleSearch.Region(c.lat - la, c.lon - lo, c.lat + la, c.lon + lo) })
+            }
+            is MapLinks.Trip -> Directions.openLinked(a.stops, a.mode) { linkNote("Couldn't find a place in this link") }
+            // OURS: the height of the picture seen from `distance` metres, at a view angle of 30 degrees; Apple's page does not give the angle.
+            is MapLinks.Frame -> showLinkArea(map, a.center, a.latSpan ?: a.distance?.let { it * .536 / 111320 }, a.lonSpan, a.zoom, a.heading, a.pitch)
+        }
+    }
+    /** Puts the map where a link says; what the link leaves out stays as it is. */
+    private fun showLinkArea(map: GoogleMap, center: MapLinks.Point?, latSpan: Double?, lonSpan: Double?, zoom: Double? = null, heading: Double? = null, pitch: Double? = null) {
+        val now = map.cameraPosition; val at = center?.let { LatLng(it.lat, it.lon) } ?: now.target
+        val size = resources.displayMetrics; val high = size.heightPixels / size.density; val wide = size.widthPixels / size.density
+        fun log2(v: Double) = kotlin.math.ln(v) / kotlin.math.ln(2.0)
+        val fits = listOfNotNull(latSpan?.let { log2(high * kotlin.math.cos(Math.toRadians(at.latitude)) * 360 / (256 * it)) }, lonSpan?.let { log2(wide * 360 / (256 * it)) })
+        val z = zoom?.minus(1) ?: fits.minOrNull() ?: if (center != null) 14.0 else now.zoom.toDouble()   // the iPhone's z=N is our N-1 (measured 2026-12-21)
+        locationState = LocationState.Off; MapChromeState.showRecenter = true
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(at, z.toFloat().coerceIn(2f, 20f), pitch?.toFloat()?.coerceIn(0f, 60f) ?: 0f, heading?.toFloat() ?: 0f)))
     }
 
     /** The REA home screen over the map (REA setContent minus the Navigation SDK parts). */

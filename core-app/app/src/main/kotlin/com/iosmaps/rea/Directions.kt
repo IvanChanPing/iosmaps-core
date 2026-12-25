@@ -233,12 +233,34 @@ object Directions {
      * Verification: source guard reviewed; rapid reopen acceptance pending. */
     fun releaseClosedPresentation() { if (place == null) closedPresentation = null }
 
-    fun open(p: PlaceResult) {
+    /** with / by: the stops and the way to travel that a link names; else from here, in the preferred way. */
+    fun open(p: PlaceResult, with: List<Stop>? = null, by: TravelMode? = null) {
         closedPresentation = null
         // Starting mode + Driving avoids come from Profile > Preferences (RoutePrefs, iOS sim 2026-12-05); was always Drive.
-        DiagLog.post("dir open mode=${RoutePrefs.defaultMode.name}"); place = p; mode = RoutePrefs.defaultMode
+        mode = by ?: RoutePrefs.defaultMode; DiagLog.post("dir open mode=${mode.name}"); place = p
         avoidTolls = RoutePrefs.avoidTolls; avoidHighways = RoutePrefs.avoidHighways
-        stops.clear(); stops.add(Stop("Your Location", null)); stops.add(Stop(p.name, p.id, lat = p.lat, lon = p.lon)); endAddStop(); fetch()
+        stops.clear(); stops.addAll(with ?: listOf(Stop("Your Location", null), Stop(p.name, p.id, lat = p.lat, lon = p.lon))); endAddStop(); fetch()
+    }
+    private var linkGen = 0
+    /** The trip of an Apple Maps link: every stop is found first (route requests need points), then the sheet opens as for a place. */
+    internal fun openLinked(spots: List<MapLinks.Spot>, wanted: String?, notFound: () -> Unit) {
+        val g = ++linkGen; val vp = PlaceSearch.viewport()
+        Thread {
+            val found = spots.map { s ->
+                if (s.isUser) return@map null to Stop("Your Location", null)
+                val p = s.muid?.let { AppleSearch.lookup(it) }
+                    ?: s.point?.let { PlaceResult("${AppleSearch.ADDRESS_PREFIX}${it.lat},${it.lon}", s.text ?: "%.5f, %.5f".format(java.util.Locale.US, it.lat, it.lon), null, null, it.lat, it.lon) }
+                    ?: s.text?.let { AppleSearch.search(it, vp, 5)?.places?.firstOrNull() }
+                p to p?.let { Stop(it.name, it.id, lat = it.lat, lon = it.lon) }
+            }
+            main.post {
+                if (g != linkGen) return@post
+                val end = found.lastOrNull()?.first; val all = found.mapNotNull { it.second }
+                DiagLog.post("map link trip stops=${spots.size} found=${all.size} mode=$wanted")
+                if (end == null || all.size != spots.size) { notFound(); return@post }
+                open(end, all, when (wanted) { "driving" -> TravelMode.Drive; "walking" -> TravelMode.Walk; "transit" -> TravelMode.Transit; "cycling" -> TravelMode.Cycle; else -> null })
+            }
+        }.start()
     }
     /** Purpose: cancel logical Directions immediately while preserving its outgoing appearance.
      * Invocation: explicit Close/Back. Contract: capture before any clears; repeated close keeps that value.

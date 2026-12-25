@@ -187,7 +187,7 @@ void appendLabels(TileMesh& m, MeshStyle& st, const ShapeLayer& layer,
     // One source path per shape, shared by every language; same range owner used elsewhere in the compact tile.
     std::map<std::uint32_t, ShapeRange> paths;
     for (const auto& source : labels) {
-        if (source.text.empty() && !points && !source.isShield) continue;
+        if (source.text.empty() && !points && !source.isShield && !source.way) continue;
         if (std::uint64_t{source.first} + source.count > layer.shapes.size()) throw DecodeError("label shape range");
         std::uint32_t best = source.first;
         double longest = -1;
@@ -204,7 +204,7 @@ void appendLabels(TileMesh& m, MeshStyle& st, const ShapeLayer& layer,
         if (longest < 0) continue;
         if (best >= layer.shapeAttrs.size() || layer.shapeAttrs[best] >= layer.attrs.size()) throw DecodeError("label attributes");
         MeshLabel label;
-        label.text = source.text; label.language = source.language;label.shield=source.shield;label.isShield=source.isShield;
+        label.text = source.text; label.language = source.language;label.shield=source.shield;label.isShield=source.isShield;label.arrow=source.way!=0;
         const auto& attrs = layer.attrs[layer.shapeAttrs[best]];
         auto value = [&](std::uint32_t key, std::uint32_t fallback) {
             const auto* v = attrValue(attrs, key); return v ? *v : fallback;
@@ -220,7 +220,7 @@ void appendLabels(TileMesh& m, MeshStyle& st, const ShapeLayer& layer,
             const std::size_t count = points ? 1 : shape.count;
             ShapeRange range{static_cast<std::uint32_t>(st.labelPoints.size()), 0};
             for (std::size_t p = 0; p < count; ++p) {
-                const auto a = 2 * (std::size_t{shape.start} + p);
+                const auto a = 2 * (std::size_t{shape.start} + (source.way == 2 ? count - 1 - p : p));
                 if (!std::isfinite(layer.xy[a]) || !std::isfinite(layer.xy[a + 1])) throw DecodeError("nonfinite label point");
                 const LabelPoint q{q16((layer.xy[a] - m.quant[2]) / m.quant[0]), q16((layer.xy[a + 1] - m.quant[3]) / m.quant[1])};
                 if (range.count == 0 || q.x != st.labelPoints.back().x || q.y != st.labelPoints.back().y) {
@@ -259,6 +259,7 @@ void stitchLabels(TileMesh& m,MeshStyle& st) {
     for(std::size_t i=0;i<st.labels.size();++i){const auto& label=st.labels[i];
         if(label.point)retain(label,{{label.path.start,label.path.count,false}});
         else if(label.isShield)onPath[{label.path.start,label.path.count}].push_back(i);
+        else if(label.arrow)groups[{"\x02"+std::to_string(label.attrs)+":"+std::to_string(label.minZoom)+"\n"+label.text,0}].push_back(i);
         else groups[{label.text,label.language}].push_back(i);}
     // Road signs: Apple's label of a road carries the signs of ALL its routes (UniLineLabelFeature::newShieldPart 0x1b68ed65c), so pieces are joined
     // where the whole set is the same, and the signs of one line end up next to each other with one path (label_gpu.cpp SignPlan).
@@ -268,7 +269,7 @@ void stitchLabels(TileMesh& m,MeshStyle& st) {
         const auto& first=st.labels[ids.front()];
         std::string key="\x01"+std::to_string(first.attrs)+":"+std::to_string(first.minZoom);for(const auto i:ids)key+="\n"+name(i);
         groups[{key,0}].push_back(ids.front());signs[ids.front()]=ids;}
-    for(const auto& group:groups){const auto& ids=group.second;const auto n=ids.size();
+    for(const auto& group:groups){const auto& ids=group.second;const auto n=ids.size();const bool arrows=st.labels[ids.front()].arrow;
         std::vector<int> links(n*2,-1),cluster(n*2);std::vector<LabelPoint> ends;
         auto endpoint=[&](std::size_t e){const auto r=st.labels[ids[e/2]].path;return old[r.start+((e&1)?r.count-1:0)];};
         auto direction=[&](std::size_t e){const auto r=st.labels[ids[e/2]].path;const auto a=old[r.start+((e&1)?r.count-1:0)],b=old[r.start+((e&1)?r.count-2:1)];
@@ -278,7 +279,7 @@ void stitchLabels(TileMesh& m,MeshStyle& st) {
             if(c==ends.size())ends.push_back(p);cluster[e]=static_cast<int>(c);}
         for(std::size_t c=0;c<ends.size();++c)for(std::size_t i=0;i<n*2;++i){if(cluster[i]!=static_cast<int>(c)||links[i]>=0)continue;const auto di=direction(i);
             int best=-1;float score=2;
-            for(std::size_t j=i+1;j<n*2;++j){if(cluster[j]!=static_cast<int>(c)||links[j]>=0||j/2==i/2)continue;const auto dj=direction(j);const float dot=di[0]*dj[0]+di[1]*dj[1];
+            for(std::size_t j=i+1;j<n*2;++j){if(cluster[j]!=static_cast<int>(c)||links[j]>=0||j/2==i/2||(arrows&&((i^j)&1)==0))continue;const auto dj=direction(j);const float dot=di[0]*dj[0]+di[1]*dj[1];
                 if(dot<=0&&dot<score){score=dot;best=static_cast<int>(j);}}
             if(best>=0){links[i]=best;links[best]=static_cast<int>(i);}}
         std::vector<bool> used(n);
@@ -287,6 +288,8 @@ void stitchLabels(TileMesh& m,MeshStyle& st) {
             if(end<0)continue;Descriptor descriptor;const auto owner=ids[std::size_t(end)/2];
             for(unsigned walked=0;end>=0&&!used[std::size_t(end)/2]&&walked<1000;++walked){const auto piece=std::size_t(end)/2;const bool reverse=(end&1)!=0;used[piece]=true;
                 const auto r=st.labels[ids[piece]].path;descriptor.emplace_back(r.start,r.count,reverse);end=links[piece*2+(reverse?0:1)];}
+            // One way lines are joined end to start only, so a walk that began at the far end is backwards as a whole.
+            if(arrows&&std::get<2>(descriptor.front())){std::reverse(descriptor.begin(),descriptor.end());for(auto& part:descriptor)std::get<2>(part)=false;}
             if(const auto all=signs.find(owner);all!=signs.end())for(const auto i:all->second)retain(st.labels[i],descriptor);
             else retain(st.labels[owner],descriptor);
         }
@@ -613,6 +616,7 @@ TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::She
         if (m.heights.size() != 2 * m.vertices.size()) throw style::StyleError("roads: distance per vertex");
     } else appendRoadGeometry(m, *st, roads.lines, *sheet, orderZoom, interner, m);
     appendLabels(m, *st, roads.lines, roads.roadLabels, false, interner);
+    appendLabels(m, *st, roads.lines, roads.oneWays, false, interner);
     finishMesh(m, std::move(st), interner);
     return m;
 }
@@ -1439,7 +1443,7 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
         w.put(st.labelPoints.data(), st.labelPoints.size() * sizeof(LabelPoint));
         for (const auto& label : st.labels) {
             w.u32(label.language); w.u32(label.attrs); w.u32(label.type); w.u32(label.rank); w.u32(label.minZoom);
-            w.u32(label.point|(label.isShield?2u:0u)); // LBL2 flags:point0,shield1; retain even a numerical kind0
+            w.u32(label.point|(label.isShield?2u:0u)|(label.arrow?4u:0u)); // LBL2 flags:point0,shield1,one way arrows2; retain even a numerical kind0
             w.u32(static_cast<std::uint32_t>(label.style));
             w.u32(static_cast<std::uint32_t>(label.text.size())); w.u32(label.path.start); w.u32(label.path.count);
             w.put(&label.shield,sizeof label.shield);
@@ -1657,14 +1661,14 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
             if (!r.u32(label.language) || !r.u32(label.attrs) || !r.u32(label.type) || !r.u32(label.rank) ||
                 !r.u32(label.minZoom) || !r.u32(flags) || !r.u32(s) || !r.u32(text) ||
                 !r.u32(label.path.start) || !r.u32(label.path.count) || !r.get(&label.shield,sizeof label.shield) ||
-                flags > 2 || (!(flags&2)&&label.shield) || label.attrs >= h.attrs ||
+                (flags > 2 && flags != 4) || (!(flags&2)&&label.shield) || label.attrs >= h.attrs ||
                 (s != UINT32_MAX && s >= sheet->styleCount()) || (text == 0 && flags==0) || text > 4096 ||
                 label.path.count < ((flags&1) ? 1u : 2u) ||
                 std::uint64_t{label.path.start} + label.path.count > points || text > r.left) {
                 error = "invalid label record"; return false;
             }
             label.style = s == UINT32_MAX ? -1 : static_cast<std::int32_t>(s);
-            label.point=flags&1;label.isShield=(flags&2)!=0;
+            label.point=flags&1;label.isShield=(flags&2)!=0;label.arrow=(flags&4)!=0;
             label.text.resize(text);
             if (!r.get(label.text.data(), text) ||
                 label.text.find('\0') != std::string::npos) { error = "invalid label payload"; return false; }

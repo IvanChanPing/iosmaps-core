@@ -34,6 +34,14 @@ int main(){try{
     label.advance(0,16.401f,totals);require(label.alpha==0&&totals.zoomCuts==1,"own-zoom cutoff");
     CameraState camera;camera.zoom=4;camera.widthPx=camera.heightPx=1024;
     const TileKey parent{3,4,4},child{4,8,8};camera.cx=4.5/8;camera.cy=4.5/8;
+    // A turned map: whatever lies under any point of the screen is in view, whichever way it is turned; what is far away is not.
+    for(const double turn:{0.,.2,-.35,.785,1.5707,2.5,-3.1})for(const double way:{1.,-1.}){
+        CameraState t;t.zoom=18.05;t.widthPx=540;t.heightPx=1188;t.cx=.3;t.cy=.4;t.bearing=turn;
+        for(int gx=0;gx<=8;++gx)for(int gy=0;gy<=8;++gy){
+            const double px=(gx/8.-.5)*539,py=(gy/8.-.5)*1187,co=std::cos(turn*way),si=std::sin(turn*way),n=std::exp2(17);
+            const double wx=t.cx+(px*co-py*si)/t.pixelsPerWorld(),wy=t.cy+(px*si+py*co)/t.pixelsPerWorld();
+            require(pieceInView({17,std::uint32_t(wx*n),std::uint32_t(wy*n)},t),"a piece in sight on a turned map was dropped");}
+        require(!pieceInView({17,std::uint32_t(t.cx*std::exp2(17))+9,std::uint32_t(t.cy*std::exp2(17))},t),"a piece far off screen was kept");}
     TileFades<Item> tiles;auto coarse=source(parent),fine=source(child);
     tiles.select({coarse},camera,0,totals);tiles.advance(camera,.5);tiles.presented();
     const auto count=totals.tiles;tiles.select({coarse},camera,.6,totals);require(totals.tiles==count,"identical reupload restarted fade");

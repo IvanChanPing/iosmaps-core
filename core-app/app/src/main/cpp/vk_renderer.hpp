@@ -350,6 +350,7 @@ private:
         float quant[4] = {1, 1, 0, 0};              // mesh quantisation, folded into the tile transform per draw
         std::shared_ptr<const MeshStyle> style;     // per-feature table for restyling (small)
         std::vector<MeshChunk> chunks;             // immutable UInt16 index domains, shared by every style
+        PieceBlocks blocks;                        // a piece of this tile draws only its own part
         std::vector<MeshChunk> solidChunks;
         VkDeviceSize solidVertexOffset=0,solidIndexOffset=0;
         std::size_t solidIndexCount=0;

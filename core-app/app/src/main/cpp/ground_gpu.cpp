@@ -3,6 +3,7 @@
 #include "diag.hpp"
 #include "globe.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace iosmaps::core {

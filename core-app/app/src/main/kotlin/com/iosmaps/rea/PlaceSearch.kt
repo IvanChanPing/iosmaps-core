@@ -390,7 +390,8 @@ object PlaceSearch {
     /** MapChrome "Search here": re-run the last search biased to where the map is now. */
     fun searchHere() { lastSearchQuery?.let { search(it, here = true) } }
 
-    fun search(query: String, here: Boolean = false) {
+    /** around: the area a link names; null = the map on screen. */
+    internal fun search(query: String, here: Boolean = false, around: AppleSearch.Region? = null) {
         if (!here) appCtx?.let { RecentSearches.add(it, query) }
         val q = query.trim(); val gen = ++generation
         if (q.isEmpty()) return
@@ -400,7 +401,7 @@ object PlaceSearch {
         // Apple SEARCH (item 11) with the visible map as the viewport, like iOS. here = "Search this area": results outside
         // the visible rectangle are dropped (the old Google path restricted to it the same way).
         val area = if (here) areaProvider() else null
-        val vp = viewport()
+        val vp = around ?: viewport()
         Thread {
             val reply = AppleSearch.search(q, vp)
             val all = reply?.places.orEmpty()
@@ -461,6 +462,28 @@ object PlaceSearch {
                 DiagLog.post("places details ok=${place != null}")
                 if (place == null) { status = "Search failed"; return@post }
                 status = null; results.add(place); onResultsShown(listOf(place), false); select(place); openedDirect = true
+            }
+        }.start()
+    }
+
+    /** The place of an Apple Maps link: by Apple's number, else its point (named, or a dropped pin), else the address. */
+    internal fun openLinked(context: Context, spot: MapLinks.Spot, name: String?) {
+        val gen = ++generation; val p = spot.point
+        fun atPoint(p: MapLinks.Point) {
+            val title = name ?: spot.text
+            if (title == null) markLocation(context, p.lat, p.lon)
+            else openPlace(PlaceResult("${AppleSearch.ADDRESS_PREFIX}${p.lat},${p.lon}", title, spot.text, null, p.lat, p.lon))
+        }
+        if (spot.muid == null && p != null) return atPoint(p)
+        status = "Searching…"
+        Thread {
+            val place = spot.muid?.let { AppleSearch.lookup(it) }
+                ?: spot.text?.takeIf { p == null }?.let { AppleSearch.search(it, null, 5)?.places?.firstOrNull() }?.let { if (name != null) it.copy(name = name) else it }
+            main.post {
+                if (gen != generation) return@post
+                DiagLog.post("map link place byId=${spot.muid != null} found=${place != null} point=${p != null}")
+                if (place != null) openPlace(place) else if (p != null) atPoint(p)
+                else { suggestions.clear(); results.clear(); status = "No Results"; onResultsListed() }
             }
         }.start()
     }

@@ -60,7 +60,11 @@ struct LabelRanks { std::array<std::uint32_t,24> priority{}; std::array<float,24
     // (PID230). Null = no dot at that zoom, the name stands on the place.
     // greyDot = the same dot while another place is open (see PreparedLabel::muted).
     std::array<std::shared_ptr<const Word>,24> dot{},greyDot{}; std::array<float,24> dotGap{}; };
+// One way arrows of a street per whole zoom, from its name's style: half the size of the picture in points (PID130; 0 = none, PID129 or PID91 off)
+// and the distance between two (PID131). VectorKit prepareStyleGroup<LabelLineStyleGroup> 0x1b6911148, ArrowLabelPart::layoutForStaging 0x1b68a19c0.
+struct ArrowLook { std::array<float,24> half{},every{}; };
 struct PreparedLabel {
+    std::shared_ptr<const ArrowLook> arrows;
     std::shared_ptr<const TextLooks> looks;
     // Colours of a town, area or water name while a place of the map is open: client Emphasis (65605) 0, as iOS (owner 2026-12-25 "name
     // colours at that height"). Null = the name keeps its own colours (streets, businesses).

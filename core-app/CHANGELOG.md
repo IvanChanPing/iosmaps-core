@@ -4,6 +4,10 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 14:22 — Zooming is lighter on the phone: while streets fade, each piece now draws only its own part of the map instead of the whole big square, which is meant to make it smoother and cooler.
+- 2026-12-25 14:03 — Streets no longer vanish for a moment near the edges while you zoom with the map turned or tilted.
+- 2026-12-25 13:53 — Apple Maps links open in the app: places, searches, directions and map views. Share a link to the app, or allow links once under App info > Open by default.
+- 2026-12-25 13:34 — One-way streets show small grey arrows in the direction of traffic where no arrows are painted on the road.
 - 2026-12-25 13:21 — Satellite: when you zoom, the old photos fade into the new ones instead of jumping to other colours.
 - 2026-12-25 13:21 — Streets no longer flash when the detailed streets appear or disappear as a whole; the earlier fix missed that moment.
 - 2026-12-25 12:51 — Streets no longer flash lighter for a moment each time a new piece of the map fades in while zooming.

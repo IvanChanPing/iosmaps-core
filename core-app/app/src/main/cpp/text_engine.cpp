@@ -79,7 +79,7 @@ template<class T> struct Cache {
     // through those references and a later miss rebuilds the entry. In-flight producers keep their own future copies.
     std::size_t clear(){std::size_t n=0;for(auto& shard:shards){std::lock_guard<std::mutex> guard(shard.lock);n+=shard.values.size();shard.values.clear();}return n;}
 };
-Cache<Word> artworkImages;Cache<TextLooks> appearances;Cache<std::array<float,2>> roadIntervals;Cache<LabelRanks> labelRanks;
+Cache<Word> artworkImages;Cache<TextLooks> appearances;Cache<std::array<float,2>> roadIntervals;Cache<LabelRanks> labelRanks;Cache<ArrowLook> arrowLooks;
 // Purpose: share live shaped metadata without pinning every name visited in the process.
 // Invocation: tile preparation. Contract: shard-local in-flight coalescing; weak completed entries and periodic
 // expired-key pruning. Images never enter this cache. Verification: Actions glyph and live-run cost receipts.
@@ -253,6 +253,14 @@ std::shared_ptr<const Word> townDot(const std::string& name,std::uint32_t step,b
         constexpr int kGrey[]={165,164,160};
         if(grey)for(std::size_t i=0;i+3<out->pixels.size();i+=4)for(int c=0;c<3;++c)out->pixels[i+c]=std::uint8_t(kGrey[c]+(255-kGrey[c])*out->pixels[i+c]/255);
         ++artworkCount;retainedBytes+=out->pixels.size();return out;},made);
+}
+// oneWayArrow — thin grey arrow with a pale edge, pointing right, on a one way street. one-way-arrow.webp = Apple's roadArrow_standard (icon 3370 of
+// Default_Icons @3x), made half as large: it is shown at 12 to 15 points.
+std::shared_ptr<const Word> oneWayArrow(){
+    bool made=false;
+    return artworkImages.get("one-way-arrow",[&]()->std::shared_ptr<const Word>{
+        auto out=std::make_shared<Word>();out->key="one-way-arrow";out->channels=4;out->raster=3;out->width=out->height=48;out->advance=out->lineHeight=32;
+        out->pixels=cropArtwork("one-way-arrow.webp",0,0,48,48);++artworkCount;retainedBytes+=out->pixels.size();return out;},made);
 }
 // A badge under a station name, from its picture (premultiplied) to artwork (straight).
 std::shared_ptr<const Word> rowWord(const StationSign::Badge& badge,float density){
@@ -500,7 +508,19 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
                     if(mesh.kind==0)for(const auto& [pid,bytes]:v.raw)if(pid==113&&bytes.size()>1){
                         const std::string icon(bytes.begin(),std::find(bytes.begin(),bytes.end(),std::uint8_t(0)));
                         r->dot[z]=townDot(icon,v.integer(189));r->greyDot[z]=townDot(icon,v.integer(189),true);float gap=1.75f;v.number(230,gap);r->dotGap[z]=std::isfinite(gap)?std::clamp(gap,0.f,16.f):1.75f;}}
-                return r;},made);}
+                return r;},made);
+            if(source.arrow){
+                dest.arrows=arrowLooks.get(rankKey,[&](){auto a=std::make_shared<ArrowLook>();
+                    for(int z=0;z<24&&rankStyle>=0;++z){const auto v=mesh.sheet->resolve(rankStyle,rankAttrs,z);
+                        if(!v.integer(129)||(v.has(91)&&!v.integer(91)))continue;
+                        float half=0,every=0;v.number(130,half);v.number(131,every);
+                        if(std::isfinite(half)&&half>0&&half<=32){a->half[z]=half;a->every[z]=std::isfinite(every)?every:0;}}
+                    return a;},made);
+                int first=0;while(first<24&&!(dest.arrows->half[first]>0))++first;
+                if(first>=24){dest.minZoom=252;continue;}
+                dest.minZoom=std::max(source.minZoom,std::uint32_t(first));dest.artwork=oneWayArrow();
+                if(!source.text.empty())dest.looks=looks(e,*mesh.sheet,rankStyle,rankAttrs,0,source.rank,mesh.kind);
+                continue;}}
         if(source.isShield){
             const auto recipe=shieldRecipe(e,std::to_string(source.shield)+"\n"+source.text);
             if(!recipe)continue;
@@ -579,5 +599,5 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
 // Contract: drops the process-wide decoded artwork images and memoised looks/road intervals (rebuilt on the next miss);
 // shaped-run entries are weak and follow their tiles. Returns the entry count dropped, for the trim log.
 std::size_t trimTextCaches(){std::size_t sheetsFreed=0;{std::lock_guard<std::mutex> lock(sheetMutex);sheetsFreed=releaseIdleSheets(true);}
-    return artworkImages.clear()+appearances.clear()+roadIntervals.clear()+labelRanks.clear()+sheetsFreed;}
+    return artworkImages.clear()+appearances.clear()+roadIntervals.clear()+labelRanks.clear()+arrowLooks.clear()+sheetsFreed;}
 }

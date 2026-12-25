@@ -33,11 +33,13 @@ struct VectorTile {
     // Invocation: decodeVectorTile -> mesh builders on local workers. Contract: text is tag-10 UTF-8;
     // first/count address the corresponding pool, attrs stay inherited exactly as in tile_wire.cpp.
     // Verification: Actions mesh and real-tile label checks; no UI work occurs in this decoder.
-    struct Label { std::uint32_t first, count, language; std::string text; std::uint64_t shield=0; bool isShield=false; };
+    struct Label { std::uint32_t first, count, language; std::string text; std::uint64_t shield=0; bool isShield=false;
+        std::uint32_t way=0; };   // one way street: 1 = traffic runs along the line, 2 = against it
     ShapeLayer lines;      // tag 31
     ShapeLayer polygons;   // tag 32 (each shape is one ring; holes are separate rings of the same feature)
     ShapeLayer points;     // tag 30
     std::vector<Label> roadLabels, placeLabels;
+    std::vector<Label> oneWays;   // every one way line of tag 31, with the name of its street ("" = none)
 };
 // zoom = tile key z (Apple flattens curves finer above z14). Throws DecodeError on malformed input.
 VectorTile decodeVectorTile(const std::uint8_t* data, std::size_t size, unsigned zoom);

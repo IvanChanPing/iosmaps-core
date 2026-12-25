@@ -497,7 +497,7 @@ std::string builtPath(const TileId& id, const apple::Manifest& svc, bool cityGro
     if (id.layer == 0) key += ":base-lines-v1";
     // Source labels are required metadata, so old geometry-only artifacts cannot satisfy these producers.
     // Invocation: both base/road disk identities; detail caches and immutable GPU geometry format stay unchanged.
-    if (id.layer < 2) key += id.layer == 1 ? ":labels-v4-joined-signs" : ":labels-v3-shields";
+    if (id.layer < 2) key += id.layer == 1 ? ":labels-v5-one-way" : ":labels-v3-shields";
     if (id.layer == 2) key += ":flat-detail-v2";
     if (id.layer == 2 && cityGround) key += ":gm1";   // item 16: DaVinci-area detail matched with GroundMode 1
     // v4 (2026-12-14): zero-height real buildings are kept (buildingSliver), so cached v3 tiles that dropped them rebuild.
@@ -1209,6 +1209,7 @@ void localWorker(bool textOnly) {
                 colourBuildings(*mesh, *svc, job.id.key);
                 colourStreets(*mesh, *svc);
                 paintRoads(*mesh);
+                mesh->blocks.build(*mesh);
                 StyledTile styled = styleMesh(*mesh->style, zoom, look);
                 {
                     std::lock_guard<std::mutex> l(mutex);
@@ -1237,6 +1238,7 @@ void localWorker(bool textOnly) {
             }
             if (colourBuildings(*mesh, *svc, job.id.key)) styled = styleMesh(*mesh->style, zoom, look);
             if (paintRoads(*mesh)) styled = styleMesh(*mesh->style, zoom, look);
+            mesh->blocks.build(*mesh);
             bool trim = false;
             {
                 std::lock_guard<std::mutex> l(mutex);
