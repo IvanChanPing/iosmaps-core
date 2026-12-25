@@ -49,9 +49,7 @@ import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.collectLatest
-import androidx.compose.ui.layout.layout
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.snapshotFlow
@@ -300,33 +298,47 @@ internal fun SearchHerePill(modifier: Modifier) {
 @Composable
 internal fun MapScaleBar(modifier: Modifier) {
     var visible by remember { mutableStateOf(false) }
-    // Codex lag item 5: one effect for the bar's life; collectLatest restarts the hide timer on each zoom tick
-    // (same behaviour as the old LaunchedEffect(zoomTick), without tearing down/relaunching an effect per tick).
+    // Shown from the first zoom change until the zoom has rested for scaleHideDelayMs. While it is shown it only looks four times a second:
+    // restarting a timer with every picture was part of the heat (owner 2026-12-25).
     LaunchedEffect(Unit) {
-        snapshotFlow { MapChromeState.zoomTick }.filter { it != 0 }.collectLatest {
-            visible = true; delay(ChromeProvisional.scaleHideDelayMs); visible = false
+        var seen = 0
+        while (true) {
+            snapshotFlow { MapChromeState.zoomTick }.first { it != seen }
+            visible = true
+            var rest = 0L
+            while (rest < ChromeProvisional.scaleHideDelayMs) {
+                seen = MapChromeState.zoomTick
+                delay(250)
+                rest = if (seen == MapChromeState.zoomTick) rest + 250 else 0
+            }
+            visible = false
         }
     }
     val metresPerDp = { 156543.03392 * cos(MapChromeState.latitude * PI / 180.0) / 2.0.pow(MapChromeState.zoom.toDouble()) }
     val imperial = DistanceUnits.imperial()
-    // label + nice metres change only when the 1/2/5 bucket changes, so this scope recomposes per bucket, not per frame
-    val nice by remember(imperial) { derivedStateOf { niceDistance(metresPerDp() * ChromeProvisional.scaleMaxWidth.value, imperial) } }
-    val valid by remember { derivedStateOf { metresPerDp().let { it.isFinite() && it > 0 } } }
-    val (label, metres) = nice
-    // continuous bar length: read in layout (width) and draw (bar + end ticks), not in composition
-    val barDp = { (metres / metresPerDp()).toFloat().coerceIn(1f, ChromeProvisional.scaleMaxWidth.value) }
-    AnimatedVisibility(visible && valid, modifier, enter = fadeIn(tween(ChromeProvisional.fadeMs)), exit = fadeOut(tween(ChromeProvisional.fadeMs))) {
-        Column {
-            BasicText(label, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MapsAppearance.foreground))
+    AnimatedVisibility(visible, modifier, enter = fadeIn(tween(ChromeProvisional.fadeMs)), exit = fadeOut(tween(ChromeProvisional.fadeMs))) {
+        // Read in here only: a hidden bar must not follow the camera.
+        // label + nice metres change only when the 1/2/5 bucket changes, so this scope recomposes per bucket, not per frame
+        val nice by remember(imperial) { derivedStateOf { niceDistance(metresPerDp() * ChromeProvisional.scaleMaxWidth.value, imperial) } }
+        val valid by remember { derivedStateOf { metresPerDp().let { it.isFinite() && it > 0 } } }
+        if (!valid) return@AnimatedVisibility
+        val (label, metres) = nice
+        val ink = MapsAppearance.foreground
+        // The bar's length in whole pixels, so a zoom too small to see draws nothing. Only drawn and shifted, never laid out: a new width in
+        // layout made Compose record the whole home screen again with every picture.
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val length by remember(metres, density) { derivedStateOf {
+            with(density) { kotlin.math.round((metres / metresPerDp()).toFloat().coerceIn(1f, ChromeProvisional.scaleMaxWidth.value).dp.toPx()) }
+        } }
+        // scaleBar — distance label over a thin bar with end ticks, centred at the top of the map; a layer of its own.
+        Column(Modifier.width(ChromeProvisional.scaleMaxWidth).graphicsLayer { translationX = (size.width - length) / 2 }) {
+            BasicText(label, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ink))
             Spacer(Modifier.height(2.dp))
-            val ink = MapsAppearance.foreground
-            Box(Modifier.height(6.dp).layout { m, c ->
-                val w = barDp().dp.roundToPx(); val p = m.measure(c.copy(minWidth = w, maxWidth = w)); layout(w, p.height) { p.place(0, 0) }
-            }.drawBehind {
+            Spacer(Modifier.width(ChromeProvisional.scaleMaxWidth).height(6.dp).graphicsLayer().drawBehind {
                 val t = 2.dp.toPx()
-                drawRect(ink, topLeft = Offset(0f, size.height - t), size = Size(size.width, t))
+                drawRect(ink, topLeft = Offset(0f, size.height - t), size = Size(length, t))
                 drawRect(ink, topLeft = Offset(0f, 0f), size = Size(t, size.height))
-                drawRect(ink, topLeft = Offset(size.width - t, 0f), size = Size(t, size.height))
+                drawRect(ink, topLeft = Offset(length - t, 0f), size = Size(t, size.height))
             })
         }
     }

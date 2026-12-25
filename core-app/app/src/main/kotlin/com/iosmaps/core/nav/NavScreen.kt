@@ -225,7 +225,7 @@ fun NavScreen(onEnd: () -> Unit) {
             val cam = NativeCore.mapCamera()
             NavMapLayer.onFrame(cam)
             MapGlass.publish(if (glassIos) tune("NAV_GLASS_SATURATION", 1.6).toFloat() else 1f)   // test app: iOS Glass = stronger map colours
-            if (cam.size > 4 && cam[4] != bearing) bearing = cam[4]
+            if (cam.size > 4) bearing = kotlin.math.round(cam[4] * 4) / 4   // quarter degrees: turns too small to see draw nothing (heat, 2026-12-25)
         }
     }
     var following by remember { mutableStateOf(true) }

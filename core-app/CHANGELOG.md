@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 03:46 — Less heat while zooming and turning: the compass and the scale bar no longer make the whole screen redraw with every map picture.
 - 2026-12-25 03:36 — Buildings have their own colours: every house now shows its own pale tint (beige, pink, grey, light blue), like on the iPhone, flat and in 3D, and the grey outline around them is gone where Apple has its detailed city map.
 - 2026-12-25 02:56 — Far fewer road signs: zoomed out there are none, then highways and parkways first, then the other roads, as on the iPhone.
 - 2026-12-25 02:56 — The app has its own logo: a small map with a blue arrow.

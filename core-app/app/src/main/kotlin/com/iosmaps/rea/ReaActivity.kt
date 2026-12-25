@@ -198,7 +198,12 @@ abstract class ReaActivity : ComponentActivity() {
             updateRouteLabels(map)
             if (PlaceSearch.selectedId == null) PlaceSearch.userProvider()?.let { (lat, lon) -> LookAroundState.prefetch(lat, lon) }
         }
-        map.setOnCameraMoveListener { publishCamera(map) }
+        // The compass and the scale bar follow at half the map's rate on a 90 Hz screen (heat, owner 2026-12-25): every change makes Android draw the
+        // window over the map again. The camera's resting place is always published in full above.
+        map.setOnCameraMoveListener {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - chromeAt >= 14) { chromeAt = now; publishCamera(map, moving = true) }
+        }
         wireMapChrome(map)
         wirePlaceSearch(map)
         Directions.onRoutesChanged = { drawRoutes(map) }
@@ -678,10 +683,12 @@ abstract class ReaActivity : ComponentActivity() {
         appliedMapPadding = next
     }
 
-    private fun publishCamera(map: GoogleMap) {
+    private var chromeAt = 0L
+    /** moving: the heading in quarter degrees (under a quarter of a pixel at the compass needle), so tiny turns during a pinch draw nothing. */
+    private fun publishCamera(map: GoogleMap, moving: Boolean = false) {
         val p = map.cameraPosition
         if (p.zoom != MapChromeState.zoom) MapChromeState.zoomTick++
-        MapChromeState.bearing = p.bearing; MapChromeState.tilt = p.tilt; MapChromeState.zoom = p.zoom; MapChromeState.latitude = p.target.latitude; MapChromeState.longitude = p.target.longitude
+        MapChromeState.bearing = if (moving) kotlin.math.round(p.bearing * 4) / 4 else p.bearing; MapChromeState.tilt = p.tilt; MapChromeState.zoom = p.zoom; MapChromeState.latitude = p.target.latitude; MapChromeState.longitude = p.target.longitude
         // 3D button only where iOS has one (core mapCamera()[9], Apple style-61 detailed-city coverage at the view centre).
         com.iosmaps.core.NativeCore.mapCamera().let { if (it.size > 9) MapChromeState.daVinciHere = it[9] > 0.5 }
     }
