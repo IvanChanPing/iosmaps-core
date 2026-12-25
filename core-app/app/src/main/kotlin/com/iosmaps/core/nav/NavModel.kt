@@ -25,7 +25,8 @@ class NavModel(val version: Int, val routes: List<Route>) {
     }
     class Step(val maneuver: String, val names: List<String>, val sign: String, val list: String, val exit: String,
                val distanceMeters: Double, val endIndex: Int, val lanes: List<LaneSet>, val signs: List<SignEvent>,
-               val maneuverNumber: Int, val endsOnFreeway: Boolean, val toFreeway: Boolean)
+               val maneuverNumber: Int, val endsOnFreeway: Boolean, val toFreeway: Boolean,
+               val turnStartMeters: Double)   // from the start of the route: where the turn begins, NaN = Apple did not say
     /** Lane arrows valid between start and end metres before the maneuver; lanes left to right. */
     class LaneSet(val type: String, val start: Int, val end: Int, val lanes: List<Lane>)
     class Lane(val ok: Boolean, val arrows: List<String>)
@@ -85,7 +86,7 @@ class NavModel(val version: Int, val routes: List<Route>) {
                     SignEvent(x.optInt("start"), x.optInt("end"), x.optInt("rank"), if (x.isNull("title")) null else x.optString("title"),
                         x.str("detail"), x.str("arrow"), map)
                 },
-                o.optInt("maneuverNumber"), o.optBoolean("endsOnFreeway"), o.optBoolean("toFreeway"))
+                o.optInt("maneuverNumber"), o.optBoolean("endsOnFreeway"), o.optBoolean("toFreeway"), o.optDouble("maneuverStartCm", Double.NaN) / 100)
         }
     }
 }

@@ -449,6 +449,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_nativeMarkLin
     if (!slow.parts.empty()) env->GetIntArrayRegion(traffic, 0, static_cast<jsize>(slow.parts.size()), reinterpret_cast<jint*>(slow.parts.data()));
     iosmaps::core::markLine(id, std::move(points), width, static_cast<std::uint32_t>(argb), z, hidden, std::move(slow));
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markArrows(JNIEnv* env, jobject, jlong line, jdoubleArray spans, jint current, jboolean all,
+        jint picture, jfloat width, jfloat point, jintArray colours) {
+    iosmaps::core::RouteArrows a;
+    const jsize n = spans ? env->GetArrayLength(spans) : 0;
+    a.spans.resize(static_cast<std::size_t>(n - n % 2));
+    if (!a.spans.empty()) env->GetDoubleArrayRegion(spans, 0, static_cast<jsize>(a.spans.size()), a.spans.data());
+    if (!colours || env->GetArrayLength(colours) != 4) return;
+    env->GetIntArrayRegion(colours, 0, 4, reinterpret_cast<jint*>(a.colours));
+    a.current = current; a.all = all; a.picture = picture; a.width = width; a.point = point;
+    iosmaps::core::markArrows(line, std::move(a));
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_markRemove(JNIEnv*, jobject, jlong id) { iosmaps::core::markRemove(id); }
 // directions(...): iOS Maps routes from Apple (apple_directions.hpp), blocking, worker thread only. Returns the compact route
 // JSON, ASCII-escaped (NewStringUTF takes modified UTF-8 only), or {"error": "..."}.

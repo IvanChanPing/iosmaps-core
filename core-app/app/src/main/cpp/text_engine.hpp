@@ -24,7 +24,14 @@ struct TextLooks : std::array<TextLook,24> { std::array<float,24> haloWidth{}; s
     // Item 8c (Codex 2026-12-18, VectorKit 24B156): expansion = PID119 Font Expansion in points (glyph i of a line moves right by
     // i x PID119 pt before measuring/centering, 0x1b68f3c1c); lineFactor = PID402 x 0.01 (line box B = max(factor x size,
     // tallest line + 1 pt), lines 0.95 B apart, 0x1b697552c / 0x1b729f324), 0 = absent (shaper's own line height).
-    std::array<float,24> expansion{}, lineFactor{}; };
+    std::array<float,24> expansion{}, lineFactor{};
+    // Room between a place's icon and its name in points (PIDs 152-156, 230, 231; LabelPointStyleGroup 0x1b68e15b4, textOriginOffsetForPosition
+    // 0x1b67bda88): right, left, above, below, then across and up for the diagonal spots. Below 0 = the style does not say.
+    std::array<std::array<float,6>,24> margin=[]{std::array<std::array<float,6>,24> m;for(auto& r:m)r.fill(-1);return m;}();
+    // The soft dark box behind each line of a place's name (PIDs 147, 146, 307): colour, then right, down and blur in points; blur 0 = none.
+    std::array<std::uint32_t,24> shadow{}; std::array<std::array<float,3>,24> shadowAt{};
+    // Least distance between two of the same name along a line, points (PID122, Apple's 300 where a style has none).
+    std::array<float,24> repeat=[]{std::array<float,24> r;r.fill(300);return r;}(); };
 struct PositionedGlyph { std::uint32_t font=0,id=0;float x=0,y=0; };
 struct Word {
     std::string key;

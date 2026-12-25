@@ -261,12 +261,9 @@ TileMesh buildGeoLineMesh(const VectorTile& lines, std::shared_ptr<const style::
 inline constexpr float kAlongTiles = 4;
 // Layer 6: style-66 roads (no key-161 lines) matched with GroundMode 1, per-vertex heights + road labels (kind 6, mesh.cpp).
 TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
-// Ready lines grouped by look, no stylesheet match (live traffic, kind 7): one feature per run, attrs as given, same stroke geometry as roads.
-// xy = tile units (y up), z = metres per point or empty (flat), shapes = point ranges.
-struct StrokeRun { AttrList attrs; std::vector<ShapeRange> shapes; };
-TileMesh buildStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::Sheet> sheet, const std::vector<float>& xy, const std::vector<float>& z,
-                         const std::vector<StrokeRun>& runs);
-// The same with a sideways offset per point (transit lines, kind 8): offset in screen points, + = right of the drawing direction, kept in
+// Ready lines grouped by look, no stylesheet match (live traffic, kind 7; transit lines, kind 8): one feature per run, attrs as given, same stroke geometry as roads.
+// xy = tile units (y up), z = metres per point, strips = point ranges.
+// With a sideways offset per point: offset in screen points, + = right of the drawing direction (kind 7: only the side counts), kept in
 // the second number of the height pair as offset / kOffsetRange (map.vert, map_globe.vert). ends = cut direction at both ends, 0,0 = square.
 inline constexpr float kOffsetRange = 64;
 struct OffsetStrip { std::uint32_t start, count; float ends[4]; };

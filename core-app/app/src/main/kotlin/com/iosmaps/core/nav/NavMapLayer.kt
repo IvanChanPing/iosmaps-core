@@ -29,6 +29,7 @@ import kotlin.math.sin
  *
  *  routeLine        — blue line (iOS nav fill #1197FF, casing #004DE9; dark #0572F8 / #369EFF) along the route ahead,
  *                     the part already driven grey #9AA0A6; width from the iOS route-width table by zoom (style 5421).
+ *  turnArrows       — iOS's light arrows on the blue line at every turn, the next one brighter and larger (route_arrows.rs).
  *  alternateLines   — the other routes in paler blue (#6EC1FC / #3896F6), only where they leave the main route; tap one
  *                     near the line (24 dp) to drive it.
  *  laterStretches   — the way after the next stop, in the paler blue of the alternates.
@@ -61,6 +62,7 @@ object NavMapLayer {
     private var carIdx = -1
     private var publishedZoom = Float.NaN
     private var publishedSlow: IntArray? = null
+    private var publishedStep = -1
     private var entered = false
     private var enterMs = 1500.0; private var enterEnd = 0L   // the move into the trip: iOS 1.5 s (startWithPounce)
     private val usedMarks = HashSet<Long>()
@@ -291,7 +293,9 @@ object NavMapLayer {
         val zoom = if (cam.size >= 4) cam[3].toFloat() else 17f
         // slow parts: the newest from the trip updates, else those the route came with
         val slow = s.json.optJSONArray("slow")?.let { a -> IntArray(a.length()) { a.optInt(it) } } ?: rt.traffic
-        if (!force && idx == carIdx && abs(zoom - publishedZoom) <= 0.05f && slow.contentEquals(publishedSlow)) { pins(s, rt); return }
+        val stepNow = st?.optInt("step", -1) ?: -1
+        if (!force && idx == carIdx && abs(zoom - publishedZoom) <= 0.05f && slow.contentEquals(publishedSlow) && stepNow == publishedStep) { pins(s, rt); return }
+        publishedStep = stepNow
         carIdx = idx; publishedZoom = zoom; publishedSlow = slow
         val unit = r.dbl("NAV_ROUTE_STYLE_UNIT_DP", 1.0).toFloat() * density
         val wc = routeWidth(zoom)
@@ -327,6 +331,7 @@ object NavMapLayer {
             routeStroke(id + 1, points, w, "NAV_ROUTE_COLOR", 0xFF1197FF, 0xFF0572F8, 5f, 0x33006DDC, 0x33106AC9, traffic, start)
         }
         mainRoute(2, pack(rt, idx, rt.size), slow, rt.along[idx])
+        turnArrows(MARK + 3, rt, if (arrived) -1 else publishedStep, zoom, w, unit)
         // walking leg: route end -> the stop or destination when they are apart
         val dLat = s.goal.lat; val dLng = s.goal.lng
         val eLat = rt.lat[rt.size - 1]; val eLng = rt.lng[rt.size - 1]
@@ -337,6 +342,20 @@ object NavMapLayer {
         } else for (k in 4L..6L) NativeCore.markRemove(MARK + k)
         if (arrived) NativeCore.markRemove(MARK + 7)
         pins(s, rt)
+    }
+    /** Apple's zoom limits for the arrows: route style settings 262 (all of them from 13) and 263 (only the next ones, above 6). */
+    private fun turnArrows(line: Long, rt: NavModel.Route, step: Int, zoom: Float, width: Float, unit: Float) {
+        if (step < 0 || zoom <= r.dbl("NAV_ARROWS_NEXT_Z", 6.0) || r.dbl("NAV_TURN_ARROWS", 1.0) <= 0) { NativeCore.markArrows(line, DoubleArray(0), -1, false, 0, 0f, 1f, IntArray(4)); return }
+        val spans = DoubleArray(2 * rt.steps.size)
+        rt.steps.forEachIndexed { k, s ->
+            val end = rt.along[s.endIndex.coerceIn(0, rt.size - 1)]
+            spans[2 * k] = if (s.turnStartMeters.isNaN()) end else s.turnStartMeters.coerceIn(0.0, end)
+            spans[2 * k + 1] = end
+        }
+        val picture = image("turn-arrow", 128f, 64f, px = true) { c, _, _ -> art("route-arrow.png")?.let { c.drawBitmap(it, 0f, 0f, null) } }
+        NativeCore.markArrows(line, spans, step, zoom >= r.dbl("NAV_ARROWS_ALL_Z", 13.0), picture, width, unit, intArrayOf(
+            color("NAV_ARROW_COLOR", 0xFFA7D7FE, 0xFF83C6FB), color("NAV_ARROW_EDGE_COLOR", 0xFF2C59FD, 0xFF142873),
+            color("NAV_NEXT_ARROW_COLOR", 0xFFF0F8FF, 0xFFDDEFFF), color("NAV_NEXT_ARROW_EDGE_COLOR", 0xFF2C59FD, 0xFF2851E6)))
     }
     private var altDrawn = 0; private var laterDrawn = 0; private var stopsDrawn = 0
 

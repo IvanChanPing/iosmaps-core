@@ -5,7 +5,8 @@
 //! Rules from VectorKit 24B156: md::buildTrafficMesh 0x1b6babda4 (which stretches, gaps keep the piece's own class, class 4 = nothing),
 //! TrafficUtilities::buildStartOffset 0x1b6bad970 (cutting by length), roadFeatureMapOriginalToEvaluatedIndex 0x1b6bae1e4 (curves:
 //! traffic counts the road's original points, the drawn line has more).
-//! Not here: the sideways offset between the two directions (only style-66 zoom 14 tiles carry it), incidents.
+//! `shift`: the two directions of a road lie next to each other far out and on the road's middle close up (DaVinciTrafficLayer::layout 0x1b6b9a14c,
+//! daVinciTraffic_vertex). Not here: the extra offset per point that only style-66 zoom 14 tiles carry, incidents.
 //! `look` is the paint: Apple's "Traffic-Off-Route" styles for the light map (stylesheet 58552, properties 90..93 colour, 94 width).
 use crate::traffic::{incidents, Incident, Texts, flows, pieces, Flow, Piece};
 use std::collections::HashMap;
@@ -158,13 +159,25 @@ pub fn look(class: u32, road_type: u32, zoom: u32, raised: bool) -> Option<(u32,
     let width = WIDTHS[raised as usize][group][zoom.min(23) as usize];
     (width > 0.0).then_some((argb, width))
 }
-/// Colour of a traffic line, 0 = draw nothing; `width` in points.
+// Room between the two directions in points per whole zoom (property 442, 1 where it is not set): {local and arterial, highway}.
+const GAPS: [[f32; 24]; 2] = [
+    [1., 1., 1., 1., 1., 1., 1., 1., 0., 1., 1., 1., 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+    [0., 0., 0., 0., 0., 0., 0., 0., 0.5, 1.5, 1., 1., 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]];
+
+/// How far a line of that width lies beside the middle of its road, in points, on the side people drive on: half of width and gap up to zoom 12,
+/// then less and less, nothing from zoom 19.
+pub fn shift(road_type: u32, zoom: u32, width: f32) -> f32 {
+    let gap = GAPS[(road_type >= 7) as usize][zoom.min(23) as usize];
+    (gap + width) / 2.0 * (1.0 - ((zoom as f32 - 12.0) / 7.0).clamp(0.0, 1.0))
+}
+/// Colour of a traffic line, 0 = draw nothing; `width` and `side` (see `shift`) in points.
 /// # Safety
-/// `width` points to one float.
+/// `width` and `side` point to one float each.
 #[no_mangle]
-pub unsafe extern "C" fn traffic_look(class: u32, road_type: u32, zoom: u32, raised: bool, width: *mut f32) -> u32 {
+pub unsafe extern "C" fn traffic_look(class: u32, road_type: u32, zoom: u32, raised: bool, width: *mut f32, side: *mut f32) -> u32 {
     let (argb, w) = look(class, road_type, zoom, raised).unwrap_or((0, 0.0));
     *width = w;
+    *side = shift(road_type, zoom, w);
     argb
 }
 
@@ -263,6 +276,9 @@ mod tests {
         assert_eq!(out.xy.len(), 2 * out.z.len());
     }
     #[test] fn paint_follows_apples_table() {
+        // a street far out: half of 2 points and the room of 0.5 between the directions; close up on the middle of the road
+        assert_eq!((shift(3, 12, 2.0), shift(9, 9, 2.8), shift(6, 19, 18.0)), (1.25, 2.15, 0.0));
+        assert!((shift(9, 15, 4.0) - 2.25 * 4.0 / 7.0).abs() < 1e-6);
         assert_eq!(look(0, 3, 16, false), Some((0xff720a23, 4.0)));
         assert_eq!(look(3, 9, 18, false), Some((0xff31c456, 25.0)));
         assert_eq!(look(2, 6, 19, true), Some((0xfff7be14, 25.0)));

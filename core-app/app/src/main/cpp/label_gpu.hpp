@@ -119,7 +119,8 @@ private:
     std::vector<Elevation> elevation_;float elevationLift_=0;double elevationZero_=0,groundZero_=0;bool groundRaised_=false;   // zero: metres that are drawn at height 0
     // Item 7 (owner 2026-12-21 "label setup on the drawing thread"; phone: VkLabels::prepare >4 ms in 60-70% of seconds,
     // worst 22 ms): layout runs on layoutThread_ from a LayoutJob snapshot; prepare() only submits jobs and commits results.
-    struct LayoutQuad { float x[4],y[4],u0,u1,v0,v1;const Word* image;float edge; };
+    struct LayoutQuad { float x[4],y[4],u0,u1,v0,v1;const Word* image;float edge;
+        float box[2]{};std::uint32_t tint=0; };   // box > 0: a shadow of that half size in pixels, edge = its blur, tint = its colour, image = any of the unit's pictures (its atlas page)
     // hold: its letters or its text are still being made; a label with this identity that is already shown stays as it is.
     struct PlannedUnit { std::string identity;bool hold=false;unsigned kind=0;std::uint32_t fill=0,halo=0;TileKey family;std::uint64_t revision=0;float opacity=1;
         float anchorX=0,anchorY=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{};RoadEnds ends;std::vector<LabelTap::Badge> badges;std::vector<LayoutQuad> quads;

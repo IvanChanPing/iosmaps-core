@@ -309,6 +309,15 @@ std::shared_ptr<const TextLooks> looks(JNIEnv* e,const style::Sheet& sheet,int s
                 if(!std::isfinite(shift))throw std::runtime_error("label colour shift");
                 row.fill=iosIconTextColour(iconInk[source-5],shift);++iconInkRows;}
             out->haloWidth[z]=radius;
+            values.number(122,out->repeat[z]);
+            {auto& m=out->margin[z];float all=-1;values.number(152,all);m={all,all,all,all,-1,-1};
+                constexpr unsigned pids[]={156,154,153,155,230,231};for(int k=0;k<6;++k)values.number(pids[k],m[k]);
+                for(auto& v:m)if(v>=0)v=std::min(v,64.f);}
+            if(values.colour(147,out->shadow[z])&&(out->shadow[z]>>24)&&values.has(307)){
+                float at[2]={0,0};for(const auto& [pid,bytes]:values.raw)if(pid==146&&bytes.size()==8)std::memcpy(at,bytes.data(),8);
+                // One byte with three binary places, as the other one-byte lengths of the sheet (243, 262). Unproven for this one: Apple's table of units was not read.
+                const float blur=float(values.integer(307))/8;
+                if(std::isfinite(at[0])&&std::isfinite(at[1]))out->shadowAt[z]={std::clamp(at[0],-32.f,32.f),std::clamp(at[1],-32.f,32.f),blur};}
             float room=0;values.number(193,room);out->room[z]=std::isfinite(room)?std::clamp(room,0.f,64.f):0.f;
             // Unmatched place points keep the previous type rule (2/187); every matched style decides by PID111.
             out->uppercase[z]=styleIndex>=0?values.integer(111)!=0:(type==2||type==187);

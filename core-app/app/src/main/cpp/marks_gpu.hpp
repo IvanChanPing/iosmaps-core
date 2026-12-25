@@ -44,6 +44,10 @@ struct MarkFrame {
     // rgba premultiplied, R in the low byte; edge / half: as marks.vert, half 0 = no soft edge.
     struct Corner { float x, y; std::uint32_t rgba; float edge, half; };
     std::vector<Corner> triangles;
+    // Pieces of a picture along a line, over the lines and under the pins, without a depth test (the arrows of a trip): triangles, u and v 0..1 in the picture.
+    struct StripCorner { float x, y, u, v; std::uint32_t argb; };
+    struct Strip { int image = 0; std::vector<StripCorner> corners; };
+    std::vector<Strip> strips;
     globe::GroundDepth ground{}; // Shared by visible and covered draws for this camera only.
     bool depth = false;
     float width = 0, height = 0;

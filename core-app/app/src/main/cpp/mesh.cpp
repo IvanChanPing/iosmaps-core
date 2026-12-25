@@ -703,30 +703,6 @@ TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::She
     return m;
 }
 
-TileMesh buildStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::Sheet> sheet, const std::vector<float>& xy, const std::vector<float>& z,
-                         const std::vector<StrokeRun>& runs) {
-    TileMesh m;
-    auto st = newStyle(kind, std::move(sheet));
-    setQuant(m, xy);
-    float maxMetres = 0;
-    for (float v : z) maxMetres = std::max(maxMetres, std::abs(v));
-    if (!std::isfinite(maxMetres) || maxMetres > 1e5f || (!z.empty() && z.size() * 2 != xy.size())) throw style::StyleError("strokes: invalid height");
-    if (!z.empty()) m.heightMetres = std::max(1.f, maxMetres);
-    Interner interner;
-    std::vector<float> pts, nrm, zs;
-    for (const auto& run : runs) {
-        MeshFeature f;
-        f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
-        f.attrs = interner.of(run.attrs); f.source = m.featuresIn++;
-        for (const auto& r : run.shapes)
-            appendStroke(m, xy.data() + 2 * std::size_t{r.start}, z.empty() ? nullptr : z.data() + r.start, r.count, pts, nrm, zs);
-        f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
-        if (f.indexCount) st->features.push_back(f);
-    }
-    finishMesh(m, std::move(st), interner);
-    return m;
-}
-
 TileMesh buildOffsetStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::Sheet> sheet, const std::vector<float>& xy, const std::vector<float>& z,
                                const std::vector<float>& offset, const std::vector<OffsetRun>& runs) {
     TileMesh m;

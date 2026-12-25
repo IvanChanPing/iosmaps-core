@@ -275,6 +275,7 @@ double steadyS() { return std::chrono::duration<double>(Clock::now().time_since_
 struct MarkImageState { int w = 0, h = 0; std::shared_ptr<const std::vector<std::uint8_t>> rgba; };
 std::map<std::int64_t, MarkPinState> markPins;
 std::map<std::int64_t, MarkLineState> markLines;
+std::map<std::int64_t, RouteArrows> markArrowsOf;   // by the line they lie on
 // Route heights (owner 2026-12-21 "Blu rout lins don't follo roa exact ... Caused by heig", item 22): metres by exact lat/lon
 // for the last kRouteHeightRoutes Apple routes (the directions polyline doubles, which Kotlin hands back unchanged through
 // markLine), so a route line rises onto the raised roads like iOS RouteLineLogic (route point altitude). Guarded by `mutex`.
@@ -1716,7 +1717,10 @@ void trafficWorker() {
                 while (trafficSources.size() > kTrafficSources)
                     trafficSources.erase(std::min_element(trafficSources.begin(), trafficSources.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; }));
             }
-            auto mesh = std::make_shared<TileMesh>(buildStrokeMesh(kTrafficLayer, styles, strokes.xy, strokes.z, traffic::runs(strokes)));
+            std::vector<float> side;
+            const auto runs = traffic::runs(strokes, side);
+            const std::vector<float> level(strokes.z.empty() ? side.size() : 0, 0.f);
+            auto mesh = std::make_shared<TileMesh>(buildOffsetStrokeMesh(kTrafficLayer, styles, strokes.xy, strokes.z.empty() ? level : strokes.z, side, runs));
             bool readable = false;
             auto incidents = traffic::incidents(*live.raw, key, *styles, readable);
             if (!readable) diag::log("ERROR traffic incidents not readable %d/%u/%u bytes=%zu", key.z, key.x, key.y, live.raw->size());
@@ -3475,6 +3479,7 @@ void renderLoop() {
             static const VkRenderer* marksRenderer = nullptr;
             static MarkFades<MarkPinState> pinSnap, tileMarks;   // the app's pins; station dots, line badges and traffic icons
             static MarkFades<MarkLineState> lineSnap;
+            static std::map<std::int64_t, RouteArrows> arrowSnap;
             static std::vector<int> goneImages;   // released by the app, still in use by a pin that fades out
             const double fadeNow = steadyS();
             const auto samePin = [](const MarkPinState& a, const MarkPinState& b) { return a.image == b.image && a.lat == b.lat && a.lon == b.lon; };
@@ -3491,6 +3496,7 @@ void renderLoop() {
                     marksSeen = markVersion;
                     pinSnap.update({markPins.begin(), markPins.end()}, fadeNow, samePin, ownPin);
                     lineSnap.update({markLines.begin(), markLines.end()}, fadeNow, [](const auto& a, const auto& b) { return a.argb == b.argb && a.width == b.width && a.latLon == b.latLon && a.traffic == b.traffic; }, [](const auto&) { return false; });
+                    arrowSnap = markArrowsOf;
                     pinSnap.sort([](const auto& a, const auto& b) { return a.z < b.z; });
                     lineSnap.sort([](const auto& a, const auto& b) { return a.z < b.z; });
                 }
@@ -3575,7 +3581,10 @@ void renderLoop() {
                 MarkFrame::Line o; o.halfWidth = ln.width / 2; o.argb = paler(ln.argb); o.fading = seen < 1;
                 o.hidden = paler(ln.hidden);
                 const std::size_t n = ln.latLon.size() / 2;
+                const auto arrowsAt = arrowSnap.find(item.id);
+                const RouteArrows* arrows = arrowsAt != arrowSnap.end() && item.to == 1 ? &arrowsAt->second : nullptr;
                 // Allow the round cap and antialias fringe to finish outside the viewport.
+                const float margin = arrows ? 3 * arrows->width + 10 * arrows->point : o.halfWidth + 2.f;   // the end of an arrow that begins off screen
                 // Terrain on (G > 0, last frame's): the line follows the raised map between its points too, hills and bridges
                 // (route_drape.hpp; owner 2026-12-23). The 3D-button view projects each point at height * G with its own depth
                 // for the depth pass; the flat 3D view lifts it on screen like map.vert (metres * G * px per metre * sin 45).
@@ -3603,11 +3612,11 @@ void renderLoop() {
                 }
                 std::vector<double> path = dn > 1 ? d.latLon : ln.latLon;
                 std::vector<float> h = dn > 1 ? d.metres : std::vector<float>{}, along, seenAlong;
-                if (!ln.traffic.parts.empty()) trafficPoints(ln.traffic, path, h, along);   // slow traffic: its colours need points of their own
+                if (!ln.traffic.parts.empty() || arrows) trafficPoints(ln.traffic, path, h, along);   // slow traffic: its colours need points of their own
                 const std::size_t pn = path.size() / 2;
                 if (dn > 1 && globeOn) {
                     for (float& m : h) m = (m - lineZero) * lineG;
-                    o.xy = globe::projectLineDegrees(globeView, path.data(), h.data(), pn, o.halfWidth + 2.f, mf.depth ? &o.depth : nullptr,
+                    o.xy = globe::projectLineDegrees(globeView, path.data(), h.data(), pn, margin, mf.depth ? &o.depth : nullptr,
                                                      along.empty() ? nullptr : along.data(), along.empty() ? nullptr : &seenAlong);
                     o.slope.reserve(o.depth.size());
                     for (std::size_t i = 0; i < o.depth.size(); ++i) {
@@ -3615,15 +3624,27 @@ void renderLoop() {
                         o.depth[i] = globe::liftDepth(globeView, o.xy[2 * i + 1], o.depth[i], kLiftM, o.halfWidth);
                     }
                 } else {
-                    if (globeOn && !along.empty()) o.xy = globe::projectLineDegrees(globeView, path.data(), nullptr, pn, o.halfWidth + 2.f, nullptr, along.data(), &seenAlong);
-                    else { o.xy = projectLineWith(cam, globeOn, globeView, path.data(), pn, o.halfWidth + 2.f); seenAlong = std::move(along); }
+                    if (globeOn && !along.empty()) o.xy = globe::projectLineDegrees(globeView, path.data(), nullptr, pn, margin, nullptr, along.data(), &seenAlong);
+                    else { o.xy = projectLineWith(cam, globeOn, globeView, path.data(), pn, margin); seenAlong = std::move(along); }
                     if (dn > 1 && cam.oblique && o.xy.size() == 2 * pn)
                         for (std::size_t i = 0; i < pn; ++i) {
                             const double ppm = cam.pixelsPerWorld() / (40075016.686 * std::cos(path[2 * i] * 3.141592653589793 / 180));
                             if (!std::isnan(o.xy[2 * i + 1])) o.xy[2 * i + 1] -= float((h[i] - lineZero) * lineG * ppm * 0.7071067811865475);
                         }
                 }
-                if (!seenAlong.empty()) o.colours = trafficColours(ln.traffic, o.argb, seenAlong);
+                if (!seenAlong.empty() && !ln.traffic.parts.empty()) o.colours = trafficColours(ln.traffic, o.argb, seenAlong);
+                if (arrows) {
+                    const auto corners = routeArrows(*arrows, o.xy, seenAlong);
+                    MarkFrame::Strip strip; strip.image = arrows->picture; strip.corners.reserve(2 * corners.size());
+                    for (const int inside : {0, 1})   // the whole shape in the colour of the edge, then its inside (the picture's right half)
+                        for (const auto& c : corners) strip.corners.push_back({c.x, c.y, (c.u + float(inside)) / 2, c.v, paler(arrows->colours[(c.current > 0 ? 2 : 0) + (inside ? 0 : 1)])});
+                    static std::size_t arrowsLogged = ~std::size_t{0};   // render thread only
+                    if (arrowsLogged != corners.size() / 3 && (arrowsLogged == ~std::size_t{0} || !arrowsLogged != corners.empty())) {
+                        arrowsLogged = corners.size() / 3;
+                        diag::log("route arrows triangles=%zu turns=%zu current=%d width=%.1f all=%d", arrowsLogged, arrows->spans.size() / 2, arrows->current, arrows->width, arrows->all ? 1 : 0);
+                    }
+                    if (!strip.corners.empty()) mf.strips.push_back(std::move(strip));
+                }
                 if (dn > 1 && ln.heights.size() == n) routes.push_back(std::move(d));
                 mf.lines.push_back(std::move(o));
             }
@@ -4553,6 +4574,10 @@ void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, 
     { std::lock_guard<std::mutex> l(mutex); markLines.erase(id); markPins[id] = MarkPinState{image, lat, lon, anchorU, anchorV, alpha, rotationDeg, z, ground, hiddenImage, hiddenAlpha, scale, shiftY}; marksChangedLocked(); }
     changed.notify_all();
 }
+void markArrows(std::int64_t id, RouteArrows arrows) {
+    { std::lock_guard<std::mutex> l(mutex); if (arrows.spans.empty()) markArrowsOf.erase(id); else markArrowsOf[id] = std::move(arrows); marksChangedLocked(); }
+    changed.notify_all();
+}
 void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z, std::uint32_t hidden, RouteTraffic traffic) {
     {
         std::lock_guard<std::mutex> l(mutex);
@@ -4619,7 +4644,7 @@ void routeHeights(const std::vector<double>& latLon, const std::vector<float>& m
     diag::log("route heights kept points=%zu of %zu", kept, n);
 }
 void markRemove(std::int64_t id) {
-    { std::lock_guard<std::mutex> l(mutex); if (markPins.erase(id) + markLines.erase(id)) marksChangedLocked(); }
+    { std::lock_guard<std::mutex> l(mutex); markArrowsOf.erase(id); if (markPins.erase(id) + markLines.erase(id)) marksChangedLocked(); }
     changed.notify_all();
 }
 void setUserLocation(double lat, double lon, float accuracyM) {
