@@ -12,6 +12,7 @@
 extern "C" bool name_layout_due(double* since, bool changed, bool atOnce, double now);   // core-app/navcam/src/name_timer.rs
 extern "C" int tree_level(const float* mvp, const float* lo, const float* hi, const float* scale, float widthPx, float heightPx);   // navcam/src/model_view.rs
 extern "C" bool model_in_view(const float* mvp, const float* lo, const float* hi);
+extern "C" std::uint64_t view_cells(int level, const float* record, const float* lift, float low, float high);   // navcam/src/view_cells.rs
 namespace iosmaps::core {
 namespace {
 const std::uint32_t kVertexShader[] =
@@ -1583,6 +1584,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Each item uses its tile's batches for this style zoom, or the nearest style zoom it has (restyle still on its way):
         // a tile never disappears because its colours for the new zoom are not computed yet.
         auto& live=live_;live.clear();live.reserve(paintItems_.size());
+        static thread_local std::vector<globe::TileRecord> records;   // the globe records of `live`, for view_cells; the mapped ones are slow to read
+        records.clear();
         const bool geometryFading = tileFades_.active() > 0;
         std::uint32_t frameStyles = 0;   // style zooms base/road tiles drew this frame (per-second consistency line)
         // Target the camera's style on every tile, using the nearest prepared style only
@@ -1631,6 +1634,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     for (int i = 0; i < 4; ++i) record.mvp[12 + i] -= static_cast<float>(up[i] * streetZero_ * terrainG_);
                 }
                 std::memcpy(globeBytes + kGlobeHeaderBytes + live.size() * sizeof record, &record, sizeof record);
+                records.resize(live.size()); records.push_back(record);
             }
             const auto& styled = it->second.styled;
             const auto nearest = [&](int key) {
@@ -1784,6 +1788,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         const Live* boundTile = nullptr;   // whose buffers are bound: a tile with nothing on screen never binds its own (submitBatch)
         struct Cut { std::uint32_t first, count; std::int32_t vertexOffset; };
         static thread_local std::vector<Cut> cuts;   // the stretches of the batch being drawn
+        const Live* cellsOf = nullptr; float cellsLift[4] = {}; std::uint64_t cells = ~0ull;   // what the camera sees of the current tile (view_cells.rs)
         double viewReachX, viewReachY; viewReach(camera_, viewReachX, viewReachY);   // for PieceBlocks::view
         float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
         float globeTileEastPx = 1.f;   // globe: pixels per tile-x unit there (dash period along tile x)
@@ -1960,6 +1965,18 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if (!camera_.oblique && terrainG_ == 0 && camera_.zoom >= 12) part = PieceBlocks::view(current->item->id.key, camera_.cx, camera_.cy, viewReachX, viewReachY,
                     camera_.pixelsPerWorld(), current->tile->quant, padX, padY, part, box);
             }
+            // Tilted or turned: only what the camera really sees, also where the ground is raised. A street is drawn lift * height from its place, on a
+            // map seen from straight above (extra.x = 2) at its place (map_globe.vert).
+            bool some = false;
+            if (globeOn_ && !blocks.boxes.empty()) {
+                const float none[4] = {}, *lift = push.extra[0] > 1.5f ? none : push.lift;
+                if (cellsOf != current || !std::equal(lift, lift + 4, cellsLift)) {
+                    cellsOf = current; std::copy(lift, lift + 4, cellsLift);
+                    cells = view_cells(current->item->id.key.z, reinterpret_cast<const float*>(&records[std::size_t(current - live.data())]), lift, blocks.low, blocks.high);
+                }
+                some = cells != ~0ull;
+            }
+            const PieceBlocks::Seen seen(cells, current->tile->quant, widened, widened);   // on the globe `widened` is in tile units
             cuts.clear();
             const auto& chunks = current->tile->chunks;
             auto c = std::lower_bound(chunks.begin(), chunks.end(), b.first,
@@ -1968,7 +1985,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 const auto first = std::max(b.first, c->first);
                 const auto end = std::min(b.first + b.count, c->first + c->count);
                 const auto keep = [&](std::uint32_t from, std::uint32_t count) { cuts.push_back({from, count, static_cast<std::int32_t>(c->vertexOffset)}); };
-                if (part) blocks.each(first, end, box, keep); else keep(first, end - first);
+                if (some) blocks.each(first, end, part ? box : nullptr, seen, keep); else if (part) blocks.each(first, end, box, keep); else keep(first, end - first);
             }
             if (cuts.empty()) return false;   // nothing of it is on screen: no pipeline, no values, no buffers either
             VkPipeline drawn = pipe;

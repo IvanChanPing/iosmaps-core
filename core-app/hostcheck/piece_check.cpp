@@ -54,6 +54,19 @@ int main() {
             const bool inPiece = !have || (X1 >= .5 && X0 <= 1 && Y1 >= .5 && Y0 <= 1);
             if (inPiece && X1 >= x0 && X0 <= x1 && Y1 >= y0 && Y0 <= y1 && !seen[i]) ++bad; }
     }
+    // The cells the camera sees (view_cells.rs): every triangle in one of them is drawn, the far rest is not.
+    std::size_t cellDrawn = 0, cellAll = 0;
+    for (int n = 0; n < 300; ++n) {
+        std::uint64_t cells = 0; for (int k = 0; k < 1 + n % 9; ++k) cells |= 1ull << (r() % 64);
+        const double pad = n % 2 ? .004 : 0; const PieceBlocks::Seen in(cells, quant, pad, pad); std::vector<char> seen(m.indices.size());
+        for (const auto& c : m.chunks) b.each(c.first, c.first + c.count, nullptr, in, [&](std::uint32_t f, std::uint32_t k) { std::fill(seen.begin() + f, seen.begin() + f + k, 1); cellDrawn += k; });
+        cellAll += m.indices.size();
+        for (std::uint32_t i = 0; i < m.indices.size(); i += 3) { const std::uint32_t off = i < m.chunks[1].first ? 0 : m.chunks[1].vertexOffset;
+            for (int k = 0; k < 3 && !seen[i]; ++k) { const auto& v = m.vertices[off + m.indices[i + k]];
+                for (int e = 0; e < 4; ++e) { const int cx = int((v.x / 65534. + .5 + (e & 1 ? pad : -pad) + .125) * 6.4), cy = int((v.y / 65534. + .5 + (e & 2 ? pad : -pad) + .125) * 6.4);
+                    if (cells >> (8 * cy + cx) & 1) { ++bad; break; } } } }
+    }
+    if (cellDrawn * 2 > cellAll) ++bad, std::puts("the cells cut too little");
     const double share = double(drawn) / 3 / double(all); std::printf("piece blocks: %d faults, %.1f %% of the corner points drawn\n", bad, 100 * share);
     return bad || share > .5 ? 1 : 0;
 }

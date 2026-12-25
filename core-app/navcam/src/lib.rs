@@ -39,6 +39,7 @@ pub mod traffic_join;
 pub mod transit;
 pub mod transit_layout;
 pub mod venues;
+pub mod view_cells;
 use table::{FIRST_LANE, INCIDENT, RULES, STYLES};
 
 pub struct Style {

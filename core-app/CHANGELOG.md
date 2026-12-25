@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 18:50 — Tilted and turned maps are lighter work for the phone: streets behind you and beside the screen are no longer drawn, also where the ground is raised.
 - 2026-12-25 18:10 — Much less work for the phone with trees on the map: far trees are drawn simpler, trees and special buildings outside the screen are skipped
 - 2026-12-25 17:50 — Offline maps, with the page of the iPhone: Profile > Offline Maps > Download New Map, draw a frame around your area and use it without internet, streets and 3D buildings included. Places in the area can be searched too. The app now also starts without internet. Directions and street addresses still need it
 - 2026-12-25 17:25 — Roads no longer flash dark at their edges while you zoom: the old piece of map keeps its look until the new one has faded in
