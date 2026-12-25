@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 18:10 — Much less work for the phone with trees on the map: far trees are drawn simpler, trees and special buildings outside the screen are skipped
 - 2026-12-25 17:50 — Offline maps: download the area on your map and use it without internet, streets and 3D buildings included. Profile > Offline Maps. Places in the area can be searched too. The app now also starts without internet. Directions and street addresses still need it
 - 2026-12-25 17:25 — Roads no longer flash dark at their edges while you zoom: the old piece of map keeps its look until the new one has faded in
 - 2026-12-25 16:35 — Hiking map from Apple's own data: height lines with their heights (brown on rock, green in the woods), shaded mountains and trails. It comes up by itself while a place in one of Apple's hiking areas is open, such as Yosemite, as on the iPhone. To keep it on: Profile > Preferences > Map > Hiking map.

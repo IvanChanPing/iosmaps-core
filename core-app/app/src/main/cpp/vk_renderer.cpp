@@ -10,6 +10,8 @@
 #include <cstring>
 
 extern "C" bool name_layout_due(double* since, bool changed, bool atOnce, double now);   // core-app/navcam/src/name_timer.rs
+extern "C" int tree_level(const float* mvp, const float* lo, const float* hi, const float* scale, float widthPx, float heightPx);   // navcam/src/model_view.rs
+extern "C" bool model_in_view(const float* mvp, const float* lo, const float* hi);
 namespace iosmaps::core {
 namespace {
 const std::uint32_t kVertexShader[] =
@@ -1342,7 +1344,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (ms > 11.1 || cpu > 8) slowPictures_.push_back(p);
             else {
                 ++goodPictures_; goodSum_.gpu += ms; goodSum_.tiles += p.tiles; goodSum_.batches += p.batches; goodSum_.vertices += p.vertices;
-                goodSum_.solid += p.solid; goodSum_.letters += p.letters; goodSum_.letterBytes += p.letterBytes; goodSum_.fading += p.fading;
+                goodSum_.solid += p.solid; goodSum_.models += p.models; goodSum_.letters += p.letters; goodSum_.letterBytes += p.letterBytes; goodSum_.fading += p.fading;
                 for (std::size_t i = 0; i < 4; ++i) goodSum_.parts[i] += p.parts[i];
             }
             gpuMsMax_ = std::max(gpuMsMax_, ms); gpuMsSum_ += ms; ++gpuSamples_; lastGpuMs_ = ms;
@@ -2247,6 +2249,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 }
                 const VkLandmarks::Key mk{t.assetKey,t.materialMapKey};
                 if(!landmarks_->has(mk)){if(std::find(landmarkMissing_.begin(),landmarkMissing_.end(),mk)==landmarkMissing_.end())landmarkMissing_.push_back(mk);continue;}
+                if(const float* box=landmarks_->box(mk);box&&!model_in_view(m,box,box+3))continue;
                 const float light[4]={float(c),float(s),0.83f,0.51f};
                 if(landmarks_->drawFlat(f.cmd,mk,m,light,push.rotation,p.opacity,viewport,frameNumber_))landmarkFading_=true;
                 ++stats.batches;
@@ -2288,41 +2291,47 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // source physical heights use this latitude's ground metre scale. Verification: actual presented triangle log/tour.
         // Terrain-on step 5: iOS 3D trees = style-58 chapter-100 instances of generic DVas library models on the street-detail
         // tile (dv3d TreeResult, core.cpp layer 2). Port of the old test app's tree pass (iosmaps-native-test 9984198
-        // VulkanMapPlanner.tileTrees): one instanced draw per (model, material map, level of detail) per tile; level from the
-        // group's mean projected tree height in device px (>= 60 LOD 0, >= 20 LOD 1, else LOD 2, < 1.5 skipped; OURS old-app
-        // thresholds, iOS has 3 LODs too), light 0.62 ambient + 0.38 sun for the generic trees (0x11080000...), 0.83/0.51 for
+        // VulkanMapPlanner.tileTrees): one instanced draw per (model, material map, level of detail) per tile; each tree's
+        // level from its own height on the screen, trees outside the picture left out (navcam model_view.rs), light 0.62 ambient + 0.38 sun for the generic trees (0x11080000...), 0.83/0.51 for
         // other library models. mvpOf(tree, n, tileMetres, mvp[16]) supplies the camera (flat 3D button or tilted globe).
         const auto drawTrees=[&](const Live& l,const auto& mvpOf){
             const auto& trees=l.tile->landmarks;
             if(trees.empty()||l.item->id.layer!=2||!landmarks_)return;
             const auto& key=l.item->id.key;const double n=std::exp2(key.z);
             const double tileMetres=40075016.686/n/std::cosh(3.141592653589793*(1-2*(key.y+0.5)/n));
-            const double devicePxPerMetre=camera_.pixelsPerWorld()/n/tileMetres*density_;
             treeKeys_.clear();
             for(const auto& t:trees){const std::pair<std::uint64_t,std::uint64_t> k{t.assetKey,t.materialMapKey};
                 if(std::find(treeKeys_.begin(),treeKeys_.end(),k)==treeKeys_.end())treeKeys_.push_back(k);}
             for(const auto& k:treeKeys_){
-                double sum=0;std::uint32_t count=0;
-                for(const auto& t:trees)if(t.assetKey==k.first&&t.materialMapKey==k.second){sum+=t.sz;++count;}
-                const double px=sum/count*tileMetres*devicePxPerMetre;
-                if(px<1.5)continue;
-                const int lod=px>=60?0:px>=20?1:2;
-                const VkLandmarks::Key mk{k.first,landmark::lodMap(k.second,lod)};
-                if(!landmarks_->has(mk)){
-                    if(std::find(landmarkMissing_.begin(),landmarkMissing_.end(),mk)==landmarkMissing_.end())landmarkMissing_.push_back(mk);
-                    continue;
-                }
+                const auto model=[&](int lod){return VkLandmarks::Key{k.first,landmark::lodMap(k.second,lod)};};
+                static constexpr float anyTree[6]={-1,-1,0,1,1,1.2f};   // OURS: until one level is loaded; a tree model is 1 high
+                const float* box=nullptr;for(int lod=0;lod<3&&!box;++lod)box=landmarks_->box(model(lod));
+                if(!box)box=anyTree;
                 const bool generic=(k.first>>32)==0x11080000ull;
-                treeInst_.clear();
+                for(auto& list:treeInst_)list.clear();
                 for(const auto& t:trees)if(t.assetKey==k.first&&t.materialMapKey==k.second){
                     float m[16];mvpOf(t,n,tileMetres,m);
-                    treeInst_.insert(treeInst_.end(),m,m+16);
+                    const float scale[3]={float(t.sx),float(t.sy),float(t.sz)};
+                    const int lod=tree_level(m,box,box+3,scale,float(w*density_),float(h*density_));
+                    if(lod<0)continue;
+                    auto& list=treeInst_[std::size_t(lod)];
+                    list.insert(list.end(),m,m+16);
                     const float light[4]={std::cos(t.yaw),std::sin(t.yaw),generic?0.62f:0.83f,generic?0.38f:0.51f};
-                    treeInst_.insert(treeInst_.end(),light,light+4);
+                    list.insert(list.end(),light,light+4);
                 }
-                setScissor(full);
-                treesDrawn_+=landmarks_->drawInstanced(f.cmd,mk,treeInst_.data(),count,push.rotation,frameNumber_);
-                ++stats.batches;
+                for(int lod=0;lod<3;++lod){
+                    const auto& list=treeInst_[std::size_t(lod)];if(list.empty())continue;
+                    int have=lod;
+                    if(!landmarks_->has(model(lod))){
+                        const auto mk=model(lod);
+                        if(std::find(landmarkMissing_.begin(),landmarkMissing_.end(),mk)==landmarkMissing_.end())landmarkMissing_.push_back(mk);
+                        have=lod<2&&landmarks_->has(model(lod+1))?lod+1:lod>0&&landmarks_->has(model(lod-1))?lod-1:lod!=1&&landmarks_->has(model(2-lod))?2-lod:-1;   // another level until it is loaded, never a gap
+                        if(have<0)continue;
+                    }
+                    setScissor(full);
+                    treesDrawn_+=landmarks_->drawInstanced(f.cmd,model(have),list.data(),static_cast<std::uint32_t>(list.size()/20),push.rotation,frameNumber_);
+                    ++stats.batches;
+                }
             }
             bound=VK_NULL_HANDLE;havePush=false;   // VkLandmarks bound its own pipeline/layout/push block
         };
@@ -2432,6 +2441,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                             mvp[4*col+row]=float(v);}
                         const float light[4]={float(c),float(s),0.83f,0.51f};
                         setScissor(full);
+                        if(const float* box=landmarks_->box(mk);box&&!model_in_view(mvp,box,box+3))continue;
                         landmarks_->draw(f.cmd,mk,mvp,light,push.rotation,frameNumber_);
                         ++stats.batches;
                     }
@@ -2487,7 +2497,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         p = {};
         for (std::size_t i = 0; i < 4; ++i) p.parts[i] = recordParts[i];
         if (lastPresentAt_.time_since_epoch().count()) p.gapMs = std::chrono::duration<double, std::milli>(start - lastPresentAt_).count();
-        p.tiles = stats.tiles; p.batches = stats.batches; p.vertices = stats.vertices; p.solid = stats.solidTriangles; p.letters = stats.labels.quads;
+        p.tiles = stats.tiles; p.batches = stats.batches; p.vertices = stats.vertices; p.solid = stats.solidTriangles; p.models = landmarks_ ? landmarks_->corners() : 0; p.letters = stats.labels.quads;
         p.letterBytes = stats.labels.uploadedBytes - std::min(letterBytesSeen_, stats.labels.uploadedBytes);
         p.fading = tileFades_.active(); p.zoom = float(camera_.zoom); p.moving = cameraChanged; p.layout = layoutNames; p.scene = sceneChanged;
     }
@@ -2546,12 +2556,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         }
         if (!slowPictures_.empty()) {
             const double n = double(std::max<std::size_t>(goodPictures_, 1));
-            diag::log("vk slow pictures=%zu good=%zu good average gpu=%.2f setup=%.2f label=%.2f map=%.2f draw=%.2f tiles=%.0f batches=%.0f vertices=%.0f solid=%.0f letters=%.0f letterBytes=%.0f fading=%.1f",
+            diag::log("vk slow pictures=%zu good=%zu good average gpu=%.2f setup=%.2f label=%.2f map=%.2f draw=%.2f tiles=%.0f batches=%.0f vertices=%.0f solid=%.0f models=%.0f letters=%.0f letterBytes=%.0f fading=%.1f",
                       slowPictures_.size(), goodPictures_, goodSum_.gpu / n, goodSum_.parts[0] / n, goodSum_.parts[1] / n, goodSum_.parts[2] / n, goodSum_.parts[3] / n, goodSum_.tiles / n,
-                      goodSum_.batches / n, goodSum_.vertices / n, goodSum_.solid / n, goodSum_.letters / n, goodSum_.letterBytes / n, goodSum_.fading / n);
+                      goodSum_.batches / n, goodSum_.vertices / n, goodSum_.solid / n, goodSum_.models / n, goodSum_.letters / n, goodSum_.letterBytes / n, goodSum_.fading / n);
             for (const Picture& p : slowPictures_)
-                diag::log("vk slow picture gpu=%.2f setup=%.2f label=%.2f map=%.2f draw=%.2f tiles=%zu batches=%zu vertices=%zu solid=%zu letters=%zu letterBytes=%zu fading=%zu zoom=%.2f moving=%d layout=%d scene=%d idleBeforeMs=%.1f",
-                          p.gpu, p.parts[0], p.parts[1], p.parts[2], p.parts[3], p.tiles, p.batches, p.vertices, p.solid, p.letters, p.letterBytes, p.fading, p.zoom, p.moving ? 1 : 0, p.layout ? 1 : 0, p.scene ? 1 : 0, p.gapMs);
+                diag::log("vk slow picture gpu=%.2f setup=%.2f label=%.2f map=%.2f draw=%.2f tiles=%zu batches=%zu vertices=%zu solid=%zu models=%zu letters=%zu letterBytes=%zu fading=%zu zoom=%.2f moving=%d layout=%d scene=%d idleBeforeMs=%.1f",
+                          p.gpu, p.parts[0], p.parts[1], p.parts[2], p.parts[3], p.tiles, p.batches, p.vertices, p.solid, p.models, p.letters, p.letterBytes, p.fading, p.zoom, p.moving ? 1 : 0, p.layout ? 1 : 0, p.scene ? 1 : 0, p.gapMs);
         }
         slowPictures_.clear(); goodSum_ = {}; goodPictures_ = 0;
         gpuSamples_ = 0; gpuMsMax_ = gpuMsSum_ = 0;

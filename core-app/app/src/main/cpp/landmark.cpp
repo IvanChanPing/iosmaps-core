@@ -1,6 +1,7 @@
 // landmark.cpp — see landmark.hpp. Straight ports of the old test app's verified code (sources named per function).
 #include "landmark.hpp"
 #include "../../../../../renderer-core/native_tile.hpp"
+#include "third_party/meshoptimizer/meshoptimizer.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -210,6 +211,17 @@ Model buildModel(const iosmaps::DvasModel& m, std::uint64_t map, const std::vect
         }
     }
     if (out.vertices.empty()) throw std::runtime_error("landmark model has no triangles for this map");
+    // Neighbouring triangles share their corners, so the phone works out each corner once (owner 2026-12-25 "Sig lag wit tre"; meshoptimizer README, Indexing).
+    std::vector<unsigned> remap(out.vertices.size());
+    out.indices.resize(out.vertices.size());
+    const auto count = meshopt_generateVertexRemap(remap.data(), nullptr, out.vertices.size(), out.vertices.data(), out.vertices.size(), sizeof(Vertex));
+    std::vector<Vertex> shared(count);
+    meshopt_remapIndexBuffer(out.indices.data(), static_cast<const std::uint32_t*>(nullptr), out.vertices.size(), remap.data());
+    meshopt_remapVertexBuffer(shared.data(), out.vertices.data(), out.vertices.size(), sizeof(Vertex), remap.data());
+    out.vertices = std::move(shared);
+    for (int i = 0; i < 3; ++i) { const auto at = [i](const Vertex& v) { return i == 0 ? v.x : i == 1 ? v.y : v.z; };
+        out.lo[i] = out.hi[i] = at(out.vertices[0]);
+        for (const Vertex& v : out.vertices) { out.lo[i] = std::min(out.lo[i], at(v)); out.hi[i] = std::max(out.hi[i], at(v)); } }
     return out;
 }
 }  // namespace iosmaps::core::landmark

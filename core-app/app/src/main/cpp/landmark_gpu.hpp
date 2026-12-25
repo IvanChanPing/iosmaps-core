@@ -44,13 +44,17 @@ public:
     void trim();
     void destroyRetired(std::uint64_t frame, bool all);
     std::size_t bytes() const { return bytes_; }
+    // The box around a loaded model (3 lowest, 3 highest, model units), null = not loaded. For navcam model_view.rs.
+    const float* box(const Key& key) const { const auto it = models_.find(key); return it == models_.end() ? nullptr : it->second.box; }
+    std::size_t corners() const { return corners_; }   // triangle corners of trees and special buildings since beginFrame
     std::size_t count() const { return models_.size(); }
     bool astc() const { return astc_; }
 
 private:
     struct Image { VkImage image = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; };
     struct Entry {
-        VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; std::uint32_t vertices = 0;
+        VkBuffer buffer = VK_NULL_HANDLE; VkDeviceMemory memory = VK_NULL_HANDLE; std::uint32_t indices = 0;
+        VkDeviceSize indexAt = 0; VkIndexType indexType = VK_INDEX_TYPE_UINT16; float box[6]{};   // triangles behind the corners in `buffer`; lowest, highest corner
         Image atlas; bool textured = false;
         VkDescriptorSet set = VK_NULL_HANDLE;
         std::size_t bytes = 0; std::uint64_t lastFrame = 0;
@@ -78,6 +82,6 @@ private:
     static constexpr std::uint32_t kMaxModels = 256;   // OURS: descriptor sets in the pool (evict keeps fewer; a flat map shows many at once)
     std::map<Key, Entry> models_;
     std::vector<Entry> retired_;
-    std::size_t bytes_ = 0;
+    std::size_t bytes_ = 0, corners_ = 0;
 };
 }  // namespace iosmaps::core

@@ -238,7 +238,8 @@ bool VkLandmarks::upload(const Key& key, const landmark::Model& m, std::uint64_t
     Entry e;
     const auto fail = [&](const std::string& why) { error = why; release(e); return false; };
     const VkDeviceSize vbytes = m.vertices.size() * sizeof(landmark::Vertex);
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = vbytes; bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    const bool wide = m.vertices.size() > 65535;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = vbytes + m.indices.size() * (wide ? 4 : 2); bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VkResult r = vkCreateBuffer(device_, &bi, nullptr, &e.buffer);
     if (r != VK_SUCCESS) return fail(vkFail("landmark buffer", r));
@@ -251,8 +252,12 @@ bool VkLandmarks::upload(const Key& key, const landmark::Model& m, std::uint64_t
     void* mapped = nullptr;
     if ((r = vkMapMemory(device_, e.memory, 0, VK_WHOLE_SIZE, 0, &mapped)) != VK_SUCCESS) return fail(vkFail("landmark map", r));
     std::memcpy(mapped, m.vertices.data(), vbytes);
+    auto* triangles = static_cast<std::uint8_t*>(mapped) + vbytes;
+    if (wide) std::memcpy(triangles, m.indices.data(), m.indices.size() * 4);
+    else std::copy(m.indices.begin(), m.indices.end(), reinterpret_cast<std::uint16_t*>(triangles));
     vkUnmapMemory(device_, e.memory);
-    e.vertices = std::uint32_t(m.vertices.size());
+    e.indices = std::uint32_t(m.indices.size()); e.indexAt = vbytes; e.indexType = wide ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
+    std::copy(m.lo, m.lo + 3, e.box); std::copy(m.hi, m.hi + 3, e.box + 3);
     // ASTC 8x8 atlas (16-byte .astc header, then blocks) when the device samples it; else the shared white image.
     if (astc_ && m.atlas.size() > 16 && m.atlasW > 0 && m.atlasH > 0) {
         if (!makeImage(VK_FORMAT_ASTC_8x8_UNORM_BLOCK, std::uint32_t(m.atlasW), std::uint32_t(m.atlasH), m.atlas.data() + 16,
@@ -281,11 +286,12 @@ void VkLandmarks::draw(VkCommandBuffer cmd, const Key& key, const float mvp[16],
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &e.set, 0, nullptr);
     const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &e.buffer, &zero);
+    vkCmdBindIndexBuffer(cmd, e.buffer, e.indexAt, e.indexType);
     LandmarkPush p{};
     std::copy(mvp, mvp + 16, p.mvp); std::copy(light, light + 4, p.light); std::copy(rotation, rotation + 4, p.rotation);
     p.misc[0] = e.textured ? 1.f : 0.f;
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
-    vkCmdDraw(cmd, e.vertices, 1, 0, 0);
+    vkCmdDrawIndexed(cmd, e.indices, 1, 0, 0, 0); corners_ += e.indices;
     e.lastFrame = frame;
     if (e.shown == 0) e.shown = nowS();
 }
@@ -303,13 +309,14 @@ bool VkLandmarks::drawFlat(VkCommandBuffer cmd, const Key& key, const float mvp[
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &e.set, 0, nullptr);
     const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &e.buffer, &zero);
+    vkCmdBindIndexBuffer(cmd, e.buffer, e.indexAt, e.indexType);
     LandmarkPush p{};
     std::copy(mvp, mvp + 16, p.mvp); std::copy(light, light + 4, p.light); std::copy(rotation, rotation + 4, p.rotation);
     p.misc[0] = e.textured ? 1.f : 0.f;
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
     VkViewport far = viewport; far.minDepth = far.maxDepth = 1;
     const auto pass = [&](VkPipeline pipe, const VkViewport& v) {
-        vkCmdSetViewport(cmd, 0, 1, &v); vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); vkCmdDraw(cmd, e.vertices, 1, 0, 0); };
+        vkCmdSetViewport(cmd, 0, 1, &v); vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); vkCmdDrawIndexed(cmd, e.indices, 1, 0, 0, 0); corners_ += e.indices; };
     pass(farPipe_, far);   // forget the ground's heights here
     if (alpha < 1) { const float k[4] = {0, 0, 0, alpha}; pass(depthPipe_, viewport); vkCmdSetBlendConstants(cmd, k); pass(fadePipe_, viewport); }   // each pixel mixed once
     else pass(pipe_, viewport);
@@ -321,6 +328,7 @@ bool VkLandmarks::drawFlat(VkCommandBuffer cmd, const Key& key, const float mvp[
 void VkLandmarks::beginFrame(unsigned slot) {
     slot_ = slot % 2;
     arenas_[slot_].used = 0;
+    corners_ = 0;
 }
 
 std::uint32_t VkLandmarks::drawInstanced(VkCommandBuffer cmd, const Key& key, const float* instances, std::uint32_t count,
@@ -336,11 +344,12 @@ std::uint32_t VkLandmarks::drawInstanced(VkCommandBuffer cmd, const Key& key, co
     const VkBuffer buffers[2] = {e.buffer, a.buffer};
     const VkDeviceSize offsets[2] = {0, VkDeviceSize(a.used) * 80};
     vkCmdBindVertexBuffers(cmd, 0, 2, buffers, offsets);
+    vkCmdBindIndexBuffer(cmd, e.buffer, e.indexAt, e.indexType);
     LandmarkPush p{};
     std::copy(rotation, rotation + 4, p.rotation);
     p.misc[0] = e.textured ? 1.f : 0.f;
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
-    vkCmdDraw(cmd, e.vertices, n, 0, 0);
+    vkCmdDrawIndexed(cmd, e.indices, n, 0, 0, 0); corners_ += std::size_t(e.indices) * n;
     a.used += n;
     e.lastFrame = frame;
     return n;

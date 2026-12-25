@@ -365,7 +365,7 @@ private:
     bool landmarkFading_ = false;   // a flat special building is still fading in
     std::vector<VkLandmarks::Key> landmarkMissing_;   // keys placed this frame without a resident model
     std::vector<std::pair<std::uint64_t, std::uint64_t>> treeKeys_;   // step 5: (model, map) groups of one tile, reused
-    std::vector<float> treeInst_;                                    // step 5: one group's instances (20 floats each), reused
+    std::array<std::vector<float>, 3> treeInst_;                     // step 5: one group's instances (20 floats each) per level of detail, reused
     std::uint64_t treesDrawn_ = 0;                                   // step 5: tree instances drawn (logged with the frame stats)
     bool astc_ = false;                               // device samples VK_FORMAT_ASTC_8x8_UNORM_BLOCK
     std::vector<TileKey> groundKeys_;
@@ -438,7 +438,7 @@ private:
     // Android Performance Tuner counts every frame in time ranges and uploads the counts (developer.android.com/games/sdk/performance-tuner/custom-engine).
     static constexpr std::array<double, 7> kTimeRanges{2, 4, 8, 11.1, 16.7, 22.2, 33.3};   // ms, the last range is everything above
     std::array<std::size_t, 8> gpuRanges_{}, cpuRanges_{};
-    struct Picture { double gpu = 0; std::array<double, 4> parts{}; double gapMs = 0; std::size_t tiles = 0, batches = 0, vertices = 0, solid = 0, letters = 0, letterBytes = 0, fading = 0; float zoom = 0; bool moving = false, layout = false, scene = false; };
+    struct Picture { double gpu = 0; std::array<double, 4> parts{}; double gapMs = 0; std::size_t tiles = 0, batches = 0, vertices = 0, solid = 0, models = 0, letters = 0, letterBytes = 0, fading = 0; float zoom = 0; bool moving = false, layout = false, scene = false; };
     std::array<Picture, 2> pictures_{};   // the graphics time of a picture is read two pictures later
     std::vector<Picture> slowPictures_;
     Picture goodSum_{};

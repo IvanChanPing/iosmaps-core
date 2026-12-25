@@ -20,6 +20,7 @@ pub mod contours;
 mod drape;
 pub mod heights;
 pub mod house_numbers;
+pub mod model_view;
 mod name_timer;
 pub mod offline;
 pub mod offline_search;

@@ -30,11 +30,13 @@ std::vector<std::uint64_t> modelMaterials(const iosmaps::DvasModel&, std::uint64
 struct Vertex { float x, y, z; std::int8_t nx, ny, nz, tex; std::uint8_t r, g, b, a; float u, v; };
 static_assert(sizeof(Vertex) == 28, "28-byte landmark vertex");
 struct Model {
-    std::vector<Vertex> vertices;          // non-indexed triangle list, LOD 0, parts bound to the map only
+    std::vector<Vertex> vertices;          // parts bound to the map only, each corner once
+    std::vector<std::uint32_t> indices;    // triangles
+    float lo[3]{}, hi[3]{};                // box around all of it, model units
     std::vector<std::uint8_t> atlas;       // ASTC 8x8 file (16-byte header + blocks), empty = untextured
     int atlasW = 0, atlasH = 0;
     std::size_t textured = 0, parts = 0;
-    std::size_t gpuBytes() const { return vertices.size() * sizeof(Vertex) + (atlas.size() > 16 ? atlas.size() - 16 : 0); }
+    std::size_t gpuBytes() const { return vertices.size() * sizeof(Vertex) + indices.size() * (vertices.size() > 65535 ? 4 : 2) + (atlas.size() > 16 ? atlas.size() - 16 : 0); }
 };
 // materialIds[i] / argb[i] / textures[i] (ASTC file or empty) for each id of modelMaterials. Throws on a model that binds
 // nothing for `map`.
