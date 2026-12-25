@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 04:55 — Fixed: with "Building lines" on, turning the map covered whole blocks in grey. The outlines now stay on their buildings.
+- 2026-12-25 04:55 — Update files the app downloaded earlier are now deleted in every version of the app once that build is installed.
 - 2026-12-25 04:20 — New switch "Building lines" in Preferences > Map: grey outlines around buildings, everywhere on the flat map. It starts switched off, because the iPhone shows no lines.
 - 2026-12-25 03:46 — Less heat while zooming and turning: the compass and the scale bar no longer make the whole screen redraw with every map picture.
 - 2026-12-25 03:36 — Buildings have their own colours: every house now shows its own pale tint (beige, pink, grey, light blue), like on the iPhone, flat and in 3D, and the grey outline around them is gone where Apple has its detailed city map.

@@ -1748,10 +1748,14 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 const float k = tilePx / (b.dashPeriodPt * density_);
                 push.stripe[0] = k * q[0]; push.stripe[1] = 0.f; push.stripe[2] = k * q[2] + 0.5f; push.stripe[3] = 0.5f;   // + 0.5: the painted half comes first
             }
+            // The materials borrow push.lift, which `use` fills once per tile: it goes back after this draw. Left in place, the outlines drawn next took
+            // the packed colours as heights and flew across a turned map (owner 2026-12-25 "Buildin lins is all fucked up").
+            float lift[4]; std::copy(push.lift, push.lift + 4, lift);
             if (b.ownColours) { push.extra[1] = -1.f; buildingTones(*current->tile, 0.f, push.color, push.lift, push.stripe); }   // map.vert / map_globe.vert
             if (havePush && std::memcmp(&push, &pushed, sizeof push) == 0) ++stats.commandsSkipped;
             else { vkCmdPushConstants(f.cmd, globeOn_ ? globeLayout_ : layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
                    pushed = push; havePush = true; ++stats.pushes; }
+            if (b.ownColours) std::copy(lift, lift + 4, push.lift);
             // Purpose: split a material range across immutable UInt16 domains without changing stencil/pass order.
             // Invocation: every indexed batch; contract: all chunks share one buffer and a per-draw vertex base.
             // Verification: CI reconstructs oversized mesh triangles and exercises this path in the emulator.
