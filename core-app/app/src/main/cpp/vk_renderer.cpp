@@ -1876,10 +1876,23 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.
         // 7 = live traffic, over every road pass (kind 7, traffic.cpp); 6 = land cover, drawn above.
-        for (const std::uint8_t pass : {1, 2, 3, 4, 5, 7, 8}) {
+        // Street areas are tested by height, and an old and a new piece of the same street lie a few centimetres apart. In one test the old one
+        // hid the new one in big triangles, and left holes there while it faded out (owner 2026-12-25 "St flas": pale splinters in the streets at
+        // every zoom step). So each layer of leaving pieces paints its street areas (passes 3..5; zoomed out, pass 1 under
+        // the line roads, mesh.cpp) with heights of its own, then the pieces that stay.
+        constexpr std::uint64_t staying=~std::uint64_t{0};
+        const auto layerOf=[&](const Live& l){return l.item->leaving?l.item->wave:staying;};
+        auto& sheets=sheets_;sheets.clear();
+        for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==2&&l.item->opacity>0){
+            const auto sheet=layerOf(l);if(std::find(sheets.begin(),sheets.end(),sheet)==sheets.end())sheets.push_back(sheet);}
+        std::sort(sheets.begin(),sheets.end());
+        enum class Of{All,Streets,Others};
+        const auto drawPass=[&](const std::uint8_t pass,std::size_t from=0,std::size_t count=0,Of of=Of::All) {   // the pieces of sheets from..from+count-1; count 0 = all
             auto& run=run_;run.clear();
             for (const auto& l : live) {
-            if(l.item->paintStage!=paintStage)continue;
+            if(l.item->paintStage!=paintStage||(of!=Of::All&&(l.item->id.layer==2)!=(of==Of::Streets)))continue;
+                if(count){const auto at=std::size_t(std::lower_bound(sheets.begin(),sheets.end(),layerOf(l))-sheets.begin());
+                    if(std::min(at,sheets.size()-1)<from||std::min(at,sheets.size()-1)>=from+count)continue;}
                 if(l.item->id.layer==3)continue; // footprint batches belong solely to pass0;3D has its own indexed pass
                 // Display-only switch: retain source beds/kerbs, skip lane/crosswalk masks AND colour submissions.
                 if (!markingsVisible_ && l.item->id.layer == 2 && (pass == 4 || pass == 5)) continue;
@@ -1905,7 +1918,16 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 resetFadeSamples(f.cmd,full);
                 it=end;
             }
+        };
+        if(sheets.size()<2)for(const std::uint8_t pass:{1,2,3,4,5})drawPass(pass);
+        else{
+            const auto clearHeights=[&]{VkClearAttachment depth{};depth.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depth.clearValue.depthStencil={1,0};
+                VkClearRect rectangle{full,0,1};vkCmdClearAttachments(f.cmd,1,&depth,1,&rectangle);};
+            for(std::size_t sheet=0;sheet<sheets.size();++sheet){clearHeights();drawPass(1,sheet,1,Of::Streets);}
+            drawPass(1,0,0,Of::Others);drawPass(2);
+            for(std::size_t sheet=0;sheet<sheets.size();++sheet){clearHeights();for(const std::uint8_t pass:{3,4,5})drawPass(pass,sheet,1);}
         }
+        drawPass(7);drawPass(8);
         // Purpose: draw whole border buildings once per retained source, after streets and before billboard names.
         // Invocation:3D frame. Contract: one existing tile buffer, depth-tested roofs/walls, no upload/style/tessellation;
         // source physical heights use this latitude's ground metre scale. Verification: actual presented triangle log/tour.

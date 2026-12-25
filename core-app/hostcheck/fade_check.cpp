@@ -10,7 +10,7 @@
 using namespace iosmaps::core;
 struct Item {
     struct Identity { TileKey key;std::uint64_t revision=1;bool operator==(const Identity& o)const{return key==o.key&&revision==o.revision;} };
-    Identity id;TileKey family,region;float opacity=1,opacityThin=1;std::uint64_t paintStage=0;float transform[4]{},rect[4]{};bool clip=true;
+    Identity id;TileKey family,region;float opacity=1,opacityThin=1;std::uint64_t paintStage=0;bool leaving=false;float transform[4]{},rect[4]{};bool clip=true;
 };
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 Item source(TileKey key){Item item;item.id.key=item.family=item.region=key;return item;}

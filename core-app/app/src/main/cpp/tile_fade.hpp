@@ -28,7 +28,7 @@ template<class Item> void joinPieces(std::vector<Item>& items,const CameraState&
         if(gone[i])continue;
         own.assign(1,i);
         for(std::size_t j=i+1;j<items.size();++j)if(!gone[j]&&items[j].id==items[i].id&&items[j].opacity==items[i].opacity&&
-            items[j].opacityThin==items[i].opacityThin&&items[j].paintStage==items[i].paintStage)own.push_back(j);
+            items[j].opacityThin==items[i].opacityThin&&items[j].paintStage==items[i].paintStage&&items[j].leaving==items[i].leaving)own.push_back(j);
         if(own.size()<2)continue;
         const auto join=[&](auto&& self,const TileKey& square,const std::vector<std::size_t>& pieces)->void{
             if(pieces.size()<2)return;
@@ -139,7 +139,7 @@ public:
         for(auto& g:groups_)if(g.p<1){g.p=std::min(1.f,g.p+step);completed+=g.p>=1;}
         for(auto& p:paint_){const float out=p.coveredBy==none?0.f:groups_[p.coveredBy].p;p.enabled=out<1;
             p.in=std::min(1.f,p.in+step);
-            p.item.opacity=std::min(1.f,2*p.in)*std::min(1.f,2-2*out);p.item.opacityThin=p.in*(1-out);
+            p.item.opacity=std::min(1.f,2*p.in)*std::min(1.f,2-2*out);p.item.opacityThin=p.in*(1-out);p.item.leaving=p.coveredBy!=none;
             tileTransform(camera,p.item.id.key,p.item.transform);tileScreenRect(camera,p.item.region,p.item.rect);p.item.clip=true;}
         return completed;
     }

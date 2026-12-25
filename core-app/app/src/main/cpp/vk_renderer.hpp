@@ -181,6 +181,7 @@ public:
         float opacity=1,opacityThin=1;   // for solid and for see-through paint (tile_fade.hpp)
         std::uint64_t paintStage=0;
         std::uint64_t wave=0;   // its paintStage before the stages were joined: tiles of one wave never overlap
+        bool leaving=false;     // an old piece under the new one that replaces it (tile_fade.hpp)
         float transform[4];   // tile -> logical clip (camera.cpp tileTransform)
         bool clip;            // fallback ancestor: draw only inside `rect` (iOS fallback node for one missing tile)
         float rect[4];        // logical pixels x0, y0, x1, y1
@@ -232,6 +233,7 @@ private:
     struct Live;
     std::vector<Live> live_;
     std::vector<std::pair<const Live*,const DrawBatch*>> run_;
+    std::vector<std::uint64_t> sheets_;   // drawTiles: the layers of street pieces with heights of their own, bottom first
     std::vector<std::size_t> buildingSelection_; // render-owned scratch; grid order is restored before submission
     std::vector<TileId> solidDrawn_;
     CameraState layoutCamera_;
