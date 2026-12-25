@@ -29,6 +29,8 @@ struct ElevationRaster {
 // Decodes an unwrapped chapter-101 payload (readTileChapter output). Returns false (raster left invalid) when the
 // chapter is malformed or the PNG is not 8/16-bit single-channel non-interlaced.
 bool decodeElevationChapter(const std::uint8_t* data, std::size_t size, ElevationRaster& out);
+// A grey PNG of 8 or 16 bits as numbers, rows from the top (also the flat areas of the satellite height tiles, sat_heights.cpp).
+bool decodeGreyPng(const std::uint8_t* data, std::size_t size, std::uint32_t& width, std::uint32_t& height, std::vector<std::uint16_t>& out);
 // Header numbers as read (for the probe / logs).
 struct ElevationHeader { std::uint32_t version = 0; std::int16_t first = 0, second = 0; float tileMetres = 0; std::uint16_t bits = 0; };
 bool readElevationHeader(const std::uint8_t* data, std::size_t size, ElevationHeader& header);

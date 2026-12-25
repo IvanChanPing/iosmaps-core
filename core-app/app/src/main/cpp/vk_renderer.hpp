@@ -20,6 +20,7 @@
 #include "glass_gpu.hpp"
 #include "flyover_gpu.hpp"
 #include "satellite.hpp"
+#include "sat_heights.hpp"
 #include <android/native_window.h>
 #include <volk.h>
 #include <chrono>
@@ -88,8 +89,12 @@ public:
     }
     bool hasSatellite(const TileKey& key) const { return satellite_ && satellite_->has(key); }
     bool uploadSatellite(const TileKey& key, const satellite::Image& image, std::string& error) {
+        if (image.heights) return satellite_ && satellite_->upload(key, int(image.heights->width), int(image.heights->height),
+                                                                   reinterpret_cast<const std::uint8_t*>(image.heights->metres.data()), frameNumber_, error, true);
         return satellite_ && satellite_->upload(key, image.width, image.height, image.rgba.data(), frameNumber_, error);
     }
+    // Mountains of the satellite view (sat_heights.hpp): how far the ground is raised in the next pictures (0 = flat) and the height drawn at zero.
+    void setSatelliteRelief(float strength, double zero) { satReliefStrength_ = strength; satReliefZero_ = zero; }
     // Camera height above the ground in metres on the globe, as of the last picture (below zero = no globe picture yet).
     double globeAltitude() const { return std::sqrt(globeView_.eye[0] * globeView_.eye[0] + globeView_.eye[1] * globeView_.eye[1] + globeView_.eye[2] * globeView_.eye[2]) - 6378137.0; }
     std::size_t satelliteTiles() const { return satellite_ ? satellite_->count() : 0; }
@@ -107,6 +112,7 @@ public:
         struct Tile { TileKey key; const ElevationRaster* raster; };
         std::vector<Tile> tiles;
         double area[4] = {1, 1, -1, -1};   // south, west, north, east of the loaded ground; inverted = none
+        const SatRelief* relief = nullptr;   // satellite view: its mountains instead, already raised metres
         float at(double lat, double lon) const;
     };
     GroundSampler groundSampler() const;
@@ -332,6 +338,8 @@ private:
     std::vector<FlyDraw> flyDraws_;
     int flyPending_ = 0, flySorts_ = 0;                // last frame: splat tiles waiting for a re-sort / re-sorts done
     SatFades<SatPlan> satellitePlan_;
+    float satReliefStrength_ = 0;
+    double satReliefZero_ = 0;
     bool nightShown_ = false;   // last logged state of the night side
     bool satelliteOn_ = false;
     std::vector<VkLandmarks::Key> landmarkMissing_;   // keys placed this frame without a resident model

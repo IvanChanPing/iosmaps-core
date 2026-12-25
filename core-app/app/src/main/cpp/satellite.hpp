@@ -9,13 +9,17 @@
 // Decode: Android NDK AImageDecoder (API 30+, minSdk 31) to RGBA8888 (iOS converts to RGB5551; OURS RGBA8, labelled).
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
+namespace iosmaps::core { struct HeightRaster; }
 namespace iosmaps::core::satellite {
 // City light photos (style 33) share the satellite containers under TileKey{kNightKeyBase + z, x, y}; map squares stay < 64, poles are 66 / 69.
 constexpr int kNightKeyBase = 128, kNightMaxZoom = 7;
-struct Image { int width = 0, height = 0; std::vector<std::uint8_t> rgba; bool empty = false; };
+// Height tiles (style 92, sat_heights.hpp) likewise under TileKey{kHeightKeyBase + z, x, y}; such an Image has `heights` instead of a picture.
+constexpr int kHeightKeyBase = 192, kHeightMinZoom = 7;
+struct Image { int width = 0, height = 0; std::vector<std::uint8_t> rgba; bool empty = false; std::shared_ptr<const HeightRaster> heights{}; };
 // JPEG (any image AImageDecoder reads) -> RGBA8 rows top to bottom; a 4-byte body -> empty = true. Throws on failure.
 // keepAlpha: the picture's own see-through part instead of 255 (road_decal.hpp).
 Image decode(const std::uint8_t* data, std::size_t size, bool keepAlpha = false);

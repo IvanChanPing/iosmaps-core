@@ -12,6 +12,7 @@ namespace iosmaps::core {
 namespace {
 std::uint32_t be32(const std::uint8_t* p) { return std::uint32_t{p[0]} << 24 | std::uint32_t{p[1]} << 16 | std::uint32_t{p[2]} << 8 | p[3]; }
 template <class T> T le(const std::uint8_t* p) { T v; std::memcpy(&v, p, sizeof v); return v; }
+}  // namespace
 
 // PNG (ISO/IEC 15948): signature, IHDR, IDAT* (one zlib stream), per-row filter byte 0..4, big-endian 16-bit samples.
 bool decodeGreyPng(const std::uint8_t* d, std::size_t n, std::uint32_t& w, std::uint32_t& h, std::vector<std::uint16_t>& out) {
@@ -68,7 +69,6 @@ bool decodeGreyPng(const std::uint8_t* d, std::size_t n, std::uint32_t& w, std::
     }
     return true;
 }
-}  // namespace
 
 bool readElevationHeader(const std::uint8_t* data, std::size_t size, ElevationHeader& hd) {
     if (!data || size < 18) return false;

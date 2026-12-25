@@ -60,6 +60,9 @@ jobs:
           # One way arrows: where they stand on a street (core-app/hostcheck/one_way_check.cpp).
           g++ -std=c++20 -O1 -ffp-contract=off -I"$c" -I renderer-core -DSPOTS_ONLY core-app/hostcheck/one_way_check.cpp -o "$RUNNER_TEMP/one_way_check"
           "$RUNNER_TEMP/one_way_check"
+          # The mountains of the satellite view: heights of a place, raised ground, squares that reach into the picture (core-app/hostcheck/sat_heights_check.cpp).
+          g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/sat_heights_check.cpp "$c"/{sat_heights,elevation_raster,vmp4,vertex_pool,globe,camera}.cpp -lz -o "$RUNNER_TEMP/sat_heights_check"
+          "$RUNNER_TEMP/sat_heights_check"
           # Saved tiles of a replaced map version are deleted, those in use are not (core-app/hostcheck/saved_versions_check.cpp).
           g++ -std=c++20 -O1 -I"$c" core-app/hostcheck/saved_versions_check.cpp -o "$RUNNER_TEMP/saved_versions_check"
           "$RUNNER_TEMP/saved_versions_check"

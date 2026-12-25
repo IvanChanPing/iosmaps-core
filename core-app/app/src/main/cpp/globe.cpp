@@ -406,7 +406,8 @@ void upClip(const TileKey& tile, const View& v, double out[4]) {
     for (int row = 0; row < 4; ++row) out[row] = rowDot(v.viewProj, row, f.axes[2]);
 }
 
-std::vector<TileKey> selectTiles(const View& v, int maxLevel, double ground) {
+std::vector<TileKey> selectTiles(const View& v, int maxLevel, double ground,
+                                 const std::function<void(const TileKey&, double&, double&)>& bounds) {
     std::vector<TileKey> tiles;
     if (!(v.distanceM > 0 && v.heightPx > 0 && v.density > 0)) return tiles;
     const V target = read3(v.target);
@@ -431,7 +432,9 @@ std::vector<TileKey> selectTiles(const View& v, int maxLevel, double ground) {
         const TileKey tile = queue[next];
         // iOS GlobeTileSelector 0x1b660665c: from the ground under the middle of the screen to 300 m above it. OURS: from sea level when that is
         // lower, because iOS then takes the known heights of the tile itself (elevationBoundsForTile 0x1b6b83af0), which are not known here.
-        if (!Frame(tile, std::max(ground, 0.0) + 300, std::min(ground, 0.0)).admitted(v, z)) continue;
+        double low = 0, high = 0;
+        if (bounds) bounds(tile, low, high);
+        if (!Frame(tile, std::max({ground, high, 0.0}) + 300, std::min({ground, low, 0.0})).admitted(v, z)) continue;
         tiles.push_back(tile);
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx)
@@ -512,10 +515,12 @@ void project(const View& v, double lat, double lon, double h, float& px, float& 
         if (dot(read3(plane), p)+plane[3] < 0) return;
     // OURS: closest point of the eye-to-anchor segment in unit-sphere space.
     // Elevated anchors can remain visible past the ground tangent.
-    const auto scaled = [](V x) { return V{x[0]/a, x[1]/a, x[2]/(a*std::sqrt(1-e2))}; };
-    const V origin = scaled(read3(v.eye)), ray = scaled(p)-origin;
+    // Below the ellipsoid (a valley of the satellite mountains, sat_heights.hpp) the Earth that hides it is smaller by that much, or it would always be hidden.
+    const double wide = a + std::min(h, 0.0), polar = a*std::sqrt(1-e2) + std::min(h, 0.0);
+    const auto scaled = [&](V x) { return V{x[0]/wide, x[1]/wide, x[2]/polar}; };
+    const V origin = scaled(read3(v.eye)), anchor = scaled(p), ray = anchor-origin;
     const V nearest = origin + ray*std::clamp(-dot(origin, ray)/dot(ray, ray), 0.0, 1.0);
-    visible = dot(nearest, nearest) >= 1-1e-12;
+    visible = dot(nearest, nearest) >= std::min(1.0, dot(anchor, anchor))-1e-12;
 }
 
 // Used by drawing and taps. globe_check exercises the tilted crossing and offscreen turn.
