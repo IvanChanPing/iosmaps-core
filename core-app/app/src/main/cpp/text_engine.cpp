@@ -291,7 +291,7 @@ std::shared_ptr<const TextLooks> looks(JNIEnv* e,const style::Sheet& sheet,int s
         auto out=std::make_shared<TextLooks>();
         // VectorKit PointLabelFeature::textColor: POI captions whose source (PID213) is 5/6 take the icon's ink.
         std::array<std::uint32_t,2> iconInk{};
-        if(kind==4){auto ink=static_cast<jintArray>(e->CallStaticObjectMethod(platform,iconColourMethod,int(type)));checked(e,"icon text colours");
+        if(placeNames(std::uint8_t(kind))){auto ink=static_cast<jintArray>(e->CallStaticObjectMethod(platform,iconColourMethod,int(type)));checked(e,"icon text colours");
             if(!ink||e->GetArrayLength(ink)!=2)throw std::runtime_error("icon text colour packet");
             jint v[2];e->GetIntArrayRegion(ink,0,2,v);e->DeleteLocalRef(ink);checked(e,"icon text colour values");
             iconInk={std::uint32_t(v[0]),std::uint32_t(v[1])};}
@@ -546,7 +546,7 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             }
             continue;
         }
-        if(mesh.kind==4){dest.artwork=retain(int(source.type),1,"",1);}
+        if(placeNames(mesh.kind)){dest.artwork=retain(int(source.type),1,"",1);}
         if(source.sign&&source.sign->size[std::size_t(zoom)]){const auto& sign=*source.sign;
             for(const auto system:sign.systems)if(auto w=signWord(system,sign.size[std::size_t(zoom)]))dest.signs.push_back(std::move(w));
             // No system with a sign: the map's own station icon (OURS; rail 24, bus 127, tram 185, metro 188).

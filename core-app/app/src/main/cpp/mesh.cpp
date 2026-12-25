@@ -183,7 +183,8 @@ void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, con
 // Verification: mesh_check checks source attrs, quantization, disk round trip and restyle identity on Actions.
 // ground: client GroundMode for the labels' style query (withClient); 1 on the DaVinci road layer, same as its lines.
 void appendLabels(TileMesh& m, MeshStyle& st, const ShapeLayer& layer,
-                  const std::vector<VectorTile::Label>& labels, bool points, Interner& interner, std::uint32_t ground = 0) {
+                  const std::vector<VectorTile::Label>& labels, bool points, Interner& interner, std::uint32_t ground = 0,
+                  const std::vector<std::uint32_t>* floors = nullptr) {
     // One source path per shape, shared by every language; same range owner used elsewhere in the compact tile.
     std::map<std::uint32_t, ShapeRange> paths;
     for (const auto& source : labels) {
@@ -209,6 +210,8 @@ void appendLabels(TileMesh& m, MeshStyle& st, const ShapeLayer& layer,
         auto value = [&](std::uint32_t key, std::uint32_t fallback) {
             const auto* v = attrValue(attrs, key); return v ? *v : fallback;
         };
+        if (floors) label.floor = best < floors->size() ? (*floors)[best] : 0;
+        if (floors && !label.floor) continue;
         label.point = points ? 1 : 0;
         label.type = points ? value(6, 0) : 0;
         label.rank = value(10, 99); label.minZoom = value(85, 0);
@@ -360,10 +363,10 @@ void partitionMesh(TileMesh& m) { partitionDomain(m); }
 void partitionMesh(SolidMesh& m) { partitionDomain(m); }
 
 void preparePieces(TileMesh& m) {
-    if (m.style && (m.style->kind <= 2 || m.style->kind == 6)) {   // areas, roads and street detail: styleMesh goes by style, attributes, material and stripes alone
+    if (m.style && (m.style->kind <= 2 || m.style->kind == 6 || m.style->kind == 10)) {   // areas, roads and street detail: styleMesh goes by style, attributes, material and stripes alone
         const auto& s = *m.style; const auto& f = s.features;
         const auto alike = [&](std::size_t a, std::size_t b) {
-            return f[a].style == f[b].style && f[a].attrs == f[b].attrs && !f[a].rings == !f[b].rings && f[a].firstIndex + f[a].indexCount == f[b].firstIndex &&
+            return f[a].style == f[b].style && f[a].attrs == f[b].attrs && f[a].floor == f[b].floor && !f[a].rings == !f[b].rings && f[a].firstIndex + f[a].indexCount == f[b].firstIndex &&
                 (s.materials.empty() || (std::max(a, b) < s.materials.size() && s.materials[a] == s.materials[b])) &&
                 (s.stripes.empty() || (std::max(a, b) < s.stripes.size() && s.stripes[a] == s.stripes[b])); };
         for (std::size_t i = 0, j; i < f.size(); i = j) {
@@ -612,6 +615,60 @@ bool hasBorder(const std::vector<style::Attrs>& lists) {
     return false;
 }
 }  // namespace
+
+TileMesh buildIndoorMesh(const VectorTile& tile, std::shared_ptr<const style::Sheet> sheet, int orderZoom, std::vector<IndoorFloor> floors,
+                         const std::vector<std::uint32_t>& shapeFloor, const std::vector<std::uint32_t>& pointFloor, std::shared_ptr<const void> places) {
+    TileMesh m;
+    auto st = newStyle(10, sheet);
+    Interner interner;
+    const ShapeLayer& layer = tile.polygons;
+    setQuant(m, layer.xy, tile.points.xy);
+    const auto shapes = shapesByFeature(layer);
+    struct Part { std::uint32_t floor; int style; std::uint32_t attrs, feature; };
+    std::vector<Part> parts;
+    for (std::uint32_t f = 1; f < layer.attrs.size(); ++f) {
+        const auto floor = f - 1 < shapeFloor.size() ? shapeFloor[f - 1] : 0;
+        if (!floor || floor > floors.size() || shapes[f].empty()) continue;
+        ++m.featuresIn;
+        auto attrs = withClient(layer.attrs[f]);
+        setAttr(attrs, {65550, 0});   // state of the building; without it the stylesheet has no rooms
+        const int s = sheet->match(attrs);
+        if (s < 0) { ++m.unmatched; m.unmatchedAttrs.push_back(attrText(layer.attrs[f])); continue; }
+        parts.push_back({floor, s, interner.of(std::move(attrs)), f});
+    }
+    const auto look = [](const Part& p) { return std::tie(p.floor, p.style, p.attrs); };
+    std::stable_sort(parts.begin(), parts.end(), [&](const Part& a, const Part& b) { return look(a) < look(b); });
+    std::vector<float> pts, nrm, zs;
+    for (std::size_t i = 0, end; i < parts.size(); i = end) {   // all areas of one look, then their outlines: two draws
+        for (end = i + 1; end < parts.size() && look(parts[end]) == look(parts[i]); ++end) {}
+        for (const bool area : {true, false}) {
+            MeshFeature f;
+            f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
+            f.style = parts[i].style; f.attrs = parts[i].attrs; f.floor = parts[i].floor; f.source = parts[i].feature;
+            for (std::size_t p = i; p < end; ++p) {
+                std::vector<std::vector<float>> rings;
+                for (const auto s : shapes[parts[p].feature]) {
+                    const auto& r = layer.shapes[s];
+                    const float* xy = layer.xy.data() + 2 * std::size_t{r.start};
+                    std::vector<float> ring;
+                    for (std::uint32_t k = 0; k < r.count; ++k) if (std::isfinite(xy[2 * k]) && std::isfinite(xy[2 * k + 1])) { ring.push_back(xy[2 * k]); ring.push_back(xy[2 * k + 1]); }
+                    if (ring.size() < 6) continue;
+                    if (area) { rings.push_back(std::move(ring)); ++f.rings; ++m.rings; continue; }
+                    ring.push_back(ring[0]); ring.push_back(ring[1]);   // all the way round
+                    appendStroke(m, ring.data(), nullptr, static_cast<std::uint32_t>(ring.size() / 2), pts, nrm, zs);
+                }
+                if (area) appendGridFill(m, std::move(rings), fillGrid(orderZoom));
+            }
+            f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
+            if (f.indexCount) st->features.push_back(f);
+        }
+    }
+    appendLabels(m, *st, tile.points, tile.placeLabels, true, interner, 0, &pointFloor);
+    st->floors = std::move(floors);
+    st->places = std::move(places);
+    finishMesh(m, std::move(st), interner);
+    return m;
+}
 
 TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom) {
     TileMesh m;
@@ -1018,6 +1075,21 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             else{v.colour(93,color);v.number(97,width);if(visible(color)&&width>0)out.batches.push_back({DrawBatch::Kind::Line,f.firstIndex,f.indexCount,color,width/2,0,0});}
             for(auto b=firstBatch;b<out.batches.size();++b){out.batches[b].bounds=mesh.bounds[i];out.batches[b].bounded=true;}
         }
+        return out;
+    }
+    if (mesh.kind == 10) {   // floor plans: colour 92, outline 93 with width 97; hidden parts have 91 = 0 (rooms below style zoom 18). An outline lies over its own area.
+        for (const auto& f : mesh.features) {
+            const auto& v = resolve(f);
+            std::uint32_t colour = 0;
+            float width = 0;
+            v.colour(f.rings ? style::kFillColour : style::kCasingColour, colour);
+            v.number(style::kCasingWidth, width);
+            if ((v.has(91) && !v.integer(91)) || !visible(colour) || (!f.rings && !(width > 0))) { ++out.invisible; continue; }
+            DrawBatch b{f.rings ? DrawBatch::Kind::Fill : DrawBatch::Kind::Line, f.firstIndex, f.indexCount, colour, f.rings ? 0.f : width / 2, v.integer(style::kOrder) * 2 + !f.rings, 9};
+            b.floor = f.floor;
+            out.batches.push_back(b);
+        }
+        std::stable_sort(out.batches.begin(), out.batches.end(), [](const DrawBatch& a, const DrawBatch& b) { return a.order < b.order; });
         return out;
     }
     if (mesh.kind == 2) {

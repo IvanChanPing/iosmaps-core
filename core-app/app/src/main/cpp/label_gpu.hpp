@@ -7,6 +7,7 @@
 // Visual: bent road names, horizontal place names, original Apple badges/shields, global collision rejection.
 // Verification: Actions shader/native/platform checks and actual road/place/POI/shield tour screenshots.
 #include "text_engine.hpp"
+#include "indoor.hpp"
 #include "glyph_policy.hpp"
 #include "label_draw.hpp"
 #include "label_slots.hpp"
@@ -59,6 +60,8 @@ public:
     // Places left out of the next layouts: all map icons ("Place Icons" setting; transit signs stay), or the one the selected pin stands for.
     bool setHidden(bool icons,std::uint64_t place){const bool changed=icons!=hideIcons_||place!=hidePlace_;hideIcons_=icons;hidePlace_=place;return changed;}
     bool hideIcons_=false;std::uint64_t hidePlace_=0;
+    void setFloors(const ShownFloors& floors){floors_=floors;}   // indoor maps: names of other floors are left out of the next layouts
+    ShownFloors floors_;
     void setGlobe(const globe::View* view){globeOn_=view!=nullptr;if(view)globeView_=*view;}
     // Terrain-on step 3 (iOS PointLabelFeature::labelPointWithElevationUpdate 0x1b6a59b7c): point labels and pins sample
     // the style-58 chapter-101 elevation raster of the finest drawn detail tile under them. lift = G * sin(pitch), the
@@ -118,7 +121,7 @@ private:
         float anchorX=0,anchorY=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{};RoadEnds ends;std::vector<LabelTap::Badge> badges;std::vector<LayoutQuad> quads;
         std::shared_ptr<const LabelData> text; };
     struct LayoutJob { std::uint64_t frame=0,generation=0;std::vector<Tile> tiles;CameraState camera;bool globeOn=false;globe::View globeView{};
-        std::vector<Elevation> elevation;float elevationLift=0;bool hideIcons=false;std::uint64_t hidePlace=0; };
+        std::vector<Elevation> elevation;float elevationLift=0;bool hideIcons=false;std::uint64_t hidePlace=0;ShownFloors floors; };
     struct LayoutResult { std::uint64_t generation=0;CameraState camera;std::vector<PlannedUnit> units;
         std::vector<std::shared_ptr<GlyphCell>> held;std::size_t pending=0,alternates=0;bool again=false;double ms=0; };   // again: lay out once more, some names wait for the zoom to rest
     // Street names keep their place on the ground (owner 2026-12-24 "Loo at park av"): the last place of every name on screen (world 0..1),

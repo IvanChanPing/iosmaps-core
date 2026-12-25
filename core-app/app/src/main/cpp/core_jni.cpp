@@ -88,6 +88,20 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setNavColours
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setPlaceIcons(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setPlaceIcons(on == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setIndoor(JNIEnv*, jobject, jboolean on) {
+    iosmaps::core::setIndoor(on == JNI_TRUE);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setFloor(JNIEnv*, jobject, jlong place, jint ordinal) {
+    iosmaps::core::setFloor(static_cast<std::uint64_t>(place), ordinal);
+}
+// indoorFloors(): UTF-8 text (core.hpp), or null = no floor button.
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_indoorFloors(JNIEnv* env, jobject) {
+    const std::string s = iosmaps::core::indoorFloors();
+    if (s.empty()) return nullptr;
+    jbyteArray out = env->NewByteArray(static_cast<jsize>(s.size()));
+    if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(s.size()), reinterpret_cast<const jbyte*>(s.data()));
+    return out;
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setExactGlobe(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setExactGlobe(on == JNI_TRUE);
 }

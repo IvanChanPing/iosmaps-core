@@ -22,6 +22,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.ui.layout.Layout
@@ -553,18 +554,20 @@ fun MainScreen(
             return maxOf(visibleHeight().dp + floatInset + navLift, placeTop)
         }
 
+        // While the floor list is open the other floating buttons are hidden (iOS setNonFloorPickerControlsVisible, default timing 0.25 s).
+        val othersAlpha by animateFloatAsState(if (MapFloors.open) 0f else 1f, tween(250), label = "floorListOthers")
         FloatingControls(
             mapMode = mapMode,
             locationState = locationState,
             onMapModeTap = { modePickerOpen = true; DiagLog.post("map-mode picker open") },
             onLocationTap = onLocationTap,
-            enabled = controlsVisible,
+            enabled = controlsVisible && !MapFloors.open,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .then(controlsVisibility)
                 .padding(end = Provisional.controlTrailingInset)
                 .offset { IntOffset(0, (-(chromeBase() + aboveCard)).roundToPx()) }
-                .graphicsLayer { alpha = 1f - cardProgress(); clip = alpha < 1f },
+                .graphicsLayer { alpha = (1f - cardProgress()) * othersAlpha; clip = alpha < 1f },
         )
 
         // lookAroundButton — white 48-pt circle with binoculars, bottom-left above the card (HomeExtras).
@@ -578,20 +581,30 @@ fun MainScreen(
                 .onGloballyPositioned { onMapLeadingBounds(it.boundsInWindow()) }
                 .padding(start = Verified.controlEdgeInset)
                 .offset { IntOffset(0, (-(chromeBase() + aboveCard)).roundToPx()) }
-                .graphicsLayer { alpha = 1f - cardProgress(); clip = alpha < 1f },
-            enabled = controlsVisible,
+                .graphicsLayer { alpha = (1f - cardProgress()) * othersAlpha; clip = alpha < 1f },
+            enabled = controlsVisible && !MapFloors.open,
         )
         // leadingMapControls — compass + 2D/3D, bottom-LEFT stack above the Look Around button (REA order).
         LeadingMapControls(
             Decided.controlButton,
             pitchAllowed = true, // 2D/3D (buildings) button in both layouts
-            enabled = controlsVisible,
+            enabled = controlsVisible && !MapFloors.open,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .then(controlsVisibility)
                 .padding(start = Verified.controlEdgeInset)
                 .offset { IntOffset(0, (-(chromeBase() + aboveCard + ExtrasProvisional.lookAroundButton + ChromeProvisional.stackGap)).roundToPx()) }
-                .graphicsLayer { alpha = 1f - cardProgress(); clip = alpha < 1f },
+                .graphicsLayer { alpha = (1f - cardProgress()) * othersAlpha; clip = alpha < 1f },
+        )
+        // floorList — opened from the floor button: x circle + list of floors in the place of the leading buttons (MapFloors.kt).
+        FloorList(
+            Decided.controlButton,
+            Modifier
+                .align(Alignment.BottomStart)
+                .then(controlsVisibility)
+                .padding(start = Verified.controlEdgeInset)
+                .offset { IntOffset(0, (-(chromeBase() + aboveCard)).roundToPx()) }
+                .graphicsLayer { alpha = 1f - cardProgress() },
         )
         // searchHerePill / recenterPill — white capsules centred just above the card.
         Column(

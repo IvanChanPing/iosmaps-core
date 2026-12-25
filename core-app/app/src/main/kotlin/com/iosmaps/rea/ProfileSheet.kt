@@ -293,6 +293,9 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         // placeIconsRow — green switch: the round place icons and their names on the map (shops, stations, parks).
         SwitchRow("Place Icons", MapDisplay.placeIcons) { MapDisplay.setPlaceIcons(ctx, it) }
         RowDivider()
+        // indoorMapsRow — green switch: floor plans of airports, malls and stations with the floor button.
+        SwitchRow("Indoor maps", MapDisplay.indoor) { MapDisplay.setIndoor(ctx, it) }
+        RowDivider()
         // newLandPositionRow — green switch: off puts the land of the far zoomed-out globe back where it was before.
         SwitchRow("New land position", MapDisplay.exactGlobe) { MapDisplay.setExactGlobe(ctx, it) }
         RowDivider()

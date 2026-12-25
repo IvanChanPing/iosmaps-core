@@ -43,6 +43,11 @@ void trimMemory(int level);
 void setMarkingsVisible(bool visible);
 void setExactGlobe(bool on);               // "New land position": off = the big pieces of the globe as they were before 2026-12-25
 void setBuildingLines(bool on);            // outlines around flat buildings, off = as on the iPhone
+// Indoor maps (indoor.hpp). indoorFloors: "place\tshown ordinal\n", then per floor, highest first, "ordinal\tshort name\tname\n" for the place in the middle of
+// the map; empty = no floor button. setFloor: every building of the place shows that floor from now on. Any thread.
+void setIndoor(bool on);
+std::string indoorFloors();
+void setFloor(std::uint64_t venue, int ordinal);
 void setPlaceIcons(bool on);               // the map's own place icons with their names
 void setPinnedPlace(std::uint64_t place);  // Apple place id whose map icon hides under the selected pin, 0 = none
 // The blue location dot (puck.hpp): where the user is and how sure that is, which way the phone points (accuracy < 0 = unknown), off.

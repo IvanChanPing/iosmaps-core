@@ -62,6 +62,12 @@ object NativeCore {
     external fun setBuildingLines(on: Boolean)
     /** "New land position": false = the big pieces of the far zoomed-out globe as they were before 2026-12-25. */
     external fun setExactGlobe(on: Boolean)
+    /** Indoor maps of airports, malls and stations (Preferences > Map > "Indoor maps"). */
+    external fun setIndoor(on: Boolean)
+    /** UTF-8 "place\tshown floor\n", then per floor, highest first, "ordinal\tshort name\tname\n"; null = no floor button (MapFloors.kt). */
+    external fun indoorFloors(): ByteArray?
+    /** Every building of the place shows this floor from now on. */
+    external fun setFloor(place: Long, ordinal: Int)
     /** Apple place id whose map icon hides because the selected pin stands there; 0 = none. */
     external fun setPinnedPlace(place: Long)
     /** Persisted45degree oblique view; retained geometry, labels and native input share the same camera. */

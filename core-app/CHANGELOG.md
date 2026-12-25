@@ -10,6 +10,7 @@ projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 - 2026-12-25 16:15 — Tapping a place on the map keeps the zoom you have
 - 2026-12-25 15:45 — Less work for every picture of the map: roads and areas that are not on the screen are left out before anything is prepared for them
 - 2026-12-25 15:16 — Zooming in and out costs the phone less: names it has just worked out are kept for a while instead of being worked out again at every zoom step
+- 2026-12-25 15:55 — Indoor maps: zoom in on an airport, mall or station to see its floor plan with shops, gates and rooms, as on the iPhone. A round floor button (L3) appears on the left; tap it and pick another floor. Can be turned off in Preferences > Map > Indoor maps. Not shown together with standing 3D buildings yet
 - 2026-12-25 15:06 — Streets are back on a turned map near special buildings like the Chrysler Building or Grand Central; build 178 left them out there
 - 2026-12-25 14:58 — Things on the map fade in and out instead of popping: saved places and trip pins (the selected pin keeps its own pop-up and swing), route lines, your location, station dots, traffic icons, road markings and building outlines
 - 2026-12-25 14:58 — Switching the transit map on and off changes the colours softly instead of all at once, and starting a trip no longer flashes a piece of street in the wrong colour

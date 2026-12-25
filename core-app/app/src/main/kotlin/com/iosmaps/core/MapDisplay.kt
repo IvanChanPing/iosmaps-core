@@ -34,6 +34,14 @@ object MapDisplay {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("buildingLines", on).apply()
         NativeCore.setBuildingLines(on)
     }
+    /** "Indoor maps" (owner 2026-12-25): floor plans with the floor button, zoomed in on airports, malls and stations. Prefs key "indoor". */
+    var indoor by mutableStateOf(true); private set
+    fun restoreIndoor(on: Boolean) { indoor = on; NativeCore.setIndoor(on) }
+    fun setIndoor(ctx: Context, on: Boolean) {
+        indoor = on
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("indoor", on).apply()
+        NativeCore.setIndoor(on)
+    }
     /** "New land position" (owner 2026-12-25): far zoomed out the land stays in place while zooming; off = as it was before. Prefs key "exactGlobe". */
     var exactGlobe by mutableStateOf(true); private set
     fun restoreExactGlobe(on: Boolean) { exactGlobe = on; NativeCore.setExactGlobe(on) }
