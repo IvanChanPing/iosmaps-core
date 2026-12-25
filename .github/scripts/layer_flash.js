@@ -9,6 +9,7 @@ let unmaps = 0;
 let renderStyle = null;
 let updates = [];
 const attached = new Set();
+const callSites = new Set();
 function ours(address) {
     // Every hook filters the original caller to this app's loaded core module.
     return core !== null && address.compare(core.base) >= 0 && address.compare(core.base.add(core.size)) < 0;
@@ -26,10 +27,24 @@ function hook(name, address) {
         Interceptor.attach(address, {onEnter(args) {
             if (!ours(this.returnAddress) || args[3].toUInt32() !== 0 || args[4].toUInt32() !== 128) return;
             pushes++;
+            // Correlate each original rendering call site with its native stack
+            // once, before the per-frame row limit. Accurate unwinding uses the
+            // original context; retain unresolved addresses without guessing.
+            // The public capture artifact records these alongside frame rows.
+            const caller = this.returnAddress.sub(core.base).toString();
+            if (!callSites.has(caller)) {
+                callSites.add(caller);
+                send({event: 'callsite', caller, time: Date.now(), frames:
+                    Thread.backtrace(this.context, Backtracer.ACCURATE).map(address => ({
+                        address: address.toString(),
+                        coreOffset: ours(address) ? address.sub(core.base).toString() : null,
+                        symbol: DebugSymbol.fromAddress(address).toString()
+                    }))});
+            }
             if (rows.size >= 128) return;
             const p = args[5];
             const values = [32, 36, 40, 44, 56, 60, 112, 116].map(n => p.add(n).readFloat());
-            const layout = args[1].toString(), caller = this.returnAddress.sub(core.base).toString();
+            const layout = args[1].toString();
             const k = layout + ':' + caller + ':' + values.join(',');
             const prior = rows.get(k);
             if (prior) prior.count++;
