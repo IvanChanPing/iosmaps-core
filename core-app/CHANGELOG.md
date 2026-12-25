@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-26 01:30 — Offline Maps moves like on the iPhone now: when you choose a place the page drops in from the top into the small panel, the map switches to the place and the frame closes in; Cancel and Download bring the page back up out of the panel. Also: the panel shows the size of the whole map, the last lines no longer lie under Android's buttons, and letters and signs look closer to Apple's. On mobile data the Downloads setting is there before the first map, so you can allow cellular.
 - 2026-12-26 01:00 — Offline Maps: larger areas now finish downloading. Before, a map with a big list of places (for example a whole New York county) stayed at "Download paused" for good. Tap the arrow on a paused map and it goes on with what is missing.
 - 2026-12-26 01:15 — Offline Maps: the app no longer has a size limit of its own. You can download any area that Apple's server offers.
 - 2026-12-26 00:20 — The map follows your finger more closely: every touch reaches the map at once, and finished pictures no longer wait in line before they are shown.

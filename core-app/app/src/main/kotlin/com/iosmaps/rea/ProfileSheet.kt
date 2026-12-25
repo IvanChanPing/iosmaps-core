@@ -154,9 +154,8 @@ internal fun ProfileSheet(onDismiss: () -> Unit) {
     val backToMain: () -> Unit = {
         scope.launch { pageAnim.animateTo(0f, tween(LiveTune.profileCloseMs, easing = ProfileExitEase)); page = null }
     }
-    val aside = OfflineMaps.aside
-    LaunchedEffect(aside) { if (aside) sheet.snapTo(0f) else sheet.animateTo(1f, tween(LiveTune.profileOpenMs, easing = ProfileEnterEase)) }
-    if (aside) return   // the crop frame of Offline Maps lies over the map; the sheet rises again afterwards
+    LaunchedEffect(Unit) { sheet.animateTo(1f, tween(LiveTune.profileOpenMs, easing = ProfileEnterEase)) }
+    val up = { if (OfflineMaps.aside) 0f else sheet.value }   // away at once while the crop frame of Offline Maps is up, and back at once behind the page that covers it again
     Dialog(onDismissRequest = { if (page != null) backToMain() else close() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -165,9 +164,9 @@ internal fun ProfileSheet(onDismiss: () -> Unit) {
         }
         LaunchedEffect(window) { if (window == null) DiagLog.post("profile sheet: dialog window not found, platform dim/animation kept") }
         Box(Modifier.fillMaxSize()
-            .drawBehind { drawRect(Color.Black, alpha = (LiveTune.profileDimAlpha * sheet.value).coerceIn(0f, 1f)) }
+            .drawBehind { drawRect(Color.Black, alpha = (LiveTune.profileDimAlpha * up()).coerceIn(0f, 1f)) }
             .clickable(interactionSource = null, indication = null, onClick = close), contentAlignment = Alignment.BottomCenter) {
-            Column(Modifier.graphicsLayer { translationY = (1f - sheet.value) * (size.height + 40.dp.toPx()) }
+            Column(Modifier.graphicsLayer { translationY = (1f - up()) * (size.height + 40.dp.toPx()) }
                 .navigationBarsPadding().padding(horizontal = 10.dp, vertical = 10.dp).fillMaxWidth()
                 .heightIn(max = 640.dp).clip(RoundedCornerShape(LiveTune.profileSheetCornerDp.dp)).background(MapsAppearance.panel)
                 .clickable(interactionSource = null, indication = null) {} // taps inside do not close
@@ -236,7 +235,7 @@ private fun ColumnScope.MainPage(ctx: Context, open: (ProfilePage) -> Unit) {
             "Reports", "") { open(ProfilePage.Reports) }
         RowDivider()
         ProfileRow(Color(0xFF8E8E93), { Image(painterResource(R.drawable.sf_cloud_fill), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(Color.White)) },
-            "Offline Maps", OfflineMaps.areas.size.takeIf { it > 0 }?.toString() ?: "Download") { OfflineMaps.openPages() }
+            "Offline Maps", OfflineMaps.areas.size.takeIf { it > 0 }?.toString() ?: "Download") { OfflineMaps.openPages(fromProfile = true) }
         RowDivider()
         ProfileRow(Color(0xFF8E8E93), { Image(painterResource(R.drawable.sf_line_3_horizontal), null, Modifier.size(15.dp), colorFilter = ColorFilter.tint(Color.White)) },
             "Preferences", modeName(RoutePrefs.defaultMode)) { open(ProfilePage.Preferences) }

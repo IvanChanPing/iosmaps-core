@@ -3,6 +3,12 @@ package com.iosmaps.rea
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -20,13 +26,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
@@ -51,7 +60,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,10 +70,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -76,28 +88,39 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import com.iosmaps.core.NativeCore
 import com.iosmaps.core.R
+import com.iosmaps.core.SfProTracking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -113,13 +136,13 @@ import kotlin.math.cos
  * - Search page over it (06, 11): "Current Location", or cities and street addresses while typing. Apple finds only cities there; an address
  *   zooms to its place and opens the frame: OWNER 2026-12-25, wanted.
  * - Map page (15): picture with "Resize", name, size, "Rename", when it was updated, "Delete Map" (asks, 25).
- * A page rises from below, the one behind it shrinks and darkens. Lengths are OURS: the films lost too many pictures at normal speed to measure them.
- * The frame over the map is OfflineAreaPicker.kt, the data OfflineMaps.kt. Logs "offline ...". Status 2026-12-25: not seen on a phone yet.
+ * A page rises from below, the one behind it shrinks and darkens. The ways are measured in the films, the lengths come from Slow Animations (ten times
+ * slower, times uneven), about half a second. The frame over the map and its panel are OfflineAreaPicker.kt, the data OfflineMaps.kt. Logs "offline ...".
+ * Status 2026-12-25: driven by hand in the GitHub emulator (build 208); the movements were rebuilt after the owner's "U wron ani" and not seen since.
  */
-private val Rise = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
-private val Fall = CubicBezierEasing(0.3f, 0f, 0.6f, 1f)
-private const val RISE_MS = 480
-private const val FALL_MS = 340
+internal val Rise = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)   // pages open AND close fast first and slow at the end (films 05, 07, 16)
+private const val RISE_MS = 500
+private const val FALL_MS = 420
 
 /** Colours measured in the stills by day; the dark ones follow the app's own dark sheets. */
 internal object OfflineLook {
@@ -135,56 +158,123 @@ internal object OfflineLook {
 @Composable
 internal fun OfflineText(text: String, size: Float, color: Color = OfflineLook.ink, weight: FontWeight = FontWeight.Normal, modifier: Modifier = Modifier,
                          lines: Int = 1, align: TextAlign = TextAlign.Unspecified) =
-    BasicText(text, modifier, maxLines = lines, overflow = TextOverflow.Ellipsis,
-        style = TextStyle(fontFamily = MapsTypography.family, fontSize = size.sp, fontWeight = weight, color = color, textAlign = align))
+    BasicText(text, modifier, maxLines = lines, overflow = TextOverflow.Ellipsis, style = offlineStyle(size, color, weight).copy(textAlign = align))
+
+/** Apple's system font with the weights of these pages, Apple's letter spacing for the size, and lines about 1.3 times the letters. */
+@OptIn(ExperimentalTextApi::class)
+private val OfflineFont = FontFamily(listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map {
+    Font(R.font.sf_ui_original, it, variationSettings = FontVariation.Settings(FontVariation.weight(it.weight), FontVariation.Setting("opsz", 17f)))
+})
+internal fun offlineStyle(size: Float, color: Color, weight: FontWeight = FontWeight.Normal) = TextStyle(fontFamily = OfflineFont, fontSize = size.sp, fontWeight = weight,
+    color = color, letterSpacing = SfProTracking.em(size).em, lineHeight = (size * 1.3f).sp)
 
 private sealed interface Ask { val area: OfflineMaps.Area
     class Rename(override val area: OfflineMaps.Area) : Ask
     class Delete(override val area: OfflineMaps.Area) : Ask
 }
 
-/** Beside the frame in MainActivity. It waits two pictures before it comes up, so it lies over the profile sheet when both come back after the frame. */
+internal fun mix(a: Float, b: Float, part: Float) = a + (b - a) * part
+
+/** The movement when a place is chosen, in parts of the screen height, measured in Apple's film 12 (2026-12-25): the page starts above the screen and
+ *  its rectangle runs to the panel's, both along one curve. The panel itself starts a little under the lower edge. */
+private const val DROP_FROM = -0.855f
+private const val DROP_HEIGHT = 0.98f
+private const val PANEL_FROM = 1.04f
+
+/**
+ * One window for everything, so pages and panel can pass over each other as on the iPhone (films 08, 09, 12, 13, 27, 28):
+ * - a place or "Resize" chosen: the map is free at once; the page gets round lower corners, drops in from the TOP, shrinks and ends inside the panel,
+ *   which rises from below over it. Then the map is cut to the place and the frame closes in from the screen's edges.
+ * - Cancel, Download: the map is cut back to where it was, the page rises out of the panel and the panel sinks over it (after Download: the list, fading in).
+ */
 @Composable
 internal fun OfflinePages() {
     val maps = OfflineMaps
-    val wanted = maps.pages.isNotEmpty() && !maps.picking
-    var up by remember { mutableStateOf(false) }
-    LaunchedEffect(wanted) { up = false; if (wanted) { withFrameNanos {}; withFrameNanos {}; up = true } }
-    if (!wanted || !up) return
+    if (maps.pages.isEmpty()) return
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
     val all = remember { Animatable(0f) }                                   // 0 = below the screen, 1 = in place
     val over = remember { Animatable(if (maps.pages.size > 1) 1f else 0f) }   // the second page over the list
-    var leaving by remember { mutableStateOf(false) }
+    val away = remember { Animatable(0f) }                                  // 0 = pages in place, 1 = the panel in place
+    var into by remember { mutableStateOf(true) }                           // direction of [away]: into the panel, or up out of it
+    var fade by remember { mutableStateOf(false) }
+    var framed by remember { mutableStateOf(false) }                        // the frame is up, the map under it is free
+    var crop by remember { mutableStateOf<OfflineMaps.Pick?>(null) }        // stays until the panel is gone
+    val frame = remember { CropFrame() }
+    val before = remember { arrayOfNulls<DoubleArray>(1) }                  // where the map was
+    var moving by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf<Ask?>(null) }
     val open = remember { arrayOfNulls<OfflineMaps.Area>(1) }   // stays on its page while that slides away after Delete
+    val dim = if (maps.overProfile && !maps.aside) 0f else 1f   // the profile sheet darkens the map itself; both change in the same moment, so the map goes from dark to bright once
     LaunchedEffect(Unit) { maps.refresh(); all.animateTo(1f, tween(RISE_MS, easing = Rise)) }
-    LaunchedEffect(maps.pages.size) { if (maps.pages.size > 1) over.animateTo(1f, tween(RISE_MS, easing = Rise)) }
-    fun away(then: () -> Unit) { if (!leaving) { leaving = true; scope.launch { all.animateTo(0f, tween(FALL_MS, easing = Fall)); then() } } }
+    LaunchedEffect(maps.pages.size) { if (maps.pages.size > 1) over.animateTo(1f, tween(RISE_MS, easing = Rise)) else over.snapTo(0f) }
     fun back() {
-        if (leaving) return
-        if (maps.pages.size > 1) { leaving = true; scope.launch { over.animateTo(0f, tween(FALL_MS, easing = Fall)); maps.closePage(); leaving = false } }
-        else away { maps.closePage() }
+        if (moving) return
+        moving = true
+        scope.launch {
+            if (maps.pages.size > 1) over.animateTo(0f, tween(FALL_MS, easing = Rise)) else all.animateTo(0f, tween(FALL_MS, easing = Rise))
+            maps.closePage(); moving = false
+        }
     }
-    val choose: (OfflineMaps.Pick) -> Unit = { p -> maps.stepAside(); away { maps.startPicking(p) } }
-    Dialog(onDismissRequest = { if (ask != null) ask = null else back() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    fun putBack() { before[0]?.let { NativeCore.flyTo(it[1], it[2], it[3], it[4], it[5], 0.0) }; before[0] = null }
+    /** Up out of the panel again. */
+    fun rise(fading: Boolean) {
+        moving = true; framed = false; into = false; fade = fading
+        scope.launch { away.animateTo(0f, tween(RISE_MS, easing = Rise)); crop = null; maps.arrived(); moving = false }
+    }
+    fun cancel() { if (!moving) { maps.stopPicking(); putBack(); rise(false) } }
+    Dialog(onDismissRequest = { if (ask != null) ask = null else if (crop != null) cancel() else back() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { window?.run { setDimAmount(0f); clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setWindowAnimations(0) } }
-        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = (LiveTune.profileDimAlpha * all.value).coerceIn(0f, 1f)) }) {
-            Box(Modifier.fillMaxSize().graphicsLayer { translationY = (1f - all.value) * size.height }) {
+        val keyboard = LocalSoftwareKeyboardController.current; val focus = LocalFocusManager.current; val density = LocalDensity.current
+        val rest = WindowInsets.statusBars.getTop(density) + with(density) { 10.dp.toPx() }            // top of a page in place
+        val low = WindowInsets.navigationBars.getBottom(density) + with(density) { (8.dp + PANEL_HIGH).toPx() }   // from the lower edge to the panel's top
+        val choose: (OfflineMaps.Pick) -> Unit = { p ->
+            if (!moving) {
+                moving = true; into = true; keyboard?.hide(); focus.clearFocus()
+                before[0] = NativeCore.mapCamera().takeIf { it.size > 5 && it[0] != 0.0 }
+                crop = p; maps.startPicking(p)
+                scope.launch { away.snapTo(0f); away.animateTo(1f, tween(RISE_MS, easing = Rise)); framed = true; moving = false }
+            }
+        }
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = (LiveTune.profileDimAlpha * dim * all.value * (1f - 1.4f * away.value)).coerceIn(0f, 1f)) }) {
+            crop?.let { OfflineFrame(it, frame, framed) }
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                val p = away.value
+                translationY = (1f - all.value) * size.height + when { framed -> 2 * size.height; into || p == 0f -> 0f; else -> p * (size.height - low - rest) }
+                alpha = if (fade && !into) ((1f - p) / 0.4f).coerceIn(0f, 1f) else 1f
+            }) {
                 Sheet(Modifier.graphicsLayer {
                     val s = 1f - 0.08f * over.value
                     scaleX = s; scaleY = s; transformOrigin = TransformOrigin(0.5f, 0f); translationY = -10.dp.toPx() * over.value
+                    alpha = if (into && away.value > 0f) 0f else 1f
                 }, shade = { 0.12f * over.value }) { ListPage(ctx, ::back) { ask = it } }
                 maps.pages.getOrNull(1)?.let { page ->
-                    Sheet(Modifier.graphicsLayer { translationY = (1f - over.value) * size.height }) {
+                    Sheet(Modifier.graphicsLayer {
+                        val p = away.value
+                        if (into && p > 0f) {
+                            val screen = size.height + rest
+                            translationY = mix(DROP_FROM * screen, screen - low, p) - rest
+                            shape = LowerCut(mix(DROP_HEIGHT * screen, low, p), 38.dp.toPx()); clip = true
+                            alpha = 1f - ((p - 0.93f) / 0.07f).coerceIn(0f, 1f)
+                        } else translationY = (1f - over.value) * size.height
+                    }) {
                         if (page == OfflineMaps.Page.Search) SearchPage(ctx, ::back, choose)
                         else (maps.areas.firstOrNull { it.number == maps.shown }?.also { open[0] = it } ?: open[0])?.let { MapPage(ctx, it, ::back, choose) { a -> ask = a } }
                     }
                 }
             }
+            if (crop != null) OfflinePanel(framed, Modifier.align(Alignment.BottomCenter).graphicsLayer { translationY = (1f - away.value) * ((PANEL_FROM - 1f) * 874.dp.toPx() + low) }, ::cancel) { o ->
+                if (!moving && maps.download(ctx, o, frame.pixels()) { putBack() }) rise(true)
+            }
             ask?.let { q -> AskBox(ctx, q, { ask = null }) { if (maps.pages.size > 1) back() } }
         }
     }
+}
+
+/** Cuts a page off [height] pixels under its top, with round corners there and at the top. */
+private class LowerCut(private val height: Float, private val corner: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
+        Outline.Rounded(RoundRect(0f, 0f, size.width, height.coerceIn(1f, size.height), CornerRadius(minOf(corner, height / 2))))
 }
 
 /** sheet — page with round upper corners that starts just under the clock; [shade] darkens it while another page lies over it. */
@@ -244,31 +334,39 @@ private fun ColumnScope.ListPage(ctx: Context, close: () -> Unit, ask: (Ask) -> 
         OfflineText("Offline Maps", 30f, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
         CloseCircle(onClick = close)
     }
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp)) {
-        if (maps.areas.isEmpty() && running == null) {
+    Column(Modifier.weight(1f).navigationBarsPadding().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp)) {
+        // After the last map is deleted the rows and settings fade into the empty page (film 43).
+        val none = maps.areas.isEmpty() && running == null; val slow = if (none) 300 else 0   // the first map is there at once (film 13)
+        val metered = remember { maps.metered(ctx) }
+        Crossfade(none, Modifier.fillMaxWidth().animateContentSize(tween(slow, easing = Rise)), tween(slow), label = "list") { empty -> if (empty) {
             // emptyState — grey cloud with a stroke through it, "No Offline Maps" and a grey explanation of three lines.
             Column(Modifier.fillMaxWidth().padding(top = 32.dp, bottom = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(68.dp, 56.dp), contentAlignment = Alignment.Center) {
-                    Image(painterResource(R.drawable.sf_cloud_fill), null, Modifier.size(58.dp), colorFilter = ColorFilter.tint(OfflineLook.grey))
-                    val page = OfflineLook.page; val grey = OfflineLook.grey
-                    Canvas(Modifier.size(58.dp)) {
-                        drawLine(page, Offset(size.width * .14f, size.height * .1f), Offset(size.width * .88f, size.height * .9f), 9.dp.toPx())
-                        drawLine(grey, Offset(size.width * .14f, size.height * .1f), Offset(size.width * .88f, size.height * .9f), 3.5.dp.toPx(), StrokeCap.Round)
+                Canvas(Modifier.padding(vertical = 4.dp).size(62.dp, 50.dp)) {   // Apple's sign: the outline of a cloud, crossed out
+                    val u = size.width / 62; val grey = OfflineLook.grey; val line = Stroke(4 * u)
+                    val cloud = Path().apply {   // three round heads on a flat foot
+                        moveTo(14 * u, 43 * u)
+                        cubicTo(6.5f * u, 43 * u, 2 * u, 38 * u, 2 * u, 32 * u); cubicTo(2 * u, 26 * u, 6 * u, 21.5f * u, 12 * u, 20.5f * u)
+                        cubicTo(12.5f * u, 15.5f * u, 17 * u, 12.5f * u, 21.5f * u, 13.5f * u); cubicTo(24.5f * u, 6.5f * u, 30 * u, 3 * u, 36.5f * u, 3 * u)
+                        cubicTo(46 * u, 3 * u, 52.5f * u, 10 * u, 52.5f * u, 20 * u); cubicTo(57.5f * u, 21.5f * u, 60 * u, 26 * u, 60 * u, 31 * u)
+                        cubicTo(60 * u, 38 * u, 55 * u, 43 * u, 48 * u, 43 * u); this.close()   // "this.": a bare close() is the page's own close action and shut the page (seen 2026-12-25)
                     }
+                    drawPath(cloud, grey, style = line)
+                    drawLine(OfflineLook.page, Offset(9 * u, 4 * u), Offset(54 * u, 49 * u), 11 * u)
+                    drawLine(grey, Offset(9 * u, 6 * u), Offset(52 * u, 48 * u), 4 * u, StrokeCap.Round)
                 }
                 OfflineText("No Offline Maps", 22f, weight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-                OfflineText("Search for places and get driving, biking, walking and transit directions without an internet connection.", 16f, OfflineLook.grey,
+                OfflineText("Search for places and get driving, biking, walking and transit directions without an internet connection.", 17f, OfflineLook.grey,
                     modifier = Modifier.padding(horizontal = 40.dp, vertical = 2.dp), lines = 5, align = TextAlign.Center)
             }
         } else {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 16.dp).clip(RoundedCornerShape(26.dp))) {
                 maps.areas.forEachIndexed { i, a -> AreaRow(ctx, a, i > 0, running, ask) }
             }
-            Spacer(Modifier.height(16.dp))
-        }
+        } }
         WideButton("Download New Map", OfflineLook.blue, running == null) { maps.openSearch() }
         maps.message?.let { OfflineText(it, 15f, OfflineLook.grey, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), lines = 4) }
-        if (maps.areas.isNotEmpty() || running != null) Settings(ctx)
+        // Without a map Apple shows no settings; on mobile data they are here all the same, else "allow cellular" could not be reached.
+        AnimatedVisibility(!none || metered, enter = EnterTransition.None, exit = fadeOut(tween(300)) + shrinkVertically(tween(300))) { Column { Settings(ctx) } }
         OfflineText("Keep the app open while a map downloads. Satellite, directions and street addresses still need internet.", 13f, OfflineLook.grey,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), lines = 4)
     }
@@ -457,7 +555,12 @@ private fun ColumnScope.SearchPage(ctx: Context, close: () -> Unit, choose: (Off
             android.location.Geocoder(ctx, java.util.Locale.getDefault()).getFromLocation(it.first, it.second, 1)?.firstOrNull()?.let { a -> a.locality ?: a.subAdminArea ?: a.adminArea }
         } catch (e: java.io.IOException) { DiagLog.post("offline town failed ${e.javaClass.simpleName}"); null } } }
     }
-    LaunchedEffect(Unit) { delay(RISE_MS.toLong()); runCatching { focus.requestFocus() } }
+    val opened = remember { booleanArrayOf(false) }
+    LaunchedEffect(OfflineMaps.aside) {   // the keyboard comes when the page has opened, and again after Cancel (film 09)
+        if (OfflineMaps.aside) return@LaunchedEffect
+        if (!opened[0]) { opened[0] = true; delay(RISE_MS.toLong()) }
+        runCatching { focus.requestFocus() }
+    }
     LaunchedEffect(text) {
         note = null
         val q = text.trim()
@@ -492,13 +595,13 @@ private fun ColumnScope.SearchPage(ctx: Context, close: () -> Unit, choose: (Off
         Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
             if (text.isEmpty()) OfflineText("Search city or address", 17f, OfflineLook.grey)
             BasicTextField(text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus), singleLine = true, cursorBrush = SolidColor(OfflineLook.blue),
-                textStyle = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = OfflineLook.ink),
+                textStyle = offlineStyle(17f, OfflineLook.ink),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { enter() }))
         }
         if (text.isNotEmpty()) Box(Modifier.size(20.dp).clip(CircleShape).background(OfflineLook.grey).clickable(role = Role.Button, onClickLabel = "Clear text") { text = "" },
             contentAlignment = Alignment.Center) { Image(painterResource(R.drawable.sf_xmark), "Clear text", Modifier.size(8.dp), colorFilter = ColorFilter.tint(OfflineLook.box)) }
     }
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding()) {
+    Column(Modifier.weight(1f).navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
         if (busy) OfflineText("Searching…", 17f, OfflineLook.grey, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
         note?.let { OfflineText(it, 17f, OfflineLook.grey, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp), lines = 3) }
         if (text.isBlank()) here?.let { at ->
@@ -516,7 +619,7 @@ private fun ColumnScope.SearchPage(ctx: Context, close: () -> Unit, choose: (Off
                 }
             }
         }
-        list.forEachIndexed { i, e -> if (i > 0) Line(58.dp); SearchRow(R.drawable.sf_magnifyingglass, e.main, e.extra, false) { take(e) } }
+        list.forEachIndexed { i, e -> if (i > 0) Line(); SearchRow(R.drawable.sf_magnifyingglass, e.main, e.extra, false) { take(e) } }
     }
 }
 
@@ -540,7 +643,7 @@ private fun SearchRow(sign: Int, main: String, extra: String?, arrow: Boolean, o
 private fun ColumnScope.MapPage(ctx: Context, a: OfflineMaps.Area, close: () -> Unit, choose: (OfflineMaps.Pick) -> Unit, ask: (Ask) -> Unit) {
     val free = OfflineMaps.progress == null
     Row(Modifier.fillMaxWidth().padding(end = 16.dp, top = 16.dp), horizontalArrangement = Arrangement.End) { CloseCircle(onClick = close) }
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+    Column(Modifier.weight(1f).navigationBarsPadding().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Box {
             AreaImage(ctx, a, 288.dp, 256.dp, 14.dp)
@@ -600,13 +703,13 @@ private fun AskBox(ctx: Context, q: Ask, gone: () -> Unit, deleted: () -> Unit) 
     fun save() { if (name.text.isNotBlank()) shut { OfflineMaps.rename(q.area, name.text) } }
     Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = 0.2f * show.value) }.clickable(interactionSource = null, indication = null) {}.imePadding(), contentAlignment = Alignment.Center) {
         Column(Modifier.graphicsLayer { alpha = show.value; val s = if (out) 1f else 1f + 0.1f * (1f - show.value); scaleX = s; scaleY = s }
-            .width(320.dp).shadow(20.dp, RoundedCornerShape(34.dp)).clip(RoundedCornerShape(34.dp)).background(if (MapsAppearance.night) Color(0xF52C2C2E) else Color(0xF5F4F6F8))
+            .width(320.dp).shadow(20.dp, RoundedCornerShape(34.dp)).clip(RoundedCornerShape(34.dp)).background(if (MapsAppearance.night) Color(0xFF2C2C2E) else Color(0xFFF2F4F6))
             .padding(16.dp)) {
             if (q is Ask.Rename) {
                 OfflineText("Rename Offline Map", 17f, weight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 16.dp), align = TextAlign.Center)
                 Row(Modifier.fillMaxWidth().height(46.dp).clip(CircleShape).background(Color(0x33787880)).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(name, { name = it }, Modifier.weight(1f).focusRequester(focus), singleLine = true, cursorBrush = SolidColor(OfflineLook.blue),
-                        textStyle = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, color = OfflineLook.ink),
+                        textStyle = offlineStyle(17f, OfflineLook.ink),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }))
                     if (name.text.isNotEmpty()) Box(Modifier.size(20.dp).clip(CircleShape).background(OfflineLook.grey).clickable(role = Role.Button) { name = TextFieldValue("") }, contentAlignment = Alignment.Center) {
                         Image(painterResource(R.drawable.sf_xmark), "Clear text", Modifier.size(8.dp), colorFilter = ColorFilter.tint(OfflineLook.box))
@@ -633,7 +736,7 @@ private fun AskButton(text: String, fill: Color, ink: Color, modifier: Modifier,
 /** usingOfflineLabel — small white capsule at the top middle of the map, "Using Offline Maps ›", while only the saved maps are used; opens the list page. */
 @Composable
 internal fun UsingOfflineLabel(modifier: Modifier) {
-    if (!OfflineMaps.usingOffline || OfflineMaps.picking) return
+    if (!OfflineMaps.usingOffline || OfflineMaps.aside) return
     Row(modifier.statusBarsPadding().padding(top = 4.dp).height(32.dp).shadow(4.dp, CircleShape, ambientColor = Color(0x33000000), spotColor = Color(0x33000000)).clip(CircleShape)
         .background(if (MapsAppearance.night) Color(0xE62C2C2E) else Color(0xE6FFFFFF)).clickable(role = Role.Button) { OfflineMaps.openPages() }.padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
