@@ -1,0 +1,61 @@
+# Diagnostic-only: install the exact published APK and retain real Android frames.
+name: Layer reload flash on Android
+on:
+  push:
+    branches: [codex/layer-reload-frida-20261225]
+    paths: [.github/workflows/layer-flash.yml, .github/scripts/layer_flash.py, .github/scripts/layer_flash.js]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Fetch published app and matching Frida
+        run: |
+          set -euo pipefail
+          mkdir -p capture
+          curl -fL https://github.com/IvanChanPing/iosmaps-core/releases/download/build-186-57c4d68/iosmaps-core.apk -o iosmaps-core.apk
+          curl -fL https://github.com/IvanChanPing/iosmaps-core/releases/download/build-186-57c4d68/iosmaps-core.apk.sha256 -o capture/apk.sha256
+          sha256sum -c capture/apk.sha256
+          unzip -l iosmaps-core.apk | tee capture/apk-files.txt
+          grep 'lib/x86_64/libiosmapscore.so' capture/apk-files.txt
+          python3 -m pip install 'frida==17.31.1'
+          curl -fL https://github.com/frida/frida/releases/download/17.31.1/frida-server-17.31.1-android-x86_64.xz -o "$RUNNER_TEMP/frida.xz"
+          xz -dc "$RUNNER_TEMP/frida.xz" > "$RUNNER_TEMP/frida-server"
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle --timeout=30
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Record actual map with and without observation
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7_pro
+          ram-size: 3072M
+          disable-animations: false
+          emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim
+          script: |
+            adb root && adb wait-for-device
+            adb shell wm size 720x1280
+            adb install -r iosmaps-core.apk
+            adb push "$RUNNER_TEMP/frida-server" /data/local/tmp/frida-server
+            adb shell chmod 755 /data/local/tmp/frida-server
+            adb shell '/data/local/tmp/frida-server >/data/local/tmp/frida-server.log 2>&1 &'
+            python3 .github/scripts/layer_flash.py
+      - name: Keep the original trace and recordings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: layer-flash-${{ github.run_id }}
+          path: capture/
+          if-no-files-found: warn
+          retention-days: 7
