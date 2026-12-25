@@ -78,16 +78,18 @@ def capture(name):
         # Public Maps URL opens the same camera view for each phase. Pans enter
         # through Android input; zoom links exercise the app's public camera path.
         adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d',
-            "'https://maps.apple.com/frame?center=40.7520,-73.9755&z=16.95&heading=20&pitch=0'",
+            "'https://maps.apple.com/frame?center=40.75141843299743,-73.9874267578125&z=14.9&heading=20&pitch=0'",
             '-n', PACKAGE + '/.MainActivity')
         for step in range(2):
             event(name + '-pan-' + str(step))
             adb('shell', 'input', 'swipe', '480', '320', '180', '320', '1800')
             adb('shell', 'input', 'swipe', '180', '320', '480', '320', '1800')
             event(name + '-zoom-' + str(step))
-            for zoom in ('17.05', '16.95', '17.4', '16.6'):
+            # Centre of the phone's logged source tile 15/9649/12315; cross
+            # adjacent source families in both directions, using the same APK.
+            for zoom in ('15.1', '15.9', '16.1', '16.9', '17.1', '16.1', '15.1', '14.9'):
                 adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d',
-                    "'https://maps.apple.com/frame?center=40.7520,-73.9755&z=" + zoom + "&heading=20&pitch=0'",
+                    "'https://maps.apple.com/frame?center=40.75141843299743,-73.9874267578125&z=" + zoom + "&heading=20&pitch=0'",
                     '-n', PACKAGE + '/.MainActivity')
                 # Read the actual screen between requests; retain evidence while
                 # Android processes this camera transition instead of sleeping.
