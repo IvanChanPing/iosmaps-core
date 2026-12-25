@@ -6,6 +6,11 @@ projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 ## 2026-12-25
 - 2026-12-25 16:35 — Hiking map from Apple's own data: height lines with their heights (brown on rock, green in the woods), shaded mountains and trails. It comes up by itself while a place in one of Apple's hiking areas is open, such as Yosemite, as on the iPhone. To keep it on: Profile > Preferences > Map > Hiking map.
 - 2026-12-25 16:35 — Trails now look as on the iPhone: a thin white line with a soft dark edge and a grey name.
+- 2026-12-25 16:35 — The phone stays cooler while you move the map: names are worked out about ten times a second, as on the iPhone, instead of for every single picture. In between they move and turn with the map
+- 2026-12-25 16:35 — Slow traffic shows on the blue route line in yellow, red and dark red, in the trip overview and while driving
+- 2026-12-25 16:35 — Highway signs are sharper and drawn like the iPhone's small ones; signs like Texas farm roads have their lettering back
+- 2026-12-25 16:35 — In cities on high ground (Las Vegas, Atlanta, Madrid) the 3D view stays on the spot you were looking at, with pins in the right place
+- 2026-12-25 16:35 — On a tilted map, places and live trains further up the screen count as visible
 - 2026-12-25 16:15 — Search shows a place at the right size: about a kilometre around a shop or restaurant, a whole park, a whole city, instead of always zooming in to a few houses
 - 2026-12-25 16:15 — On a turned or tilted map the place you open is in the middle above its card, not pushed to the side
 - 2026-12-25 16:15 — The pin of a place you open waits with its pop-up and swing until its spot is on the screen

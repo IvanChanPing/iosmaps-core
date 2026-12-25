@@ -213,7 +213,9 @@ void VkMarks::releaseImage(int id) { images_.erase(id); }   // its sheet area is
 
 void VkMarks::addLine(std::vector<Vertex>& out, const MarkFrame::Line& line, const MarkFrame&) const {
     const float e = line.halfWidth + (line.fading ? 0.f : 0.5f), soft = line.fading ? 0.f : e;   // geometry reaches 0.5 px past the stroke for the anti-aliased edge
-    const std::uint32_t c = premultiplied(line.argb);
+    std::uint32_t c = premultiplied(line.argb);
+    const bool painted = line.colours.size() * 2 == line.xy.size();
+    const auto cAt = [&](std::size_t pair) { return painted ? premultiplied(line.colours[pair]) : c; };
     const float wu = (kWhite * 0.5f) / kSheet, wv = (kWhite * 0.5f) / kSheet;   // centre of the white block
     // Raised route (line.depth, one per xy pair): each vertex carries its point's depth; z/w is affine in screen space, so
     // the rasterizer's interpolation along a segment is exact. -1 = the ground-ray depth of marks.frag, as before.
@@ -232,12 +234,20 @@ void VkMarks::addLine(std::vector<Vertex>& out, const MarkFrame::Line& line, con
         }
     };
     const auto& p = line.xy;
+    // A line in several colours (slow traffic): the round joins have one colour each and lie under the stretches, or the colours would run into
+    // each other in round steps. See-through lines keep what was drawn first in a pixel, so there the stretches come first.
+    const bool joinsFirst = painted && !line.fading;
+    for (int pass = 0; pass < (painted ? 2 : 1); ++pass)
     for (std::size_t i = 0; i + 1 < p.size(); i += 2) {
+        const bool joins = !painted || (pass == 0) == joinsFirst, stretches = !painted || !joins;
         const float ax = p[i], ay = p[i + 1];
         if (std::isnan(ax) || std::isnan(ay)) continue;
         const float da = dAt(i / 2), sa = sAt(i / 2);
-        disc(ax, ay, da, sa);   // round join / round cap
+        const std::uint32_t ca = cAt(i / 2);
+        c = ca;
+        if (joins) disc(ax, ay, da, sa);   // round join / round cap
         if (i + 3 >= p.size()) break;
+        if (!stretches) continue;
         const float bx = p[i + 2], by = p[i + 3];
         if (std::isnan(bx) || std::isnan(by)) continue;
         const float db = dAt(i / 2 + 1), sb = sAt(i / 2 + 1);
@@ -245,8 +255,9 @@ void VkMarks::addLine(std::vector<Vertex>& out, const MarkFrame::Line& line, con
         if (len < 1e-3f) continue;
         const float nx = -dy / len * e, ny = dx / len * e;
         const float a1 = off(da, sa, ny), a2 = off(da, sa, -ny), b1 = off(db, sb, ny), b2 = off(db, sb, -ny);
-        vert(ax + nx, ay + ny, e, a1); vert(bx + nx, by + ny, e, b1); vert(bx - nx, by - ny, -e, b2);
-        vert(ax + nx, ay + ny, e, a1); vert(bx - nx, by - ny, -e, b2); vert(ax - nx, ay - ny, -e, a2);
+        const std::uint32_t cb = cAt(i / 2 + 1);
+        vert(ax + nx, ay + ny, e, a1); c = cb; vert(bx + nx, by + ny, e, b1); vert(bx - nx, by - ny, -e, b2);
+        c = ca; vert(ax + nx, ay + ny, e, a1); c = cb; vert(bx - nx, by - ny, -e, b2); c = ca; vert(ax - nx, ay - ny, -e, a2);
     }
 }
 

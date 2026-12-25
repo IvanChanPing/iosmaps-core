@@ -3,6 +3,7 @@
 // is raised, and for the height of the navigation car. Checks: cargo test (rules), hostcheck/route_drape_check.cpp (depth on screen).
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <vector>
 namespace iosmaps::core {
@@ -14,4 +15,9 @@ DrapedLine drapeLine(const std::vector<double>& latLon, const std::vector<float>
 // Height of the line at the spot nearest to lat/lon, NaN when it is further than `withinM` away: the car stands on its route
 // (up on a bridge too), not on the ground below it.
 float lineHeightNear(const DrapedLine& line, double lat, double lon, double withinM);
+// Slow traffic on a route line (core-app/navcam/src/route_traffic.rs). parts: Apple's class and the metre it begins at, in pairs. Adds a point
+// wherever a colour starts or stops changing; along = metres from the route's start per point (startM = those of the first one).
+struct RouteTraffic { double startM = 0; std::vector<std::int32_t> parts; bool operator==(const RouteTraffic&) const = default; };
+void trafficPoints(const RouteTraffic& traffic, std::vector<double>& latLon, std::vector<float>& metres, std::vector<float>& along);
+std::vector<std::uint32_t> trafficColours(const RouteTraffic& traffic, std::uint32_t own, const std::vector<float>& along);
 }  // namespace iosmaps::core

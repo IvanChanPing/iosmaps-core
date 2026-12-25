@@ -112,7 +112,7 @@ enum class TravelMode(val api: String?, val icon: Int, val label: String) {
  * Invocation: Routes parsing, route row GO. Contract: token stays in memory/NavigationRequest, never diagnostics;
  * userPosition is the request's coordinate snapshot for any reordered Your Location stop, not a new fix.
  * Absent tokens do not imply exact route parity. Verification: SDK8.1 signatures; runtime pending. */
-data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<RouteStepDetail> = emptyList()) {
+data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<RouteStepDetail> = emptyList(), val traffic: IntArray? = null) {
     // Purpose/Invocation: compute constructs alternatives on fetch's worker before main publication.
     // Contract: immutable value geometry and cumulative distances; no native map/View access off main.
     // Verification: constructor/caller review and PSI; perf: geometry preparation span on next phone use.
@@ -497,7 +497,7 @@ object Directions {
                     meters = r.optDouble("distanceMeters", 0.0).toInt(),
                     description = r.optString("name").takeIf { it.isNotBlank() && it != "null" },
                     points = (0 until pl.length()).map { k -> pl.getJSONArray(k).let { it.getDouble(0) to it.getDouble(1) } },
-                    routeToken = null, userPosition = from,
+                    routeToken = null, userPosition = from, traffic = com.iosmaps.core.nav.NavModel.trafficOf(r),
                 )
             }.also { DiagLog.post("dir apple routes mode=$mode n=${it.size} status=${j.optString("status")}") }
         }

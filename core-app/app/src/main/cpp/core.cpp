@@ -239,7 +239,7 @@ std::atomic<bool> touching{false};        // a finger is on the map (frame-gap m
 // streets/lift: the street tiles' ground heights and how far the picture raised them (terrainG; 0 = flat), so that the map API finds what lies
 // under a finger on raised ground (height audit: tap-hit-test, iOS MapDataAccess::heightAtCoordinate).
 // relief: the mountains of the satellite view instead (sat_heights.hpp), lift = 1 then.
-struct PresentedView { CameraState cam; bool globe = false; std::uint64_t id = 0; std::vector<transit::Ground> streets; float lift = 0; std::shared_ptr<const SatRelief> relief; };
+struct PresentedView { CameraState cam; bool globe = false; std::uint64_t id = 0; std::vector<transit::Ground> streets; float lift = 0; double zero = 0; std::shared_ptr<const SatRelief> relief; };
 PresentedView presentedView;
 // App pins / route lines (core.hpp markPin/markLine/markImage; drawn by VkMarks, marks_gpu.hpp), guarded by `mutex`.
 // Kotlin pushes only changes; the render thread copies them when markVersion moved and projects them with each frame's
@@ -255,7 +255,7 @@ struct MarkPinState {
 };
 // heights: metres per point from routeHeights (item 22, empty = flat line); heightsLogged = last logged match state.
 struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_t argb = 0; float z = 0; std::uint32_t hidden = 0;
-                       std::vector<float> heights; int heightsLogged = -1; };
+                       std::vector<float> heights; int heightsLogged = -1; RouteTraffic traffic; };
 float markMinZoom = 15, markLiftPx = 0;
 std::vector<GlassPiece> glassPieces; float glassSaturation = 1;   // under mutex: what setGlass last asked for
 LocationPuck puck;                                       // under mutex: the location dot (setUserLocation / setUserHeading / hideUser)
@@ -3426,7 +3426,7 @@ void renderLoop() {
                 if (newRenderer || markVersion != marksSeen) {
                     marksSeen = markVersion;
                     pinSnap.update({markPins.begin(), markPins.end()}, fadeNow, samePin, ownPin);
-                    lineSnap.update({markLines.begin(), markLines.end()}, fadeNow, [](const auto& a, const auto& b) { return a.argb == b.argb && a.width == b.width && a.latLon == b.latLon; }, [](const auto&) { return false; });
+                    lineSnap.update({markLines.begin(), markLines.end()}, fadeNow, [](const auto& a, const auto& b) { return a.argb == b.argb && a.width == b.width && a.latLon == b.latLon && a.traffic == b.traffic; }, [](const auto&) { return false; });
                     pinSnap.sort([](const auto& a, const auto& b) { return a.z < b.z; });
                     lineSnap.sort([](const auto& a, const auto& b) { return a.z < b.z; });
                 }
@@ -3454,7 +3454,10 @@ void renderLoop() {
                 mf.depth = mf.ground.eye[3] > 0;
             }
             const bool mountains = satelliteMode && globeOn && relief.strength > 0;   // satellite view: everything stands on its raised ground
-            const float lineG = mountains ? 1.f : renderer->terrainG();   // item 22: route lines follow the raised roads
+            // Item 22: route lines follow the raised roads. The first raised picture finds the height drawn at zero (streetZero); before that marks
+            // would stand at full height above it for one picture (Las Vegas: 348 px, tools-notes/highground).
+            const float lineG = mountains ? 1.f : renderer->streetZeroKnown() ? renderer->terrainG() : 0.f;
+            const float lineZero = mountains ? 0.f : float(renderer->streetZero());   // the height that is drawn at zero
             constexpr double kLiftM = 1.5;   // OURS: how far lines and the car stand above the ground in the hidden test only
             constexpr double kCarHalfDp = 23;   // half the white car disc (NavMapLayer NAV_PUCK_DP 46), before the tilt flattens it
             auto ground = lineG > 0 && !mountains ? renderer->groundSampler() : VkRenderer::GroundSampler{};
@@ -3479,7 +3482,7 @@ void renderLoop() {
                 }
                 float x = NAN, y = NAN;
                 if (shown) {
-                    const float m = lineG > 0 ? ground.at(lat, lon) : NAN, h = std::isnan(m) ? 0.f : m * lineG;
+                    const float m = lineG > 0 ? ground.at(lat, lon) : NAN, h = std::isnan(m) ? 0.f : (m - lineZero) * lineG;
                     if (h != 0 && globeOn) {
                         bool vis = false; float d = -1;
                         globe::project(globeView, lat * 3.141592653589793 / 180, lon * 3.141592653589793 / 180, h, x, y, vis, d);
@@ -3534,24 +3537,29 @@ void renderLoop() {
                             least, d.latLon[2 * lo], d.latLon[2 * lo + 1], d.metres[lo]);
                     }
                 }
+                std::vector<double> path = dn > 1 ? d.latLon : ln.latLon;
+                std::vector<float> h = dn > 1 ? d.metres : std::vector<float>{}, along, seenAlong;
+                if (!ln.traffic.parts.empty()) trafficPoints(ln.traffic, path, h, along);   // slow traffic: its colours need points of their own
+                const std::size_t pn = path.size() / 2;
                 if (dn > 1 && globeOn) {
-                    std::vector<float> h(d.metres);
-                    for (float& m : h) m *= lineG;
-                    o.xy = globe::projectLineDegrees(globeView, d.latLon.data(), h.data(), dn, o.halfWidth + 2.f, mf.depth ? &o.depth : nullptr);
+                    for (float& m : h) m = (m - lineZero) * lineG;
+                    o.xy = globe::projectLineDegrees(globeView, path.data(), h.data(), pn, o.halfWidth + 2.f, mf.depth ? &o.depth : nullptr,
+                                                     along.empty() ? nullptr : along.data(), along.empty() ? nullptr : &seenAlong);
                     o.slope.reserve(o.depth.size());
                     for (std::size_t i = 0; i < o.depth.size(); ++i) {
                         o.slope.push_back(globe::groundDepthSlope(globeView, o.xy[2 * i + 1], o.depth[i]));
                         o.depth[i] = globe::liftDepth(globeView, o.xy[2 * i + 1], o.depth[i], kLiftM, o.halfWidth);
                     }
                 } else {
-                    const auto& at = dn > 1 ? d.latLon : ln.latLon;
-                    o.xy = projectLineWith(cam, globeOn, globeView, at.data(), at.size() / 2, o.halfWidth + 2.f);
-                    if (dn > 1 && cam.oblique && o.xy.size() == 2 * dn)
-                        for (std::size_t i = 0; i < dn; ++i) {
-                            const double ppm = cam.pixelsPerWorld() / (40075016.686 * std::cos(at[2 * i] * 3.141592653589793 / 180));
-                            if (!std::isnan(o.xy[2 * i + 1])) o.xy[2 * i + 1] -= float(d.metres[i] * lineG * ppm * 0.7071067811865475);
+                    if (globeOn && !along.empty()) o.xy = globe::projectLineDegrees(globeView, path.data(), nullptr, pn, o.halfWidth + 2.f, nullptr, along.data(), &seenAlong);
+                    else { o.xy = projectLineWith(cam, globeOn, globeView, path.data(), pn, o.halfWidth + 2.f); seenAlong = std::move(along); }
+                    if (dn > 1 && cam.oblique && o.xy.size() == 2 * pn)
+                        for (std::size_t i = 0; i < pn; ++i) {
+                            const double ppm = cam.pixelsPerWorld() / (40075016.686 * std::cos(path[2 * i] * 3.141592653589793 / 180));
+                            if (!std::isnan(o.xy[2 * i + 1])) o.xy[2 * i + 1] -= float((h[i] - lineZero) * lineG * ppm * 0.7071067811865475);
                         }
                 }
+                if (!seenAlong.empty()) o.colours = trafficColours(ln.traffic, o.argb, seenAlong);
                 if (dn > 1 && ln.heights.size() == n) routes.push_back(std::move(d));
                 mf.lines.push_back(std::move(o));
             }
@@ -3685,7 +3693,7 @@ void renderLoop() {
                 float pinM = NAN;
                 if (p.ground) for (const auto& route : routes) if (std::isnan(pinM)) pinM = lineHeightNear(route, p.lat, p.lon, 20);
                 if (std::isnan(pinM) && lineG > 0) pinM = ground.at(p.lat, p.lon);
-                const float pinH = std::isnan(pinM) ? 0.f : pinM * lineG;
+                const float pinH = std::isnan(pinM) ? 0.f : (pinM - lineZero) * lineG;
                 if (!std::isnan(pinM) && globeOn) {
                     bool vis = false; float d = -1;
                     globe::project(globeView, p.lat * 3.141592653589793 / 180, p.lon * 3.141592653589793 / 180, pinH, o.x, o.y, vis, d);
@@ -3728,7 +3736,7 @@ void renderLoop() {
                                                 satelliteMode ? 0xFF7F7F7Fu : 0xFFF9F5EDu, error, cpuMs, stats);
         publishLabelTaps(*renderer);
         // Upload backlog draws another frame; all other arrivals and touches wake the condition variable.
-        redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame || reliefMoving || marksFading || sinking; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts
+        redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame || reliefMoving || renderer->streetZeroMoving() || marksFading || sinking; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts
         if (result == VkRenderer::Result::Failed) { fail("draw: " + error); renderer.reset(); releaseResults(pendingUploads); continue; }
         if (result == VkRenderer::Result::Retry) { redraw = true; continue; }
         if (result == VkRenderer::Result::Recreate) {
@@ -3757,7 +3765,7 @@ void renderLoop() {
                 shown->strength = relief.strength; shown->zero = relief.zero; shown->rasters = relief.rasters;
                 presentedView.relief = std::move(shown);
             }
-            presentedView.lift = mountains ? 1.f : satelliteMode ? 0.f : renderer->terrainG(); presentedView.streets = std::move(streets);
+            presentedView.lift = mountains ? 1.f : satelliteMode ? 0.f : renderer->terrainG(); presentedView.zero = mountains || satelliteMode ? 0 : renderer->streetZero(); presentedView.streets = std::move(streets);
             for(const auto& id:shown){auto it=store.find(id);if(it==store.end()||!it->second.waiting)continue;
                 it->second.waiting=false;const double waited=msSince(it->second.wantedSince);++secShown;secWaitMax=std::max(secWaitMax,waited);
                 if(waited>1000&&slowLogs<10){++slowLogs;diag::log("slow tile %s on screen after ms=%.0f builds=%u",tileName(id).c_str(),waited,it->second.builds);}
@@ -4148,7 +4156,7 @@ double raisedAt(const PresentedView& v, double lat, double lon) {
         float m = 0;
         if (t.key.z > best && u >= 0 && u <= 1 && up >= 0 && up <= 1 && t.raster->metresAt(float(u), float(up), m)) { best = t.key.z; metres = m; }
     }
-    return double(metres) * v.lift;
+    return best < 0 ? 0 : (double(metres) - v.zero) * v.lift;
 }
 }  // namespace
 
@@ -4477,12 +4485,14 @@ void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, 
     { std::lock_guard<std::mutex> l(mutex); markLines.erase(id); markPins[id] = MarkPinState{image, lat, lon, anchorU, anchorV, alpha, rotationDeg, z, ground, hiddenImage, hiddenAlpha, scale, shiftY}; marksChangedLocked(); }
     changed.notify_all();
 }
-void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z, std::uint32_t hidden) {
+void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z, std::uint32_t hidden, RouteTraffic traffic) {
     {
         std::lock_guard<std::mutex> l(mutex);
         markPins.erase(id);
         auto& ln = markLines[id];
         ln.latLon = std::move(latLon); ln.width = widthPx; ln.argb = argb; ln.z = z; ln.hidden = hidden;
+        if (ln.traffic.parts != traffic.parts) diag::log("mark line %lld traffic parts=%zu", static_cast<long long>(id), traffic.parts.size() / 2);
+        ln.traffic = std::move(traffic);
         // Route heights (item 22): each point's metres from the Apple route it came from; points in between (the reveal's
         // interpolated end) take the index-interpolated value of their known neighbours; no known point = flat (empty).
         const std::size_t n = ln.latLon.size() / 2;

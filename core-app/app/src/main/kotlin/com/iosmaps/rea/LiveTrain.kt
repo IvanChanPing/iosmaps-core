@@ -106,7 +106,7 @@ internal object LiveTrain {
 
     private fun frame(map: GoogleMap, trip: Trip, pos: VehiclePosition, density: Float, beforeMove: () -> Unit) {
         val train = LatLng(pos.lat, pos.lon)
-        if (map.projection.visibleRegion.latLngBounds.contains(train)) return
+        if (map.inSight(listOf(train))[0]) return   // on the screen itself: the box around a turned map is much bigger than what is seen
         val bounds = LatLngBounds.builder().include(train).include(LatLng(trip.station.first, trip.station.second)).build()
         beforeMove()
         try { map.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, (48 * density).roundToInt()), LiveTune.placeFlyMs, null) }

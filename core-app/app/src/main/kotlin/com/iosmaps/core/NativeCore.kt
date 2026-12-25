@@ -178,9 +178,10 @@ object NativeCore {
     private external fun nativeMarkPin(id: Long, image: Int, lat: Double, lon: Double, u: Float, v: Float, alpha: Float,
                                        rotation: Float, z: Float, ground: Boolean, hiddenImage: Int, hiddenAlpha: Float,
                                        scale: Float, shiftY: Float)
-    fun markLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int = 0) =
-        nativeMarkLine(id, latLon, width, argb, z, hidden)
-    private external fun nativeMarkLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int)
+    /** [traffic]: slow parts of a route in Apple's colours, as class and first metre in pairs (NavModel.trafficOf); [trafficStart]: metres from the route's start to the first point. */
+    fun markLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int = 0, traffic: IntArray? = null, trafficStart: Double = 0.0) =
+        nativeMarkLine(id, latLon, width, argb, z, hidden, traffic, trafficStart)
+    private external fun nativeMarkLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int, traffic: IntArray?, trafficStart: Double)
     external fun markRemove(id: Long)
     /** iOS Maps' routes from Apple's directions server (C++ apple_directions.cpp: iOS's own request, decoded into the compact
      *  route JSON {status, routes:[{name, label, distanceMeters, expectedTime, polyline, steps, arrival, signals ...}]}).

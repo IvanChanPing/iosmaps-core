@@ -20,10 +20,13 @@ internal object CoreShields {
     private data class Style(val id: Int, val background: IntArray, val captions: List<Caption>)
     // Pages stay compressed in region decoders (~1.5 MB of PNG bytes instead of ~7.6 MB decoded); a background is decoded
     // on its first use and kept by the native artwork cache, like CoreArtwork's icons.
-    private data class Source(val index: JSONObject, val pages: List<BitmapRegionDecoder>, val styles: Map<Long, Style>, val faces: List<Typeface>)
+    private data class Source(val index: JSONObject, val pages: List<BitmapRegionDecoder>, val styles: Map<Long, Style>, val faces: List<Typeface>,
+        val road: Map<Long, RoadSign>)
+    /** A sign as it stands on a road: Apple's size 3 picture (18 points high), 3 pixels per point, on the sheet road-signs.webp; caption in points
+     * (null = no text on it). Made by projects/iosmaps-core/tools-notes/signs/make.py. The bigger drawings above stay for the line badges of trains. */
+    private class RoadSign(val x: Int, val y: Int, val w: Int, val h: Int, val caption: Caption?)
     private data class Layout(val source: Source, val style: Style, val text: String, val width: Int, val height: Int)
     @Volatile private var source: Source? = null
-    @Volatile private var pageFiles: List<String> = emptyList()   // item 9: asset file of each background page
     private val unavailable = HashSet<String>()
 
     @Synchronized fun initialize(assets: AssetManager) {
@@ -42,19 +45,25 @@ internal object CoreShields {
             }
         }
         val pages = ArrayList<BitmapRegionDecoder>()
-        val files = ArrayList<String>()
         try {
             val backgrounds = index.getJSONArray("backgrounds")
             for (i in 0 until backgrounds.length()) {
                 val row = backgrounds.getJSONObject(i)
                 val bytes = CoreArtwork.readAsset(assets, row.getString("file"))
-                files.add(row.getString("file"))
                 val bitmap = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size)
                 pages.add(bitmap)
                 require(bitmap.width == row.getInt("width") && bitmap.height == row.getInt("height"))
             }
             val faces = ArrayList<Typeface>()
             val faceIds = HashMap<String, Int>()
+            fun faceOf(name: String) = faceIds.getOrPut(name) {
+                val descriptor = name.lowercase(java.util.Locale.ROOT)
+                val weight = when { "semibold" in descriptor -> 600; "bold" in descriptor || "heavy" in descriptor || "black" in descriptor -> 700; "medium" in descriptor -> 500; else -> 400 }
+                val face = fonts[name] ?: Typeface.create(Typeface.create(
+                    if("rounded" in descriptor) "sans-serif-rounded" else "sans-serif",Typeface.NORMAL),weight,false)
+                val existing = faces.indexOf(face)
+                if(existing >= 0) 10000 + existing else { faces.add(face); 10000 + faces.lastIndex }
+            }
             val styles = HashMap<Long, Style>()
             val parts = index.getJSONArray("styles")
             for (i in 0 until parts.length()) {
@@ -77,14 +86,7 @@ internal object CoreShields {
                         val size = number(p, 22)
                         if (size <= 0) continue
                         val name = p.optString("24").let { hex(it).toString(Charsets.UTF_8).trimEnd('\u0000').removePrefix("%!") }
-                        val font = faceIds.getOrPut(name) {
-                            val descriptor = name.lowercase(java.util.Locale.ROOT)
-                            val weight = when { "semibold" in descriptor -> 600; "bold" in descriptor || "heavy" in descriptor || "black" in descriptor -> 700; "medium" in descriptor -> 500; else -> 400 }
-                            val face = fonts[name] ?: Typeface.create(Typeface.create(
-                                if("rounded" in descriptor) "sans-serif-rounded" else "sans-serif",Typeface.NORMAL),weight,false)
-                            val existing = faces.indexOf(face)
-                            if(existing >= 0) 10000 + existing else { faces.add(face); 10000 + faces.lastIndex }
-                        }
+                        val font = faceOf(name)
                         val point = vector(p, 31)
                         captions.add(Caption(font, size, color(p, 5, android.graphics.Color.BLACK),
                             number(p, 2), color(p, 6, android.graphics.Color.BLACK), point[0], point[1]))
@@ -93,8 +95,15 @@ internal object CoreShields {
                 }
             }
             require(styles.size == index.getInt("selected_count") && styles.size == 890)
-            pageFiles = files
-            source = Source(index, pages, styles, faces)
+            val signs = JSONObject(CoreArtwork.readAsset(assets, "road-signs.json").toString(Charsets.UTF_8))
+            val road = HashMap<Long, RoadSign>()
+            for (id in signs.keys()) {   // x, y, w, h, text size, text x, baseline, ink, stroke, outline, font
+                val a = signs.getJSONArray(id); val size = a.getDouble(4).toFloat()
+                road[id.toLong()] = RoadSign(a.getInt(0), a.getInt(1), a.getInt(2), a.getInt(3), if (size <= 0) null else
+                    Caption(faceOf(a.getString(10).removePrefix("%!")), size, a.getInt(7), a.getDouble(8).toFloat(), a.getInt(9), a.getDouble(5).toFloat(), a.getDouble(6).toFloat()))
+            }
+            require(road.keys == styles.keys) { "road signs do not match the sign list" }
+            source = Source(index, pages, styles, faces, road)
             NativeCore.log("shield artwork loaded kinds=2673 overrides=18 styles=${styles.size} pages=${pages.size}")
         } catch (failure: Exception) {
             pages.forEach { it.recycle() }
@@ -154,8 +163,7 @@ internal object CoreShields {
      * original source font/size/ink and placement hint; no text is baked into the colour artwork. */
     fun recipe(payload: String): ByteBuffer? {
         val layout = layout(payload) ?: return null
-        require(layout.style.captions.size <= 1)
-        val caption = layout.style.captions.firstOrNull()
+        val caption = layout.source.road.getValue(layout.style.id.toLong()).caption
         return ByteBuffer.allocateDirect(32).order(ByteOrder.LITTLE_ENDIAN).apply {
             putInt(layout.style.id); putInt(caption?.font ?: -1); putFloat(caption?.size ?: 0f)
             putInt(caption?.ink ?: 0); putInt(if(caption != null && caption.stroke > 0) caption.outline else 0)
@@ -210,9 +218,9 @@ internal object CoreShields {
     /** Page, x, y, width, height of a background (test access: TextContractTest crop identity). */
     fun rect(id: Int): IntArray = requireNotNull(requireNotNull(source).styles[id.toLong()]).background.copyOf()
     fun ids(): List<Int> = requireNotNull(source).styles.keys.map { it.toInt() }
-    /** Item 9: asset file and page rectangle of a shield background, for the native one-decode-per-page crop. */
-    fun source(id: Int): String { val r = requireNotNull(requireNotNull(source).styles[id.toLong()]).background
-        return "${pageFiles[r[0]]} ${r[1]} ${r[2]} ${r[3]} ${r[4]}" }
+    /** The sign on the road as text_engine.cpp word() reads it: sheet file, rectangle, twice its width in points, left, top, pixels per point. */
+    fun roadSource(id: Int): String { val r = requireNotNull(source).road.getValue(id.toLong())
+        return "road-signs.webp ${r.x} ${r.y} ${r.w} ${r.h} ${r.w * 2 / 3f} ${-r.w / 3f} ${-r.h / 3f} 3" }
     fun face(index: Int): Typeface = requireNotNull(source).faces[index-10000]
     fun measure(id: Int): FloatArray {
         val r = requireNotNull(requireNotNull(source).styles[id.toLong()]).background

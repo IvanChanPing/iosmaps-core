@@ -207,6 +207,7 @@ public:
     // traffic alerts (car only)
     AlertQueue queue; std::map<std::uint64_t, Json> alertsByKey; std::uint64_t showing = 0; std::int64_t alertSinceMs = 0;
     std::vector<Route> offered;             // the other ways of the last trip update, best first
+    Json slow;                              // newest slow parts of the way ahead, class and metre from the route's start in pairs; null = as the route came
     std::string lastUpdateId, shownAlertId; int updates = 0; const std::int64_t startedMs = loop().clock();
     // prompter (NavPrompter)
     std::set<std::string> spoken; int pRouteVersion = -1, pStep = -1;
@@ -328,6 +329,11 @@ public:
     void useUpdate(const Json& reply, double along) {
         Route& now = routes[0];
         lastUpdateId = optString(reply, "last");
+        if (const auto t = reply.find("traffic"); t != reply.end() && t->is_object()) {
+            const Json &c = t->at("colors"), &o = t->at("offsets");
+            slow = Json::array();
+            for (std::size_t i = 0; i < std::min(c.size(), o.size()); ++i) if (c[i].is_number() && o[i].is_number()) { slow.push_back(c[i].get<int>()); slow.push_back(int(std::lround(along + o[i].get<double>()))); }
+        }
         if (reply.contains("sessionState")) now.update["sessionState"] = reply["sessionState"];
         std::map<int, int> byId;
         for (const auto& s : reply.value("steps", Json::array())) if (s.is_array() && s.size() == 2) byId[s[0].get<int>()] = s[1].get<int>();
@@ -487,6 +493,7 @@ public:
         routes = std::move(rs);
         ++routeVersion;
         const Route& now = routes[0];
+        slow = nullptr;
         offered.clear(); useAlerts(now.alerts);
         diag::log("nav session install %s name=%s steps=%zu m=%.0f s=%d arrival=%d alternates=%zu", why, now.name.c_str(), n, now.distanceMeters,
                   now.expectedTimeSec, now.arrival ? 1 : 0, routes.size() - 1);
@@ -550,7 +557,7 @@ public:
         Json s = {{"active", !ended}, {"ended", ended}, {"trip", id}, {"phase", phaseName(phase)}, {"failReason", failReason},
                   {"destName", destName}, {"destLat", destLat}, {"destLng", destLng}, {"stepsOnly", stepsOnly}, {"transport", int(transport)}, {"precise", precise},
                   {"routeVersion", routeVersion}, {"alternates", routes.empty() ? 0 : routes.size() - 1}, {"lastFixMs", lastFixMs},
-                  {"voiceEpoch", voiceEpoch}, {"status", nullptr}, {"alert", nullptr}, {"stops", Json::array()}, {"stopFailures", stopFailures}, {"changingStops", bool(wanted)}};
+                  {"voiceEpoch", voiceEpoch}, {"status", nullptr}, {"alert", nullptr}, {"stops", Json::array()}, {"stopFailures", stopFailures}, {"changingStops", bool(wanted)}, {"slow", slow}};
         for (const auto& x : stops) s["stops"].push_back({{"name", x.name}, {"lat", x.lat}, {"lng", x.lng}});
         if (showing) {   // the card: {distance} in the subtitle is `metres`; the bar runs from `sinceMs` for `seconds`
             const Json& a = alertsByKey.at(showing);

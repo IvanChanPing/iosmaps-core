@@ -563,9 +563,10 @@ void project(const View& v, double lat, double lon, double h, float& px, float& 
 }
 
 std::vector<float> projectLineDegrees(const View& v, const double* latLon, const float* heightM, std::size_t count, float margin,
-                                      std::vector<float>* depth) {
+                                      std::vector<float>* depth, const float* value, std::vector<float>* values) {
     std::vector<float> xy;
     if (depth) depth->clear();
+    if (values) values->clear();
     if (count < 2 || !(v.widthPx > 0 && v.heightPx > 0)) return xy;
     xy.reserve(2 * count);
     if (depth) depth->reserve(count);
@@ -599,10 +600,11 @@ std::vector<float> projectLineDegrees(const View& v, const double* latLon, const
             xy.push_back(float((1 + mix(from.x, to.x, t)/w(t))*v.widthPx/2));
             xy.push_back(float((1 + mix(from.y, to.y, t)/w(t))*v.heightPx/2));
             if (depth) depth->push_back(float(mix(from.z, to.z, t)/w(t)));
+            if (values) values->push_back(float(mix(value[i-1], value[i], t)));
         };
         if (lo <= hi && w(lo) > 0 && w(hi) > 0) {
             if (!connected || lo > 0) {
-                if (!xy.empty()) { xy.insert(xy.end(), {NAN, NAN}); if (depth) depth->push_back(NAN); }
+                if (!xy.empty()) { xy.insert(xy.end(), {NAN, NAN}); if (depth) depth->push_back(NAN); if (values) values->push_back(NAN); }
                 append(lo);
             }
             append(hi);
