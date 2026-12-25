@@ -16,6 +16,7 @@ trace = OUT.joinpath('frida.jsonl').open('w', buffering=1)
 ready = threading.Event()
 failed = threading.Event()
 presented = 0
+observed_pushes = 0
 
 
 def adb(*args):
@@ -31,7 +32,7 @@ def event(name):
 
 def message(value, data):
     """Frida callback: stream original messages; errors invalidate trace acceptance."""
-    global presented
+    global presented, observed_pushes
     trace.write(json.dumps(value) + '\n')
     if value['type'] == 'error':
         failed.set()
@@ -40,6 +41,7 @@ def message(value, data):
             ready.set()
         if value['payload'].get('event') == 'present':
             presented += 1
+            observed_pushes += value['payload'].get('pushes', 0)
 
 
 def tap_label(label, prefix=False, optional=False):
@@ -65,20 +67,20 @@ def tap_label(label, prefix=False, optional=False):
 def capture(name):
     """Run real pans, supported camera links and menu taps; retain original video.
 
-    Driver invokes warmup, baseline, observed phases. Recorder gets the entire
+    Driver invokes baseline and observed phases. Recorder gets the entire
     gesture window, then SIGINT closes the MP4 before its bounded 20s join.
     Python/JS/YAML syntax checks cover setup; CI artifacts cover actual Android.
     """
     event(name + '-start')
     remote = '/sdcard/' + name + '.mp4'
-    record = subprocess.Popen(['adb', 'shell', 'screenrecord', '--bit-rate', '12000000', '--time-limit', '90', remote])
+    record = subprocess.Popen(['adb', 'shell', 'screenrecord', '--bit-rate', '12000000', '--time-limit', '180', remote])
     try:
         # Public Maps URL opens the same camera view for each phase. Pans enter
         # through Android input; zoom links exercise the app's public camera path.
         adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d',
             "'https://maps.apple.com/frame?center=40.7520,-73.9755&z=16.95&heading=20&pitch=0'",
             '-n', PACKAGE + '/.MainActivity')
-        for step in range(3):
+        for step in range(2):
             event(name + '-pan-' + str(step))
             adb('shell', 'input', 'swipe', '480', '320', '180', '320', '1800')
             adb('shell', 'input', 'swipe', '180', '320', '480', '320', '1800')
@@ -100,14 +102,22 @@ def capture(name):
         with OUT.joinpath(name + '.png').open('wb') as f:
             subprocess.run(['adb', 'exec-out', 'screencap', '-p'], stdout=f, check=True, timeout=30)
     finally:
-        adb('shell', 'pkill', '-2', 'screenrecord')
-        record.wait(timeout=20)
-        adb('pull', remote, str(OUT / (name + '.mp4')))
+        # A time-limited recorder may already have finalized successfully.
+        # Gate completion on the actual producer status, not pkill's existence
+        # result. Always retain its file before propagating any scenario error.
+        if record.poll() is None:
+            stopped = subprocess.run(['adb', 'shell', 'pkill', '-2', 'screenrecord'], capture_output=True, text=True, timeout=40)
+            events.write(json.dumps({'event': name + '-recorder-signal', 'result': stopped.returncode, 'stderr': stopped.stderr}) + '\n')
+        try:
+            result = record.wait(timeout=20)
+        finally:
+            adb('pull', remote, str(OUT / (name + '.mp4')))
+        if result != 0 or OUT.joinpath(name + '.mp4').stat().st_size == 0:
+            raise RuntimeError('Recorder failed; retained output for ' + name + ', status=' + str(result))
         event(name + '-end')
 
 
 adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
-capture('warmup')
 capture('untraced')
 device = frida.get_usb_device(timeout=20)
 pid = int(adb('shell', 'pidof', PACKAGE).strip())
@@ -123,6 +133,6 @@ finally:
     session.detach()
     trace.close()
     events.close()
-if failed.is_set() or presented == 0:
+if failed.is_set() or presented == 0 or observed_pushes == 0:
     raise RuntimeError('Missing usable Vulkan presentation trace; inspect retained Frida output')
 print('Captured actual app gestures, videos and', presented, 'Vulkan presentations; no visual acceptance assertion.')
