@@ -1,0 +1,30 @@
+# Lists where the map code reads each style setting, with Joern. Builds and publishes no app. Runs only on the branch tools/trace-settings.
+name: Trace settings
+on:
+  push:
+    branches: [tools/trace-settings]
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with: { distribution: temurin, java-version: '21' }
+      - name: Get Joern
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release download v4.0.719 -R joernio/joern -p 'joern-cli-linux-x86_64.zip*'
+          test "$(sha512sum joern-cli-linux-x86_64.zip | cut -d' ' -f1)" = "$(grep -oE '[0-9a-f]{128}' joern-cli-linux-x86_64.zip.sha512)"
+          unzip -q joern-cli-linux-x86_64.zip && rm joern-cli-linux-x86_64.zip && ls joern-cli | head -40
+      - name: Read the code and trace
+        run: |
+          mkdir code && rsync -a --exclude third_party core-app/app/src/main/cpp/ code/
+          "$RUNNER_TEMP/joern-cli/joern-parse" -J-Xmx12g code --language NEWC -o cpg.bin
+          "$RUNNER_TEMP/joern-cli/joern" -J-Xmx12g --script tools/trace/settings.sc --param cpgFile=cpg.bin --param outFile=settings-trace.tsv
+          cut -f1,5,6 settings-trace.tsv | grep ^READ | sort | uniq -c
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: settings-trace, path: settings-trace.tsv }
