@@ -1615,6 +1615,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // The flat map uses it too (owner 2026-12-24, Kew Gardens interchange): iOS tests this ground by height at every camera angle, so an upper
         // bridge covers the road and the pillars under it. There the heights only decide what is on top, nothing moves on the screen.
         float groundDepthW = 0.f;
+        float railLiftPx = 0.f, railLift[4] = {};   // the current layer-6 tile's heights for the height test of its railways (submitBatch)
         const auto use = [&](const Live& l) {
             if (current == &l) return;
             current = &l;
@@ -1644,9 +1645,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 // tile's geodetic up, like solid_globe's walls: clip += lift * height.x, lift = upClip * heightMetres * G.
                 std::fill(push.lift, push.lift + 4, 0.f);
                 const float lift = flatTurned ? (l.item->id.layer == 2 ? 1.f : 0.f) : terrainG_;   // flat: for the height test alone (map_globe.vert)
-                if (l.tile->heightMetres > 0 && lift > 0) {
+                const bool rails = flatTurned && l.item->id.layer == 6;
+                if (l.tile->heightMetres > 0 && (lift > 0 || rails)) {
                     double up[4]; globe::upClip(l.item->id.key, globeView_, up);
-                    for (int i = 0; i < 4; ++i) push.lift[i] = static_cast<float>(up[i] * l.tile->heightMetres * lift);
+                    for (int i = 0; i < 4; ++i) (rails ? railLift : push.lift)[i] = static_cast<float>(up[i] * l.tile->heightMetres * (rails ? 1.f : lift));
                 }
                 return;
             }
@@ -1657,12 +1659,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // iOS terrain-on street ground (map.vert): view.z = heightMetres * G * logical pixels per metre at this tile's
             // latitude (the same metre scale as the 3D-building pass below); 0 for tiles without heights.
             push.view[2] = 0.f;
-            const float lift = camera_.oblique ? terrainG_ : l.item->id.layer == 2 ? 1.f : 0.f;   // seen from straight above it only sets the depth
+            const float lift = camera_.oblique ? terrainG_ : l.item->id.layer == 2 || l.item->id.layer == 6 ? 1.f : 0.f;   // seen from straight above it only sets the depth
             if (l.tile->heightMetres > 0 && lift > 0) {
                 const double n = std::exp2(l.item->id.key.z);
                 const double metres = 40075016.686 / n / std::cosh(3.141592653589793 * (1 - 2 * (l.item->id.key.y + 0.5) / n));
                 push.view[2] = static_cast<float>(l.tile->heightMetres * lift * camera_.pixelsPerWorld() / n / metres);
             }
+            railLiftPx = push.view[2];
         };
         // claim: 1 = only where nothing of this run has painted yet (fade_pass.hpp), 2 = depth alone (the street ground's heights before that).
         const auto submitBatch = [&](const DrawBatch& b,DrawBatch::Kind kind,const BatchLook& look,float opacity,int claim) {
@@ -1679,16 +1682,24 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 VkRect2D scissor;if(rect[0]>=rect[2]||rect[1]>=rect[3]||!physicalScissor(rect,scissor))return false;
                 setScissor(scissor);
             }
+            // Railways of layer 6 (mesh.cpp, pass 4) are tested by height like the street surface; the other lines of that layer are not.
+            const bool rail = current->item->id.layer == 6 && b.pass == 4, byHeight = rail || current->item->id.layer == 2;
+            if (current->item->id.layer == 6 && !globeOn_) {
+                push.view[2] = rail || camera_.oblique ? railLiftPx : 0.f;
+                push.view[3] = rail ? groundDepthW : 0.f;
+            } else if (current->item->id.layer == 6 && flatTurned) {
+                for (int i = 0; i < 4; ++i) push.lift[i] = rail ? railLift[i] : 0.f;
+            }
             const auto mode=kind==DrawBatch::Kind::Stencil?0:
                 kind==DrawBatch::Kind::Cover||kind==DrawBatch::Kind::LineCover?1:kind==DrawBatch::Kind::LineMask?3:2;
             const VkPipeline direct[]={stencilPipe_,coverPipe_,linePipe_,lineMaskPipe_};
             const VkPipeline globeDirect[]={globeStencilPipe_,globeCoverPipe_,globeLinePipe_,globeLineMaskPipe_};
             // Opaque street-detail fills/lines write the raised ground's depth so buildings behind decks are hidden (step 4).
             // 3D-button view: the same rule through map_globe (globeGroundDepthPipe_, real perspective depth via extra.x).
-            const VkPipeline pipe=globeOn_?(claim?globeFadeSurfacePipe_:mode==2&&globeNearDraw&&(flatTurned||terrainG_>0)&&current->item->id.layer==2?globeGroundDepthPipe_:globeDirect[mode]):
-                claim==2?groundDepthOnlyPipe_:claim?(groundDepthW>0&&current->item->id.layer==2?fadeGroundPipe_:fadeSurfacePipe_):mode==2&&groundDepthW>0&&current->item->id.layer==2?groundDepthPipe_:direct[mode];
+            const VkPipeline pipe=globeOn_?(claim?globeFadeSurfacePipe_:mode==2&&globeNearDraw&&(flatTurned||terrainG_>0)&&byHeight?globeGroundDepthPipe_:globeDirect[mode]):
+                claim==2?groundDepthOnlyPipe_:claim?(groundDepthW>0&&current->item->id.layer==2?fadeGroundPipe_:fadeSurfacePipe_):mode==2&&groundDepthW>0&&byHeight?groundDepthPipe_:direct[mode];
             if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
-            push.extra[0] = flatTurned && current->item->id.layer == 2 ? 2.f : pipe == globeGroundDepthPipe_ ? 1.f : 0.f;
+            push.extra[0] = flatTurned && byHeight ? 2.f : pipe == globeGroundDepthPipe_ ? 1.f : 0.f;
             colorOf(look.argb, push.color);push.line[3]=opacity;
             const bool line = kind == DrawBatch::Kind::Line || kind == DrawBatch::Kind::LineMask || kind == DrawBatch::Kind::LineCover;
             // Purpose: reuse the flat shader for metre-width lane paint and source-mapped crosswalk stripes.
@@ -1712,7 +1723,13 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Dashed line (PID 300, scene.hpp dashPeriodPt): one stripe period per dash period in points, measured along
             // tile x with this tile's on-screen pixels per tile unit (globe: globeTilePx; flat: transform). OURS: exact for
             // east-west lines (the globe latitude lines); phase starts at the tile's west edge.
-            if (line && b.dashPeriodPt > 0 && kind != DrawBatch::Kind::LineMask) {
+            if (line && b.dashShare > 0) {
+                // Railway ties, along the line. Apple steps the repeat in quarter zooms (setupPatternedShader 0x1b74130d4:
+                // 2 ^ (-trunc(4 * log2(period)) / 4)), so the ties stay where they are in between.
+                const float tilePx = globeOn_ ? globeTilePx : std::abs(current->item->transform[0]) * w / 2;
+                push.extra[2] = kAlongTiles * std::exp2(-std::trunc(4 * std::log2(b.dashPeriodPt * density_ / tilePx)) / 4);
+                if (kind != DrawBatch::Kind::LineMask) push.stripe[3] = b.dashShare;
+            } else if (line && b.dashPeriodPt > 0 && kind != DrawBatch::Kind::LineMask) {
                 const float tilePx = globeOn_ ? globeTileEastPx : std::abs(current->item->transform[0]) * w / 2;
                 const float k = tilePx / (b.dashPeriodPt * density_);
                 push.stripe[0] = k * q[0]; push.stripe[1] = 0.f; push.stripe[2] = k * q[2] + 0.5f; push.stripe[3] = 0.5f;   // + 0.5: the painted half comes first

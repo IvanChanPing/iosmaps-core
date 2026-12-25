@@ -471,7 +471,7 @@ std::string meshPath(const TileId& id, const apple::Manifest& svc) {
     if (id.layer == 3) key += ":buildings-v5-landmarks";   // v5 (2026-12-18): LDMK extension (ch147 landmarks)
     if (id.layer == 4) key += ":poi-points-v1";
     if (id.layer == 5) key += ":geolines-v1";
-    if (id.layer == 6) key += ":droads-v1";   // style-66 roads + heights + labels (kind 6)
+    if (id.layer == 6) key += ":droads-v2";   // style-66 roads + heights + distance along the line (v2) + labels (kind 6)
     char name[128];
     std::snprintf(name, sizeof name, "/%s-%d-%u-%u-%016llx.imc", layerName(id.layer), id.key.z, id.key.x, id.key.y,
                   static_cast<unsigned long long>(fnv1a(key)));

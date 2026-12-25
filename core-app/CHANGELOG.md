@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 01:23 — Train lines look like tracks close up, as on the iPhone: a line with cross ties, also on top of raised lines such as the one over Broadway in Brooklyn.
 - 2026-12-25 01:05 — Zooming close to the streets no longer makes pale splinters flash up in them.
 - 2026-12-25 00:54 — Double tap on the map zooms in one step, with the iPhone's own speed, and the spot you tapped stays where it is.
 - 2026-12-25 00:54 — The update message now lists every change since the build you have, not only those of the newest one.

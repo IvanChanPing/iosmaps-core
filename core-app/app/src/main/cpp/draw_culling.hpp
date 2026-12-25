@@ -137,7 +137,7 @@ inline std::shared_ptr<const PreparedBatches> sharePreparedBatches(std::vector<D
         const std::map<int,std::shared_ptr<const PreparedBatches>>& retained){
     const auto fields=[](const DrawBatch& b){return std::tie(b.kind,b.first,b.count,b.argb,b.halfWidthPt,b.order,
         b.pass,b.stripe,b.widthInTileUnits,b.bounds,b.bounded,b.runPeriods,b.sideOffset,
-        b.paired,b.zoomColour,b.once,b.argbPrev,b.argbNext,b.halfWidthNextPt,b.sideOffsetNext,b.dashPeriodPt);};
+        b.paired,b.zoomColour,b.once,b.argbPrev,b.argbNext,b.halfWidthNextPt,b.sideOffsetNext,b.dashPeriodPt,b.dashShare);};
     for(const auto& entry:retained){const auto& old=entry.second->batches;
         if(input.size()==old.size()&&std::equal(input.begin(),input.end(),old.begin(),
                 [&](const auto& a,const auto& b){return fields(a)==fields(b);}))return entry.second;}

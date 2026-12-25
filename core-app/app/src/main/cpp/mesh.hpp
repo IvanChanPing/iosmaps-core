@@ -232,6 +232,8 @@ TileMesh buildAreaMesh(const VectorTile& base, std::shared_ptr<const style::Shee
 TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
 // Style-66 GeographicLineType (161) lines only, matched with client GroundMode 1 (mesh.cpp).
 TileMesh buildGeoLineMesh(const VectorTile& lines, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
+// Layer 6 lines keep their distance along the line for dashes: stored 0..1 = 0..kAlongTiles tile widths (mesh.cpp pushAlong).
+inline constexpr float kAlongTiles = 4;
 // Layer 6: style-66 roads (no key-161 lines) matched with GroundMode 1, per-vertex heights + road labels (kind 6, mesh.cpp).
 TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
 // Ready lines grouped by look, no stylesheet match (live traffic, kind 7): one feature per run, attrs as given, same stroke geometry as roads.

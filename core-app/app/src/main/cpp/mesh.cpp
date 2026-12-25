@@ -650,7 +650,20 @@ TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const sty
     if (!std::isfinite(maxMetres) || maxMetres > 1e5f) throw style::StyleError("droads: invalid height");
     m.heightMetres = std::max(1.f, maxMetres);
     Interner interner;
-    appendRoadGeometry(m, *st, roads.lines, *sheet, orderZoom, interner, m, 1, 0, 161);
+    // Railway ties need the distance along each line; it travels with the height, so a tile without heights gets zeros.
+    ShapeLayer flat;
+    if (roads.lines.z.empty()) { flat = roads.lines; flat.z.assign(flat.xy.size() / 2, 0.f); }
+    const ShapeLayer& lines = roads.lines.z.empty() ? flat : roads.lines;
+    std::vector<float> along(lines.xy.size() / 2, 0.f);
+    for (const auto& s : lines.shapes) {
+        double run = 0;
+        for (std::uint32_t i = 1; i < s.count; ++i) {
+            const float* p = lines.xy.data() + 2 * (std::size_t{s.start} + i);
+            run += std::hypot(double(p[0]) - p[-2], double(p[1]) - p[-1]);
+            along[s.start + i] = static_cast<float>(run / kAlongTiles);
+        }
+    }
+    appendRoadGeometry(m, *st, lines, *sheet, orderZoom, interner, m, 1, 0, 161, &along);
     if (m.heights.empty()) m.heights.assign(2 * m.vertices.size(), 0);   // tile without a height tail: flat
     if (m.heights.size() != 2 * m.vertices.size()) throw style::StyleError("droads: height per vertex");
     // Item 15 of the 2026-12-21 list (owner: street name colour): the labels use GroundMode 1 like the lines. With 0, FLUSHING AVE
@@ -1026,7 +1039,7 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
         std::stable_sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.order < b.order; });
         for (const auto& a : areas) out.batches.push_back({DrawBatch::Kind::Fill, a.first, a.count, a.argb, 0, a.order, 0});
     }
-    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; float dash; bool zoomColour; };
+    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; float dash; bool zoomColour; std::array<float, 2> ties; };
     // PID 300 dash pattern: uint16 little-endian lengths in points with two fraction bits (VectorKit dash decoder
     // 0x1b69167fc: [4,0] -> [1,0] solid, [12,12,12,12] -> 3 pt on / 3 pt off). The shader stripe (map.frag) draws a
     // 50 % duty pattern, so only equal on/off lengths become a dash (period = on + off); anything else stays solid (OURS).
@@ -1040,6 +1053,20 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             return 2 * on;
         }
         return 0.f;
+    };
+    // PID 301 = the dash pattern of the edge (PatternedLayer::layout 0x1b67e2ea0: the edge strip takes colour 93, width 94 + 2 * 97 and this
+    // pattern, the middle strip colour 92, width 94 and pattern 300). Railways use it for their cross ties: [4, 32, 4, 32] -> 1 pt on, 8 pt off.
+    const auto tiesOf = [&](const style::Sheet::Values& v) {
+        std::array<float, 2> out{};   // period in points, painted share
+        if (mesh.kind != 6) return out;   // only these lines carry their length
+        for (const auto& [pid, bytes] : v.raw) {
+            if (pid != 301 || bytes.size() < 4 || bytes.size() % 4) continue;
+            const float on = (bytes[0] | bytes[1] << 8) / 4.f, off = (bytes[2] | bytes[3] << 8) / 4.f;
+            bool same = on > 0 && off > 0;   // the sheet writes the pair twice
+            for (std::size_t i = 4; i < bytes.size(); ++i) same = same && bytes[i] == bytes[i - 4];
+            if (same) out = {on + off, on / (on + off)};
+        }
+        return out;
     };
     std::vector<Road> list;
     std::map<std::uint32_t, std::map<std::pair<std::uint32_t, std::uint32_t>, std::size_t>> classes;
@@ -1068,7 +1095,7 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             continue;
         }
         list.push_back({v.integer(style::kOrder), hasFill ? fill : 0u, hasCasing ? casing : 0u, width / 2, casingWidth / 2,
-                        f.firstIndex, f.indexCount, dashPeriod(v), v.integer(108) != 0});
+                        f.firstIndex, f.indexCount, dashPeriod(v), v.integer(108) != 0, tiesOf(v)});
         if (const std::uint32_t cls = notes ? mesh.roadClass[f.attrs] : 0u) {
             const std::pair<std::uint32_t, std::uint32_t> look{hasFill ? fill : 0u, hasCasing ? casing : 0u};
             ++classes[cls][look];
@@ -1084,6 +1111,12 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             if (!visible(colour) || !(half > 0) || !road.count) continue;
             DrawBatch paint{DrawBatch::Kind::Line, road.first, road.count, colour, half, road.order, std::uint8_t(casingPass ? 1 : 2)};
             paint.dashPeriodPt = road.dash; paint.zoomColour = road.zoomColour; paint.once = true;
+            if (road.ties[0] > 0) {
+                if (casingPass) { paint.dashPeriodPt = road.ties[0]; paint.dashShare = road.ties[1]; }
+                // From zoom 16 the street surface is painted over the line roads. Apple's rails lie 0.2-0.3 m above the deck they run on, so
+                // they go in the pass after it and are tested by height like it: over their own deck, under a bridge that crosses them.
+                if (zoom >= 16) { paint.pass = 4; paint.once = false; }
+            }
             out.batches.push_back(paint);
         }
     }
@@ -1105,9 +1138,9 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
 
 StyledTile joinZooms(StyledTile below, StyledTile now, StyledTile above) {
     auto& out = now.batches;
-    // One shape in the lists of two zooms: same triangles, same pass, same side of a double line, same half (edge / fill) of a transit line.
+    // One shape in the lists of two zooms: same triangles, same pass, same side of a double line, same half (edge / fill) of a transit line or a railway.
     const auto key = [](const DrawBatch& b) {
-        return std::uint64_t(b.first) << 16 | std::uint64_t(b.pass) << 8 | (b.sideOffset < 0 ? 128u : 0u) | (b.pass == 8 && b.order & 1 ? 64u : 0u) | std::uint64_t(b.kind);
+        return std::uint64_t(b.first) << 16 | std::uint64_t(b.pass) << 8 | (b.sideOffset < 0 ? 128u : 0u) | ((b.pass == 8 && b.order & 1) || b.dashShare > 0 ? 64u : 0u) | std::uint64_t(b.kind);
     };
     for (auto& b : out) { b.paired = true; b.halfWidthNextPt = b.halfWidthPt; b.sideOffsetNext = b.sideOffset; }
     const std::size_t own = out.size();
@@ -1139,7 +1172,7 @@ StyledTile joinZooms(StyledTile below, StyledTile now, StyledTile above) {
         const DrawBatch b = out[i];
         if (kept && (b.pass == 1 || b.pass == 2) && b.kind == DrawBatch::Kind::Line && !b.widthInTileUnits && b.stripe[3] == 0 && plain(b.argb) && plain(b.argbPrev) && plain(b.argbNext)) {
             DrawBatch& l = out[kept - 1];
-            const auto look = [](const DrawBatch& d) { return std::tie(d.kind, d.pass, d.order, d.argb, d.argbPrev, d.argbNext, d.halfWidthPt, d.halfWidthNextPt, d.dashPeriodPt, d.zoomColour, d.once, d.widthInTileUnits, d.stripe); };
+            const auto look = [](const DrawBatch& d) { return std::tie(d.kind, d.pass, d.order, d.argb, d.argbPrev, d.argbNext, d.halfWidthPt, d.halfWidthNextPt, d.dashPeriodPt, d.dashShare, d.zoomColour, d.once, d.widthInTileUnits, d.stripe); };
             if (l.first + l.count == b.first && look(l) == look(b)) { l.count += b.count; continue; }
         }
         out[kept++] = b;
