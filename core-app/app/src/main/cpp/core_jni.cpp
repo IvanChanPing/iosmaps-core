@@ -298,7 +298,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_iosmaps_core_NativeCore_flyoverTile(J
 
 // touch(action, ids, xs, ys): equal-length arrays (checked; at most 10 pointers used).
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_touch(JNIEnv* env, jobject, jint action, jintArray ids,
-                                                                          jfloatArray xs, jfloatArray ys) {
+                                                                          jfloatArray xs, jfloatArray ys, jlong atNs) {
     const jsize n = env->GetArrayLength(ids);
     if (n != env->GetArrayLength(xs) || n != env->GetArrayLength(ys)) return;
     jint id[10]; jfloat x[10], y[10];
@@ -306,7 +306,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_touch(JNIEnv*
     env->GetIntArrayRegion(ids, 0, count, id);
     env->GetFloatArrayRegion(xs, 0, count, x);
     env->GetFloatArrayRegion(ys, 0, count, y);
-    iosmaps::core::touch(action, count, id, x, y);
+    iosmaps::core::touch(action, count, id, x, y, atNs);
 }
 
 // fling(vx, vy): release speed in px/s of a one-finger pan (MainActivity VelocityTracker).

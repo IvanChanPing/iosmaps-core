@@ -143,7 +143,7 @@ object NativeCore {
     /** Short multi-line status for the on-screen text. */
     external fun status(): String
     /** Map-surface touch: MotionEvent.actionMasked + the pointers still down after it (raw pixels). Gestures are native. */
-    external fun touch(action: Int, ids: IntArray, xs: FloatArray, ys: FloatArray)
+    external fun touch(action: Int, ids: IntArray, xs: FloatArray, ys: FloatArray, atNanos: Long)
     /** One-finger pan lifted at this speed (px/s from VelocityTracker): the map slides on and slows down natively. */
     external fun fling(vx: Float, vy: Float)
     /** One line into the core's uploaded log (crash reports from MainActivity.reportPreviousExits). Call after start(). */

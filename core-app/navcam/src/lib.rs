@@ -26,6 +26,7 @@ pub mod offline;
 pub mod offline_search;
 pub mod outline;
 mod table;
+pub mod touch_path;
 pub mod packed;
 pub mod puck;
 pub mod regions;

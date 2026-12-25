@@ -23,6 +23,7 @@
 #include "house_numbers.hpp"
 #include "net.hpp"
 #include "scene.hpp"
+#include "screen_ticks.hpp"
 #include "style.hpp"
 #include "mark_fades.hpp"
 #include "traffic.hpp"
@@ -245,6 +246,26 @@ struct Counters {
 } counters;
 unsigned long long diskWritesTotal = 0;   // guarded by mutex; trims the disk cache every 64 writes
 std::atomic<bool> touching{false};        // a finger is on the map (frame-gap measurement)
+// The moves of the fingers between two pictures (navcam touch_path.rs). touchMutex also keeps the camera's touches in order.
+extern "C" {
+void* touch_path_new();
+void touch_path_add(void* path, std::int64_t at, int n, const int* ids, const float* xs, const float* ys);
+int touch_path_at(void* path, std::int64_t now, int* ids, float* xs, float* ys, std::int64_t* at);
+int touch_path_end(void* path, int* ids, float* xs, float* ys, std::int64_t* at);
+bool touch_path_moving(const void* path);
+}
+std::mutex touchMutex;
+void* const touchPath = touch_path_new();
+std::int64_t steadyNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(); }
+// Render thread, right before the camera is read: moves the map to where the fingers are now. Returns when that was, 0 = no new move.
+std::int64_t followFingers(bool& more) {
+    std::lock_guard<std::mutex> l(touchMutex);
+    int ids[10]; float xs[10], ys[10]; std::int64_t at = 0;
+    const int n = touch_path_at(touchPath, steadyNs(), ids, xs, ys, &at);
+    if (n) camera.touch(2, n, ids, xs, ys, at * 1e-9);
+    more = touch_path_moving(touchPath);
+    return n ? at : 0;
+}
 // Map API (core.hpp project/unproject/mapCamera): the camera of the last presented frame, guarded by `mutex`.
 // streets/lift: the street tiles' ground heights and how far the picture raised them (terrainG; 0 = flat), so that the map API finds what lies
 // under a finger on raised ground (height audit: tap-hit-test, iOS MapDataAccess::heightAtCoordinate).
@@ -2566,6 +2587,10 @@ void renderLoop() {
                     pictureDue = pictureDue + gap > now ? pictureDue + gap : now + gap;
                 } else if (!resumed) continue;
             }
+            if (resumed && currentWindow) {   // one picture per refresh of the screen, begun as late as possible: the finger is read after this
+                l.unlock(); ticks::wait(); l.lock();
+                if (!resumed) continue;
+            }
             newWindow = pendingWindow; pendingWindow = nullptr;
             // Handed over in the same locked step: at every moment the window this thread may use is currentWindow, so
             // surfaceGone() can never see "no window" while a renderer is being built on one.
@@ -2678,6 +2703,9 @@ void renderLoop() {
         // Logged once when it stops (uploaded diag log) so phone runs show distance/duration without the owner.
         {
             static bool wasFlinging = false;
+            bool more = false;
+            renderer->setFingerTime(followFingers(more));
+            if (more) { std::lock_guard<std::mutex> l(mutex); dirty = true; }
             const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
             camera.step(nowS);
             const bool still = camera.flinging();
@@ -4193,12 +4221,21 @@ void textRasterReady(){
 }
 
 // Called on ConnectivityManager's callback thread, possibly often (capability updates); logs the first 20 only.
-// Raw pointers from the map surface's touch listener (UI thread). The camera moves here; the render thread draws.
+// Raw pointers from the map surface's touch listener (UI thread). Fingers that come or go reach the camera here, their moves in followFingers().
 // Logged: start and end of each gesture with the resulting camera (CI scenario 3 reads these).
-void touch(int action, int count, const int* ids, const float* xs, const float* ys) {
+void touch(int action, int count, const int* ids, const float* xs, const float* ys, std::int64_t atNs) {
     static int events = 0;
     static int maxPointers = 0;
-    const bool moved = camera.touch(action, count, ids, xs, ys, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    bool moved = true;
+    {
+        std::lock_guard<std::mutex> l(touchMutex);
+        if (action == 2) touch_path_add(touchPath, atNs, count, ids, xs, ys);   // ACTION_MOVE: the render thread takes it (followFingers)
+        else {
+            int lastIds[10]; float lastX[10], lastY[10]; std::int64_t at = 0;
+            if (const int n = touch_path_end(touchPath, lastIds, lastX, lastY, &at)) camera.touch(2, n, lastIds, lastX, lastY, at * 1e-9);
+            moved = camera.touch(action, count, ids, xs, ys, atNs * 1e-9);
+        }
+    }
     touching.store(action != 1 && action != 3);   // ACTION_UP / ACTION_CANCEL end the gesture
     if (action == 0) { events = 0; maxPointers = 0; diag::log("gesture start"); }
     ++events;

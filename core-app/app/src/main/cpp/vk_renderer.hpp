@@ -155,6 +155,7 @@ public:
     void setSkyColours(std::uint32_t midArgb, std::uint32_t horizonArgb) { skyMidArgb_ = midArgb; skyHorizonArgb_ = horizonArgb; }
     enum class Result { Presented, Retry, Recreate, Failed };
     const std::string& describe() const { return description_; }
+    void setFingerTime(std::int64_t ns) { fingerAt_ = ns; }   // when the finger was where the next picture has it (monotonic clock), 0 = no move
     void setDensity(float density) { density_ = density > 0 ? density : 1.f; }   // pixels per point (Android dpi / 160)
     // True once after the first presented frame that carries a newly uploaded tile (core logs time since start).
     bool takeJustPresentedScene() { const bool v = justPresentedScene_; justPresentedScene_ = false; return v; }
@@ -422,6 +423,13 @@ private:
     std::array<double, 4> worstRecordParts_{};
     std::array<std::size_t, 2> worstBuildingWork_{}; // candidate/total batch counts from the same worst-record frame
     double worstRecordMs_ = 0;
+    // When a picture was really on the screen (VK_GOOGLE_display_timing), counted from its start and from the finger it shows.
+    struct Sent { std::uint32_t id = 0; std::int64_t started = 0, finger = 0; };
+    bool displayTiming_ = false;
+    std::uint32_t presentId_ = 0;
+    std::int64_t fingerAt_ = 0;
+    std::array<Sent, 16> sent_{};
+    std::vector<double> startToScreen_, fingerToScreen_;   // ms, this second
     std::size_t recordSamples_ = 0;
     bool worstRecordLayout_ = false;
     std::chrono::steady_clock::time_point lastRecordReport_{};

@@ -235,7 +235,8 @@ internal fun forwardTouch(event: MotionEvent) {
         if (i == lifted) continue
         ids[n] = event.getPointerId(i); xs[n] = event.getX(i); ys[n] = event.getY(i); n++
     }
-    NativeCore.touch(action, ids, xs, ys)
+    val at = if (android.os.Build.VERSION.SDK_INT >= 34) event.eventTimeNanos else event.eventTime * 1_000_000L
+    NativeCore.touch(action, ids, xs, ys, at)
     trackFling(event)
 }
 
@@ -299,6 +300,8 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
             MapSurface(context,firstMapReady).apply {
                 contentDescription = "Map"
                 setOnTouchListener { view, event ->
+                    // Every move at once instead of one bundle per refresh; navcam touch_path.rs evens them out for each picture.
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) view.requestUnbufferedDispatch(event)
                     onMapTouch(event, ::forwardTouch)
                     if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick(); true }
                 onMapView(this)

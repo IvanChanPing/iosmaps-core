@@ -86,7 +86,7 @@ std::vector<std::int64_t> flyoverAwaitPlan(std::int64_t lastId);
 void flyoverEmpty(int z, std::uint32_t x, std::uint32_t y);
 int flyoverOffer(std::shared_ptr<flyover::Tile> tile);
 // Slice 3a: map-surface touches (MotionEvent action masked; pointers still down after the event). Moves the camera.
-void touch(int action, int count, const int* ids, const float* xs, const float* ys);
+void touch(int action, int count, const int* ids, const float* xs, const float* ys, std::int64_t atNs);   // atNs: when it happened, monotonic clock
 // One-finger pan lifted with this release speed (px/s, Android VelocityTracker): the camera slides on (Camera::fling).
 void fling(float vxPxPerS, float vyPxPerS);
 // ---- Map API for the app UI (port of the iOS Maps REA screens: search, place cards, pins, directions; owner 2026-12-18) ----

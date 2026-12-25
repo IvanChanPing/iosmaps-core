@@ -302,9 +302,15 @@ bool VkRenderer::init(std::string& error) {
     const float priority = 1.f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qi.queueFamilyIndex = queueFamily_; qi.queueCount = 1; qi.pQueuePriorities = &priority;
-    const char* deviceExtensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    {
+        std::vector<VkExtensionProperties> ext;
+        displayTiming_ = list(ext, [&](std::uint32_t* n, VkExtensionProperties* e) { return vkEnumerateDeviceExtensionProperties(physical_, nullptr, n, e); }) == VK_SUCCESS &&
+            std::any_of(ext.begin(), ext.end(), [](const auto& e) { return std::strcmp(e.extensionName, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME) == 0; });
+        if (displayTiming_) deviceExtensions.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    }
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = deviceExtensions;
+    di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = static_cast<std::uint32_t>(deviceExtensions.size()); di.ppEnabledExtensionNames = deviceExtensions.data();
     // Stars (S2) are points of contentScale pixels (iOS GlobeStars pointsize); Vulkan allows sizes other than 1.0 only with
     // the largePoints feature, so it is enabled when the device has it (else the stars draw 1 pixel wide).
     VkPhysicalDeviceFeatures supported{}, enabled{};
@@ -406,7 +412,9 @@ bool VkRenderer::createSwapchain(std::string& error) {
     for (auto a : {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
                    VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR})
         if (caps.supportedCompositeAlpha & a) { alpha = a; break; }
-    std::uint32_t count = caps.minImageCount + 1;
+    // Not one more: Android's own number already has the spare ones (libvulkan swapchain.cpp: what the screen holds + 2), and each further one can wait
+    // in the queue and show the finger one refresh later.
+    std::uint32_t count = caps.minImageCount;
     if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface_; ci.minImageCount = count; ci.imageFormat = colorFormat_; ci.imageColorSpace = colorSpace_;
@@ -416,6 +424,7 @@ bool VkRenderer::createSwapchain(std::string& error) {
     if ((r = vkCreateSwapchainKHR(device_, &ci, nullptr, &swapchain_)) != VK_SUCCESS) { error = vkError("vkCreateSwapchainKHR", r); return false; }
     r = list(images_, [&](std::uint32_t* n, VkImage* i) { return vkGetSwapchainImagesKHR(device_, swapchain_, n, i); });
     if (r != VK_SUCCESS || images_.empty()) { error = vkError("swapchain images", r); return false; }
+    diag::log("swapchain images=%zu least=%u display timing=%d", images_.size(), caps.minImageCount, displayTiming_ ? 1 : 0);
 
     // Stencil attachment (one per extent; frames are serialised by the render pass dependency below).
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -2522,6 +2531,14 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     finishStage(3);
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &rendered_[index]; pi.swapchainCount = 1; pi.pSwapchains = &swapchain_; pi.pImageIndices = &index;
+    const VkPresentTimeGOOGLE sentAs{++presentId_, 0};   // 0: as soon as possible
+    VkPresentTimesInfoGOOGLE sentTimes{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
+    sentTimes.swapchainCount = 1; sentTimes.pTimes = &sentAs;
+    if (displayTiming_) {
+        pi.pNext = &sentTimes;
+        sent_[presentId_ % sent_.size()] = {presentId_, std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count(), fingerAt_};
+    }
+    fingerAt_ = 0;
     r = vkQueuePresentKHR(queue_, &pi);
     finishStage(4);
     frame_ = (frame_ + 1) % 2;
@@ -2529,6 +2546,18 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     cpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || suboptimal) return Result::Recreate;
     if (r != VK_SUCCESS) { error = vkError("vkQueuePresentKHR", r); return Result::Failed; }
+    if (displayTiming_) {   // Android reports a picture some pictures later
+        VkPastPresentationTimingGOOGLE past[10];
+        std::uint32_t n = 10;
+        const VkResult got = vkGetPastPresentationTimingGOOGLE(device_, swapchain_, &n, past);
+        if (got == VK_SUCCESS || got == VK_INCOMPLETE) for (std::uint32_t i = 0; i < n; ++i) {
+            const Sent& s = sent_[past[i].presentID % sent_.size()];
+            if (s.id != past[i].presentID || !past[i].actualPresentTime) continue;
+            const auto shown = static_cast<std::int64_t>(past[i].actualPresentTime);
+            startToScreen_.push_back((shown - s.started) * 1e-6);
+            if (s.finger) fingerToScreen_.push_back((shown - s.finger) * 1e-6);
+        }
+    }
     // Item 8: per-hitch breakdown. gap = time since the previous successful present; outside = gap - this drawTiles call
     // (core loop work, uploads or waiting for a wake-up); gpuPrev = GPU time of the last frame whose timestamps were read
     // (two frames back). moving = the camera differs from the previous layout camera. Bounded: <= 10 lines per second.
@@ -2561,6 +2590,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                   recordSamples_, worstRecordMs_, worstRecordParts_[0], worstRecordParts_[1],
                   worstRecordParts_[2], worstRecordParts_[3], worstRecordLayout_ ? 1 : 0,
                   worstBuildingWork_[0], worstBuildingWork_[1]);
+        if (!startToScreen_.empty()) {
+            const auto part = [](std::vector<double>& v, double p) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[std::size_t(p * double(v.size() - 1))]; };
+            diag::log("on screen after ms start p50=%.1f p90=%.1f finger p50=%.1f p90=%.1f pictures=%zu with finger=%zu", part(startToScreen_, 0.5), part(startToScreen_, 0.9),
+                      part(fingerToScreen_, 0.5), part(fingerToScreen_, 0.9), startToScreen_.size(), fingerToScreen_.size());
+            startToScreen_.clear(); fingerToScreen_.clear();
+        }
         // Command totals for this second (issued vs identical repeats skipped), map pass then label pass.
         diag::log("vk commands per second map pushes=%zu scissors=%zu skipped=%zu labels binds=%zu pushes=%zu skipped=%zu",
                   commandCounts_[0], commandCounts_[1], commandCounts_[2], commandCounts_[3], commandCounts_[4], commandCounts_[5]);

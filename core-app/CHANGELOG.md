@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-26 00:20 — The map follows your finger more closely: every touch reaches the map at once, and finished pictures no longer wait in line before they are shown.
 - 2026-12-25 23:50 — Offline Maps looks and moves like on the iPhone: its own pages for the list, the search and each map, pull a row to the left to rename or delete, and a small picture of every map. Download New Map now searches: pick a town or a street address and the map goes there with the crop frame open; you can move the map under it. Maps you already have show as a grey outline. While only saved maps are used, a small label at the top says so.
 - 2026-12-25 23:50 — The zoom that goes on after a pinch now follows how fast your fingers move: a gentle pinch goes on a little, a hard one a lot, whether your fingers are close together or wide apart.
 - 2026-12-25 23:25 — With battery saver on, the app and the map show at most 60 pictures a second, which uses less battery. Without it up to 90, as before.
