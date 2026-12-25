@@ -10,6 +10,7 @@
 #include "fade_state.hpp"
 #include <vector>
 #include <limits>
+#include <numeric>
 namespace iosmaps::core {
 inline bool tileContains(const TileKey& outer,const TileKey& inner){
     return outer.z<=inner.z&&(inner.x>>(inner.z-outer.z))==outer.x&&(inner.y>>(inner.z-outer.z))==outer.y;
@@ -17,26 +18,34 @@ inline bool tileContains(const TileKey& outer,const TileKey& inner){
 // Purpose: draw a big tile once instead of once per map square it stands in (owner 2026-12-24 "check for lag"). The graphics chip runs a tile's
 // whole geometry for every piece, whatever its clip: on the phone 60+ pieces gave a picture over 16.7 ms in 9 of 10 seconds, under 15 in 1 of 7.
 // Invocation: VkRenderer::drawTiles, each frame, after the fades. Contract: pieces of one tile with the same opacities and stage become one with
+// (pieces that have faded in completely also when their stages differ: on a trip squares keep coming in, and 250 tiles had grown to 1000 pieces, 14 ms
+// of preparing instead of 3; phone log of build 193. What they show is on top of the others as before: they take the place of the last one),
 // the square around them, only where every other square in use inside it is one of theirs, so no square shows a tile it did not show before
-// (a square nothing is drawn in may, that is off screen). The first piece keeps its place in the order. Verification: hostcheck/fade_check.cpp.
+// (a square nothing is drawn in may, that is off screen). Else the first piece keeps its place in the order. Verification: hostcheck/fade_check.cpp.
 template<class Item> void joinPieces(std::vector<Item>& items,const CameraState& camera){
     std::vector<TileKey> cells;cells.reserve(items.size());
     for(const auto& item:items)cells.push_back(item.region);
     std::sort(cells.begin(),cells.end());cells.erase(std::unique(cells.begin(),cells.end()),cells.end());
-    std::vector<std::size_t> own;std::vector<bool> gone(items.size());
-    for(std::size_t i=0;i<items.size();++i){
+    std::vector<std::size_t> own,order(items.size());std::vector<bool> gone(items.size());
+    std::iota(order.begin(),order.end(),std::size_t{0});   // the pieces of a tile next to each other, in their own order
+    std::sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){return items[a].id==items[b].id?a<b:items[a].id<items[b].id;});
+    const auto settled=[](const Item& item){return item.opacity==1&&item.opacityThin==1&&!item.leaving;};
+    for(std::size_t at=0;at<order.size();++at){
+        const auto i=order[at];
         if(gone[i])continue;
         own.assign(1,i);
-        for(std::size_t j=i+1;j<items.size();++j)if(!gone[j]&&items[j].id==items[i].id&&items[j].opacity==items[i].opacity&&
-            items[j].opacityThin==items[i].opacityThin&&items[j].paintStage==items[i].paintStage&&items[j].leaving==items[i].leaving)own.push_back(j);
+        for(std::size_t next=at+1;next<order.size()&&items[order[next]].id==items[i].id;++next){const auto j=order[next];
+            if(!gone[j]&&items[j].opacity==items[i].opacity&&items[j].opacityThin==items[i].opacityThin&&items[j].leaving==items[i].leaving&&
+                (items[j].paintStage==items[i].paintStage||settled(items[i])))own.push_back(j);}
         if(own.size()<2)continue;
         const auto join=[&](auto&& self,const TileKey& square,const std::vector<std::size_t>& pieces)->void{
             if(pieces.size()<2)return;
             const bool free=std::all_of(cells.begin(),cells.end(),[&](const TileKey& cell){return !(tileContains(square,cell)||tileContains(cell,square))||
                 std::any_of(pieces.begin(),pieces.end(),[&](std::size_t p){return tileContains(items[p].region,cell);});});
             if(free){
-                auto& first=items[pieces.front()];first.region=square;tileScreenRect(camera,square,first.rect);
-                for(std::size_t k=1;k<pieces.size();++k)gone[pieces[k]]=true;
+                const auto stays=items[pieces.front()].paintStage==items[pieces.back()].paintStage?pieces.front():pieces.back();
+                items[stays].region=square;tileScreenRect(camera,square,items[stays].rect);
+                for(const auto p:pieces)if(p!=stays)gone[p]=true;
                 return;
             }
             for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x){

@@ -10,7 +10,8 @@
 #include <tuple>
 using namespace iosmaps::core;
 struct Item {
-    struct Identity { TileKey key;std::uint64_t revision=1;bool operator==(const Identity& o)const{return key==o.key&&revision==o.revision;} };
+    struct Identity { TileKey key;std::uint64_t revision=1;bool operator==(const Identity& o)const{return key==o.key&&revision==o.revision;}
+        bool operator<(const Identity& o)const{return revision!=o.revision?revision<o.revision:key<o.key;} };
     Identity id;TileKey family,region;float opacity=1,opacityThin=1;std::uint64_t paintStage=0;bool leaving=false;float transform[4]{},rect[4]{};bool clip=true;
 };
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
@@ -106,9 +107,10 @@ int main(){try{
             const TileKey cell{int(z),x0+x,y0+y};
             if(layer&&missingEvery&&roll(missingEvery)==0)continue;   // no tile of this layer in this square
             TileKey from=cell;for(unsigned up=roll(4)?deep:roll(deep+1);up;--up)from=from.parent();
-            Item item=source(from);item.id.revision=1+layer;item.region=item.family=cell;item.paintStage=1;
+            Item item=source(from);item.id.revision=1+layer;item.region=item.family=cell;item.paintStage=1+roll(3);   // squares that came in at different moments
             if(fadeEvery&&roll(fadeEvery)==0)item.opacity=item.opacityThin=.5f;
             before.push_back(item);}
+        std::stable_sort(before.begin(),before.end(),[](const auto& a,const auto& b){return a.paintStage<b.paintStage;});   // as TileFades hands them over
         auto after=before;const auto t0=std::chrono::steady_clock::now();joinPieces(after,camera);
         ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
         pieces+=before.size();joined+=after.size();most=std::max(most,before.size());
@@ -119,6 +121,14 @@ int main(){try{
                 std::sort(out.begin(),out.end());return out;};
             require(shown(before)==shown(after),"joined pieces show something else in a square");}}
     require(joined<pieces,"nothing was joined");
+    // A trip: four squares of one tile came in one after the other. Faded in, they are one piece in the last one's place; while the last one fades it stays apart.
+    for(const bool fading:{false,true}){
+        std::vector<Item> trip;for(unsigned k=0;k<4;++k){Item item=source({14,8000,6000});item.region=item.family={15,16000+k%2,12000+k/2};item.paintStage=1+k;trip.push_back(item);}
+        Item other=source({15,16002,12000});other.paintStage=2;trip.insert(trip.begin()+2,other);
+        if(fading)trip.back().opacityThin=.4f;
+        joinPieces(trip,camera);
+        if(fading)require(trip.size()>2,"a piece that is still fading was joined with finished ones");
+        else require(trip.size()==2&&trip[1].id.key==(TileKey{14,8000,6000})&&trip[1].region==(TileKey{14,8000,6000})&&trip[0].region==other.region,"squares of one tile that came in one by one are drawn one by one");}
     std::cout<<"joined pieces: "<<pieces<<" -> "<<joined<<" on 4000 screens (at most "<<most<<" in one), "<<ms/4000*1000<<" us per screen\n";
     std::cout<<"production fades: clamps, easing, reversals, zoom cutoff, half-second tile change, identical source, retained refinement/coarsening passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

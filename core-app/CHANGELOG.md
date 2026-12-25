@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 21:00 — Trips run lighter: while you drive, each piece of the map is prepared once per picture instead of up to four times
 - 2026-12-25 20:30 — Trips: tapping GO again after ending a trip, for example when you come back to the app, finds your position again instead of staying on "Locating"
 - 2026-12-25 20:10 — Trips: the blue route line stays on the road where it crosses over another road, such as a highway in a cut or a raised one. Before it sank into the bridge there, turned see-through and jumped aside
 - 2026-12-25 19:30 — Closing a place: its pin shrinks back into the place's icon, a dropped pin shrinks away, as on the iPhone. Before they only faded or were gone at once.
