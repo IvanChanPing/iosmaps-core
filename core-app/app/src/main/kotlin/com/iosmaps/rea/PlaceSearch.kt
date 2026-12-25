@@ -405,7 +405,7 @@ object PlaceSearch {
         Thread {
             val reply = AppleSearch.search(q, vp)
             val all = reply?.places.orEmpty()
-            val list = if (area == null) all else all.filter { it.lat in area[0]..area[2] && it.lon in area[1]..area[3] }
+            val list = if (area == null) all else all.filter { com.iosmaps.core.SmallIssues.contains(area[0], area[1], area[2], area[3], it.lat, it.lon) }
             val json = reply
             DiagLog.post("places search apple n=${list.size} of ${all.size} ok=${reply != null} here=$here area=${area != null} region=${reply?.region != null}")
             main.post {

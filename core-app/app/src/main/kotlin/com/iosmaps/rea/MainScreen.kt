@@ -662,7 +662,7 @@ fun MainScreen(
                 if (!homeEnabled) return@HomeCardFrame
                 cancelPendingClose()
                 // Editing the text after a search drops the old results/pins so suggestions show again.
-                if (it != query && PlaceSearch.results.isNotEmpty()) PlaceSearch.clear()
+                if (it != query) PlaceSearch.clear() // invalidate pending replies even before any result is visible
                 query = it
             },
             onSearchFocused = {

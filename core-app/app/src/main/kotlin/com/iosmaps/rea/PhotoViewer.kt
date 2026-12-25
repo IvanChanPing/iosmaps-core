@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -113,16 +114,17 @@ private fun PhotoPresentationDialog(onDismissRequest: () -> Unit, content: @Comp
  * Gestures: the zoom handler consumes only with two fingers or while zoomed, so a one-finger swipe at 1x still pages.
  * Pager snap uses tween(300) (no physics animation). Open/close logged to DiagLog.
  * Invocation/Visual: photo tap presents the existing viewer through PhotoPresentationDialog's inset growth/fade.
- * Contract: final layout, zoom/pager gestures and immediate Close/Back behavior remain unchanged.
- * Verification: opening change syntax/source checked only; compilation and on-device feel unverified. */
+ * Contract: photo-name keys preserve the visible image through earlier-slot retries; Rust bounds pan at every zoom/resize.
+ * Verification: Rust geometry tests and Kotlin syntax; Android gestures and on-device feel need runtime checks. */
 @Composable
-internal fun PhotoViewer(images: List<ImageBitmap>, start: Int, title: String, onClose: () -> Unit) {
+internal fun PhotoViewer(images: List<ImageBitmap>, keys: List<String>, start: Int, title: String, onClose: () -> Unit) {
     LaunchedEffect(Unit) { DiagLog.post("photo viewer open index=$start of ${images.size}") }
     PhotoPresentationDialog(onDismissRequest = { DiagLog.post("photo viewer close"); onClose() }) { motion ->
         val pager = rememberPagerState(initialPage = start.coerceIn(0, (images.size - 1).coerceAtLeast(0))) { images.size }
         var zoomed by remember { mutableStateOf(false) }
         Box(Modifier.fillMaxSize().then(motion).background(Color.Black)) {
-            HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = !zoomed,
+            // Stable photo names retain the visible image when an earlier failed slot finishes loading.
+            HorizontalPager(pager, Modifier.fillMaxSize(), key = { keys[it] }, userScrollEnabled = !zoomed,
                 flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = tween(300, easing = FastOutSlowInEasing))) { page ->
                 ZoomableImage(images[page], "Photo ${page + 1} of $title") { if (page == pager.currentPage) zoomed = it }
             }
@@ -140,23 +142,29 @@ internal fun PhotoViewer(images: List<ImageBitmap>, start: Int, title: String, o
 
 @Composable
 private fun ZoomableImage(image: ImageBitmap, description: String, onZoomChange: (Boolean) -> Unit) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    // PhotoViewer supplies a stable identity; scale resets only for a new bitmap. ContentScale.Fit matches Rust's geometry.
+    var scale by remember(image) { mutableFloatStateOf(1f) }
+    var offset by remember(image) { mutableStateOf(Offset.Zero) }
+    var viewport by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    // Rust bounds the fitted image in pixels; resize and every gesture share the same clamp.
+    fun bounded(value: Offset): Offset = com.iosmaps.core.SmallIssues.pan(image.width, image.height,
+        viewport.width, viewport.height, scale, value.x, value.y).let { Offset(it[0].toFloat(), it[1].toFloat()) }
     Image(image, description, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()
-        .pointerInput(Unit) {
+        .onSizeChanged { viewport = it; offset = bounded(offset) }
+        .pointerInput(image) {
             detectTapGestures(onDoubleTap = {
                 if (scale > 1f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f
-                onZoomChange(scale > 1f)
+                offset = bounded(offset); onZoomChange(scale > 1f)
             })
         }
-        .pointerInput(Unit) {
+        .pointerInput(image) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false)
                 do {
                     val event = awaitPointerEvent()
                     if (event.changes.size > 1 || scale > 1f) {
                         scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
-                        offset = if (scale <= 1f) Offset.Zero else offset + event.calculatePan()
+                        offset = bounded(if (scale <= 1f) Offset.Zero else offset + event.calculatePan())
                         onZoomChange(scale > 1f)
                         event.changes.forEach { if (it.positionChanged()) it.consume() }
                     }
@@ -235,7 +243,7 @@ internal fun PhotoGrid(slots: List<PlacePhotoSlot>, placeName: String, onClose: 
     viewer?.let { tapped ->
         val loaded = slots.mapIndexedNotNull { i, s -> s.image?.takeIf { s.state == PlaceLoadState.Ready }?.let { i to it } }
         if (loaded.isEmpty()) viewer = null
-        else PhotoViewer(loaded.map { it.second }, loaded.indexOfFirst { it.first == tapped }.coerceAtLeast(0), placeName) { viewer = null }
+        else PhotoViewer(loaded.map { it.second }, loaded.map { slots[it.first].name }, loaded.indexOfFirst { it.first == tapped }.coerceAtLeast(0), placeName) { viewer = null }
     }
 }
 

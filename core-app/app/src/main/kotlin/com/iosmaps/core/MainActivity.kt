@@ -90,7 +90,7 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
         coreMap = com.iosmaps.rea.coremap.CoreMap(this)
         coreEvents = com.iosmaps.rea.coremap.CoreMapEvents(this, coreMap)
         firstMapDraw=FirstMapDraw(window.decorView)
-        if (savedInstanceState == null) openMapLink(intent)   // started by an Apple Maps link
+        restoreMapLink(savedInstanceState, intent)   // retain an unconsumed Apple Maps link across recreation
         setContent {
             Box(Modifier.fillMaxSize()) {
                 CoreScreen(
@@ -110,6 +110,12 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
             }
         }
     }
+
+    // Installer ownership ends on Android's actual activity result, never on a speculative onStart.
+    private val updateInstaller = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) {
+        Updater.installerReturned(this)
+    }
+    internal fun launchUpdateInstaller(intent: android.content.Intent) { updateInstaller.launch(intent) }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)

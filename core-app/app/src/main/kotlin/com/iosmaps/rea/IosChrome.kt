@@ -558,6 +558,8 @@ object PlaceDetailsStore {
     var ios by mutableStateOf<com.example.applemaps.map.Place?>(null); private set
     var iosState by mutableStateOf(PlaceLoadState.Loading); private set
     private var iosGeneration = 0
+    private var iosLoadedAt = 0L
+    private const val TRANSIT_TTL_MS = 30_000L // departure feeds must renew while their card stays open
     var state by mutableStateOf(PlaceLoadState.Loading); private set
     val photos = mutableStateListOf<PlacePhotoSlot>()
     /** Every photo name Google returned (row shows the first photoCount; PhotoGrid loads the rest on "More"). */
@@ -569,7 +571,9 @@ object PlaceDetailsStore {
      * keeps successful/in-flight same-place data during photo reload; loading/failure has visible recovery.
      * Verification: Kotlin PSI and source integration checks; no Android build/UI claim. */
     fun load(id: String, force: Boolean = false, place: PlaceResult? = null) {
-        if (id == forId && (state == PlaceLoadState.Loading || (!force && state == PlaceLoadState.Ready))) return
+        if (id == forId && (state == PlaceLoadState.Loading || (!force && state == PlaceLoadState.Ready))) {
+            place?.let { refreshTransit(it) }; return
+        }
         if (isCoordinateId(id)) { // Mark My Location / street address: nothing to look up (no Google ID, no Apple match) -> plain card, no error rows
             ++gen; forId = id; details = null; photos.clear(); photoNames = emptyList(); state = PlaceLoadState.Ready
             iosGeneration++; ios = null; iosState = PlaceLoadState.Ready
@@ -617,6 +621,14 @@ object PlaceDetailsStore {
         loadIos(place)
     }
 
+    /** Existing place-card lifecycle calls this while visible and on reopen. Rust owns TTL admission;
+     * the same generation-guarded worker updates departures and retains already loaded photos. */
+    fun refreshTransit(place: PlaceResult) {
+        if (forId != place.id || isCoordinateId(place.id)) return
+        if (com.iosmaps.core.SmallIssues.expired(iosLoadedAt, android.os.SystemClock.elapsedRealtime(),
+                TRANSIT_TTL_MS, iosState == PlaceLoadState.Loading)) loadIos(place)
+    }
+
     /** Purpose: run the canonical web data lookup without blocking or restarting Google/photo work.
      * Invocation: initial selection and retryIos. Contract: only this request generation and place
      * may publish; ready/failure is decided after the full network attempt completes.
@@ -624,12 +636,14 @@ object PlaceDetailsStore {
      * Verification: real web data plus source/PSI; Android UI acceptance pending. */
     private fun loadIos(place: PlaceResult) {
         val request = ++iosGeneration
+        if (forId != place.id || ios == null) iosLoadedAt = 0L
         iosState = PlaceLoadState.Loading
         Thread {
             val result = PlaceCardData.load(place)
             main.post {
                 if (request != iosGeneration || forId != place.id) return@post
                 ios = result
+                iosLoadedAt = if (result != null) android.os.SystemClock.elapsedRealtime() else 0L
                 iosState = if (result != null) PlaceLoadState.Ready else PlaceLoadState.Failed
                 if (!PlaceSearch.hasGoogleKey) showApple(place.id)
             }
@@ -643,7 +657,9 @@ object PlaceDetailsStore {
         details = a?.let { PlaceDetails(it.phone, it.website, it.open, it.rating, it.ratingCount, it.photoUrls, it.ratingSource ?: "Ratings") }
         state = PlaceLoadState.Ready
         DiagLog.post("place details apple ok=${a != null} phone=${a?.phone != null} web=${a?.website != null} open=${a?.open} photos=${a?.photoUrls?.size}")
-        photoNames = a?.photoUrls.orEmpty()
+        val refreshedNames = a?.photoUrls.orEmpty()
+        if (refreshedNames == photoNames && photos.isNotEmpty()) return // transit refresh retains image identity/zoom
+        photoNames = refreshedNames
         photos.clear()
         val names = photoNames.take(ChromeGlass.photoCount)
         photos.addAll(names.map { PlacePhotoSlot(it) })
@@ -946,7 +962,7 @@ internal fun PlaceBody(place: PlaceResult, userLocation: Pair<Double, Double>?) 
         val ios = PlaceDetailsStore.ios.takeIf { PlaceDetailsStore.forId == place.id }
         // No grey backdrop: the white boxes sit directly on the card's glass (user 2026-12-01: "undo that light grey").
         if (ios != null) {
-            ios.transit?.let { t -> Box(Modifier.fillMaxWidth().padding(horizontal = LiveTune.platterSideMargin.dp)) { TransitDeparturesSection(t, place.lat to place.lon) } }
+            ios.transit?.let { t -> Box(Modifier.fillMaxWidth().padding(horizontal = LiveTune.platterSideMargin.dp)) { TransitDeparturesSection(t, place.lat to place.lon, place) } }
             if (LiveTune.airportGrid) ios.airportDetails?.let { a -> AirportCategoryGrid(a) }
             Spacer(Modifier.height(8.dp))
             ApplePlaceSections(ios, onDirections = { DiagLog.post("place directions (address)"); Directions.open(place) })
@@ -967,7 +983,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.placeBodyItems(place
         item(key = "info", contentType = "placeInfo") { PlaceBodyTop(place, userLocation, PlaceTopSection.Info) }
         // iOS station card: Departures sits above the photos (sim simrc-2381/2383)
         PlaceDetailsStore.ios.takeIf { PlaceDetailsStore.forId == place.id }?.transit?.let { t ->
-            item(key = "transit") { Box(Modifier.fillMaxWidth().padding(horizontal = LiveTune.platterSideMargin.dp)) { TransitDeparturesSection(t, place.lat to place.lon) } }
+            item(key = "transit") { Box(Modifier.fillMaxWidth().padding(horizontal = LiveTune.platterSideMargin.dp)) { TransitDeparturesSection(t, place.lat to place.lon, place) } }
         }
         // iOS airport card: round category icons sit above the photos (sim simrc-3001)
         PlaceDetailsStore.ios.takeIf { PlaceDetailsStore.forId == place.id && LiveTune.airportGrid }?.airportDetails?.let { a ->
@@ -1143,7 +1159,7 @@ private fun PlaceBodyTop(place: PlaceResult, userLocation: Pair<Double, Double>?
             val all = PlaceDetailsStore.photos.takeIf { PlaceDetailsStore.forId == place.id }.orEmpty()
             val loaded = all.mapIndexedNotNull { i, s -> s.image?.takeIf { s.state == PlaceLoadState.Ready }?.let { i to it } }
             if (loaded.isEmpty()) viewerStart = null
-            else PhotoViewer(loaded.map { it.second }, loaded.indexOfFirst { it.first == tapped }.coerceAtLeast(0), place.name) { viewerStart = null }
+            else PhotoViewer(loaded.map { it.second }, loaded.map { all[it.first].name }, loaded.indexOfFirst { it.first == tapped }.coerceAtLeast(0), place.name) { viewerStart = null }
         }
         if (PlaceDetailsStore.forId == place.id && PlaceDetailsStore.photos.any { it.state == PlaceLoadState.Failed }) {
             BasicText("Reload photos", Modifier.fillMaxWidth().clickable(role = Role.Button) { PlaceDetailsStore.load(place.id, force = true, place = place) }.padding(16.dp),

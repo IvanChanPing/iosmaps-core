@@ -107,7 +107,7 @@ object LookAroundState {
 
     /** preDownload — called when a place is selected (PlaceSearch.select): lookup + six faces in the background. */
     fun prefetch(lat: Double, lon: Double) {
-        if (near(lat, lon)) return
+        if (com.iosmaps.core.SmallIssues.reusable(near(lat, lon), faces != null, job?.isActive == true)) return
         DiagLog.post("look prefetch lat=${"%.5f".format(lat)} lon=${"%.5f".format(lon)}")
         load(lat, lon)
     }
@@ -117,8 +117,8 @@ object LookAroundState {
         open = true
         val reuse = near(lat, lon)
         DiagLog.post("look open lat=${"%.5f".format(lat)} lon=${"%.5f".format(lon)} preloaded=${reuse && faces != null} inFlight=${reuse && job?.isActive == true}")
-        if (!reuse) load(lat, lon)
-        else if (faces == null && job?.isActive != true && scene == null && status == null) load(lat, lon)
+        // A completed failure remains retryable at the same point; active requests are not duplicated.
+        if (!com.iosmaps.core.SmallIssues.reusable(reuse, faces != null, job?.isActive == true)) load(lat, lon)
     }
 
     private fun load(lat: Double, lon: Double) {

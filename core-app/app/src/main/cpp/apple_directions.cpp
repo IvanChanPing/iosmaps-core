@@ -876,12 +876,19 @@ Json place(double lat, double lng, double course) {
     return location;
 }
 Json waypoint(const Json& location) { return {{"waypointType", 4}, {"waypointLocation", {{"location", location}}}}; }
-Json attributes(int transport, bool avoidTolls, bool avoidHighways) {
+Json attributes(int transport, bool avoidTolls, bool avoidHighways, std::uint32_t pedestrianAvoids = 0) {
     Json a = {{"mainTransportType", transport}, {"includeManeuverIcons", true}, {"includeLaneGuidance", true}, {"includeLaneWidths", true},
               {"includeZilchPoints", true}, {"basicPointsToBeIncluded", 1}, {"includeTrafficAlongRoute", true}, {"includeTrafficIncidents", true},
               {"includeRoutingPathLeg", true}, {"trafficType", 3}, {"directZilchByLaneFlowlines", true}, {"uiContexts", Json::array({2, 1, 4})}};
     if (transport == 0 && (avoidTolls || avoidHighways))
         a["automobileOptions"] = {{"userPreferences", {{"avoidTolls", avoidTolls}, {"avoidHighways", avoidHighways}}}};
+    // Rust owns the selected bits; this is schema-driven protocol wiring, shared by preview and live routes.
+    // Verification: existing zero-option golden bytes plus decoded walking/cycling preference fields.
+    if ((transport == 2 || transport == 3) && pedestrianAvoids) {
+        const Json prefs = {{"avoidStairs", (pedestrianAvoids & 1) != 0}, {"avoidHills", (pedestrianAvoids & 2) != 0}, {"avoidBusyRoads", (pedestrianAvoids & 4) != 0}};
+        if (transport == 2) a["walkingOptions"] = {{"walkingUserPreferences", prefs}};
+        else a["cyclingOptions"] = {{"cyclingUserPreferences", prefs}};
+    }
     return a;
 }
 Json capabilities(bool phonetic, bool live) {
@@ -946,7 +953,7 @@ std::vector<std::uint8_t> envelope(const Request& r, bool phonetic) {
     for (const auto& s : r.stops) points.push_back(waypoint(place(s[0], s[1], -1)));
     points.push_back(waypoint(place(r.toLat, r.toLng, -1)));
     const auto body = encode(REQUEST, {{"waypointTypeds", points},
-                                       {"routeAttributes", attributes(transport, r.avoidTolls, r.avoidHighways)}, {"mainTransportTypeMaxRouteCount", 3},
+                                       {"routeAttributes", attributes(transport, r.avoidTolls, r.avoidHighways, r.pedestrianAvoids)}, {"mainTransportTypeMaxRouteCount", 3},
                                        {"clientCapabilities", capabilities(phonetic, r.live)}});
     return packet(44, body);
 }

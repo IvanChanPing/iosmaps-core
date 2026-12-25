@@ -91,6 +91,32 @@ int main(int argc, char** argv) {
     gSchemaPath = argv[1]; gRoot = std::string(argv[2]) + "/fx"; gOut = std::string(argv[2]) + "/out";
     std::cout << "Offline C++ parity tests (apple_directions.cpp); no network calls\n";
     const char* cases[] = {"sf_drive", "sf_avoid_course", "sf_walk", "bk_long"};
+    // Captured SF walk coordinates; both variants must carry the actual walking/cycling preference fields.
+    // Request headers have three length-prefixed strings, unlike the fixed ten-byte response header.
+    test("walking and cycling preference wire fields", [&] {
+        const auto c = readJson(gRoot + "/sf_walk.case.json");
+        for (const std::string mode : {"walk", "cycle"}) {
+            dir::Request r;
+            r.fromLat = c["from"][0]; r.fromLng = c["from"][1]; r.toLat = c["to"][0]; r.toLng = c["to"][1];
+            r.mode = mode; r.pedestrianAvoids = 7;
+            for (const bool phonetic : {false, true}) {
+                const auto bytes = dir::envelope(r, phonetic);
+                std::size_t offset = 2;
+                for (int string = 0; string < 3; ++string) {
+                    if (offset + 2 > bytes.size()) throw std::runtime_error("request header truncated");
+                    const auto length = (std::size_t(bytes[offset]) << 8) | bytes[offset + 1];
+                    offset += 2 + length;
+                }
+                if (offset + 8 > bytes.size()) throw std::runtime_error("request metadata truncated");
+                offset += 8; // request type and body byte count, each u32 big endian
+                const auto decoded = dir::decode("geo.DirectionsRequest", bytes.data() + offset, bytes.size() - offset);
+                const auto& a = decoded.at("routeAttributes");
+                const auto& prefs = mode == "walk" ? a.at("walkingOptions").at("walkingUserPreferences")
+                                                   : a.at("cyclingOptions").at("cyclingUserPreferences");
+                same(Json{{"avoidStairs", true}, {"avoidHills", true}, {"avoidBusyRoads", true}}, prefs, mode);
+            }
+        }
+    });
     for (const char* n : cases) {
         const std::string name = n;
         test(name + " written envelope bytes", [&] { envelopes(name, false); });

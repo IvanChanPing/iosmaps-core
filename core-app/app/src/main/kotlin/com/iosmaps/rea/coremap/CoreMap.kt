@@ -38,20 +38,23 @@ import kotlin.math.tan
  */
 data class LatLng(val latitude: Double, val longitude: Double)
 
+/** Map fitting and search viewports share Rust's circular bounds and center. West > east crosses the date line.
+ * Invocation: Builder/center below; visual: retain the short map arc. Verification: RFC 7946 Fiji policy test,
+ * existing native camera already handles wrapped x bounds; actual Android camera use is checked separately. */
 class LatLngBounds(val southwest: LatLng, val northeast: LatLng) {
     fun contains(p: LatLng): Boolean {
         if (p.latitude < southwest.latitude || p.latitude > northeast.latitude) return false
         return if (southwest.longitude <= northeast.longitude) p.longitude in southwest.longitude..northeast.longitude
         else p.longitude >= southwest.longitude || p.longitude <= northeast.longitude   // crosses the antimeridian
     }
-    val center: LatLng get() = LatLng((southwest.latitude + northeast.latitude) / 2, (southwest.longitude + northeast.longitude) / 2)
+    val center: LatLng get() = com.iosmaps.core.SmallIssues.center(southwest.latitude, southwest.longitude, northeast.latitude, northeast.longitude).let { LatLng(it[0], it[1]) }
     class Builder {
-        private var s = Double.POSITIVE_INFINITY; private var n = Double.NEGATIVE_INFINITY
-        private var w = Double.POSITIVE_INFINITY; private var e = Double.NEGATIVE_INFINITY
+        private val points = ArrayList<Double>()
         fun include(p: LatLng): Builder {
-            s = minOf(s, p.latitude); n = maxOf(n, p.latitude); w = minOf(w, p.longitude); e = maxOf(e, p.longitude); return this
+            points.add(p.latitude); points.add(p.longitude); return this
         }
-        fun build(): LatLngBounds { check(s <= n) { "no points included" }; return LatLngBounds(LatLng(s, w), LatLng(n, e)) }
+        // Rust retains date-line crossings; arithmetic longitude min/max selects the complementary arc.
+        fun build(): LatLngBounds { val b = com.iosmaps.core.SmallIssues.bounds(points.toDoubleArray()); check(b.size == 4) { "no valid points included" }; return LatLngBounds(LatLng(b[0], b[1]), LatLng(b[2], b[3])) }
     }
     companion object { fun builder() = Builder() }
 }

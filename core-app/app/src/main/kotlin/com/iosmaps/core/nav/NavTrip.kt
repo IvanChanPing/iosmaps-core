@@ -37,13 +37,12 @@ object NavTrip {
     const val KEY_AVOID_HIGHWAYS = "MapsDefaultAvoidHighwaysKey"
     const val KEY_DISTANCE_UNITS = "DistanceUnits"                    // FromLocale | Metric | Imperial
     const val KEY_VOICE_LEVEL = "NavigationVoiceGuidanceLevelDriving" // 0 all, 1 alerts only, 2 none
-    const val KEY_VOICE_VOLUME = "SpokenGuidanceVolumeUserChoice"            // index into VOICE_VOLUMES (default 1 = Normal)
+    const val KEY_VOICE_VOLUME = "SpokenGuidanceVolumeUserChoice"            // Rust volume level (default 1 = Normal)
     const val KEY_SPOKEN_VOICE = "NavSpokenVoice"                     // NavVoice.CHOICES
     const val KEY_TRAFFIC_ALERTS = "NavTrafficAlerts"                // Apple's traffic alerts during a drive (default on)
     const val KEY_NAV_COLORS = "NavColors"                           // Apple's navigation colours on the map during a trip (default on)
     const val KEY_TRAFFIC = "NavShowTraffic"                         // live traffic on the map during a trip (default on, as iOS: NavigationDisplay setTransportType)
     const val KEY_WAKE_DEVICE = "SpokenDirectionsWakeDevice"
-    val VOICE_VOLUMES = floatArrayOf(0.3f, 1.0f, 2.0f)
     private const val SAVE = "nav-trip"
     private const val STALE_FIX_MS = 10_000L
 
@@ -99,12 +98,18 @@ object NavTrip {
 
     /** Starts a trip to [lat]/[lng] (replacing any running one). [stepsOnly] = iOS "Steps" trip: nothing is spoken.
      *  [transport] 0 car, 1 on foot, 2 bike. */
-    fun start(ctx: Context, lat: Double, lng: Double, name: String, stepsOnly: Boolean = false, preferRoute: Int = 0, transport: Int = 0) {
+    fun start(ctx: Context, lat: Double, lng: Double, name: String, stepsOnly: Boolean = false, preferRoute: Int = 0, transport: Int = 0,
+              avoidTolls: Boolean? = null, avoidHighways: Boolean? = null) {
         init(ctx); observe()
         this.preferRoute = preferRoute
+        // GO's captured options own this trip. Resume/retry keep the persisted choices.
+        app.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE).edit().apply {
+            avoidTolls?.let { putBoolean(KEY_AVOID_TOLLS, it) }
+            avoidHighways?.let { putBoolean(KEY_AVOID_HIGHWAYS, it) }
+        }.apply()
         pushSettings()
         app.getSharedPreferences(SAVE, Context.MODE_PRIVATE).edit()
-            .putLong("lat", lat.toRawBits()).putLong("lng", lng.toRawBits()).putString("name", name).apply()
+            .putLong("lat", lat.toRawBits()).putLong("lng", lng.toRawBits()).putString("name", name).putInt("transport", transport).putBoolean("stepsOnly", stepsOnly).apply()
         NativeCore.navStart(lat, lng, name, stepsOnly, transport)
         DiagLog.post("iosnav trip start dest=$name steps=$stepsOnly transport=$transport")
         serviceAsked = true
@@ -142,11 +147,16 @@ object NavTrip {
     /** The traffic alert's card was answered: "Yes" (drive the faster route) or "No" / X. */
     fun answerAlert(accept: Boolean) = NativeCore.navAnswerAlert(accept)
 
-    /** Saved destination {lat, lng, name} of a trip that was running when the app process ended, or null. */
-    fun savedTrip(ctx: Context): Triple<Double, Double, String>? {
+    data class SavedTrip(val lat: Double, val lng: Double, val name: String, val transport: Int, val stepsOnly: Boolean)
+    /** Resume Route dialog reads the existing prefs save; Rust rejects corrupt/missing coordinates.
+     * The saved mode and steps-only choice survive a process restart. No automatic navigation start. */
+    fun savedTrip(ctx: Context): SavedTrip? {
         val p = ctx.getSharedPreferences(SAVE, Context.MODE_PRIVATE)
-        if (!p.contains("name")) return null
-        return Triple(Double.fromBits(p.getLong("lat", 0)), Double.fromBits(p.getLong("lng", 0)), p.getString("name", "") ?: "")
+        if (!p.contains("name") || !p.contains("lat") || !p.contains("lng")) return null
+        val at = com.iosmaps.core.SmallIssues.destination(Double.fromBits(p.getLong("lat", 0)), Double.fromBits(p.getLong("lng", 0)),
+            false, null, false, Double.NaN, Double.NaN) ?: return null
+        val transport = p.getInt("transport", 0).takeIf { it in 0..2 } ?: return null
+        return SavedTrip(at.first, at.second, p.getString("name", "") ?: "", transport, p.getBoolean("stepsOnly", false))
     }
     fun clearSavedTrip(ctx: Context) { ctx.getSharedPreferences(SAVE, Context.MODE_PRIVATE).edit().clear().apply() }
 
@@ -227,7 +237,7 @@ object NavTrip {
 
     private fun speak(seq: Long, text: String) {
         val p = app.getSharedPreferences(SETTINGS, Context.MODE_PRIVATE)
-        val vol = minOf(1f, VOICE_VOLUMES[p.getInt(KEY_VOICE_VOLUME, 1).coerceIn(0, 2)])
+        val vol = com.iosmaps.core.SmallIssues.volume(p.getInt(KEY_VOICE_VOLUME, 1))
         wake(p.getBoolean(KEY_WAKE_DEVICE, true))
         voice().speak(spokenVoice(), text, vol, null) { ok -> if (!ok) NativeCore.navSpokenResult(seq, false) }
     }

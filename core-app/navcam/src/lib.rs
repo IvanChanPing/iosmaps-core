@@ -24,6 +24,7 @@ mod table;
 pub mod puck;
 pub mod route_match;
 pub mod route_tiles;
+pub mod small_issues;
 pub mod sun;
 pub mod traffic;
 pub mod traffic_join;
