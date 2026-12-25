@@ -8,6 +8,7 @@
 // selection and the stop rim. It reports geodetic and flat-camera differences.
 #include "camera.hpp"
 #include <cstddef>
+#include <functional>
 #include <vector>
 
 namespace iosmaps::core::globe {
@@ -109,7 +110,9 @@ void dayLight(double cx, double cy, double out[3]);
 void lightInTile(const TileKey&, const double lightEcef[3], float out[3]);
 // Ordinary traversal, centre first. The renderer owns the 512-unit data-parent rule.
 // ground: metres of the raised ground under the middle of the screen, 0 on a flat map.
-std::vector<TileKey> selectTiles(const View&, int maxLevel, double ground = 0);
+// bounds: lowest and highest metres of a square when they are known (satellite mountains, sat_heights.hpp).
+std::vector<TileKey> selectTiles(const View&, int maxLevel, double ground = 0,
+                                 const std::function<void(const TileKey&, double& low, double& high)>& bounds = {});
 void ecefFromLatLon(double lat, double lon, double h, double out[3]);
 // Pixel coordinates remain available off screen for points in front of the camera.
 // OURS: visible includes frustum and ellipsoid occlusion, without label styling.

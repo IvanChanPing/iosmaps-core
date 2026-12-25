@@ -269,12 +269,14 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
     m.stylesheetUrl = check.endpoint;
 
     bool haveBase = false, haveRoads = false, haveDetail = false, haveBuildings = false, havePois = false, havePoisV1 = false;
-    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false, haveSatellite = false, haveCoverage = false, haveSkeleton = false, haveTraffic = false, haveTransit = false, haveSatPoles = false, haveSatNight = false;
+    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false, haveSatellite = false, haveCoverage = false, haveSkeleton = false, haveTraffic = false, haveTransit = false, haveSatPoles = false, haveSatNight = false, haveSatHeights = false;
     m.token = token;
     Tileset poisV1;
     for (const Field& field : records) {
         const Record rec = readRecord(field);
         if (!haveSatellite && rec.style == 7 && rec.scale == 1 && rec.tileSize == 2) { m.satellite = tilesetFrom(rec, 7, token); haveSatellite = true; continue; }
+        if (!haveSatNight && rec.style == 33 && rec.scale == 1 && rec.tileSize == 2) { m.satelliteNight = tilesetFrom(rec, 33, token); haveSatNight = true; continue; }
+        if (!haveSatHeights && rec.style == 92 && rec.scale == 1 && rec.tileSize == 1) { m.satelliteHeights = tilesetFrom(rec, 92, token); haveSatHeights = true; continue; }
         if (rec.scale != 0 || rec.tileSize != 2) continue;
         if (!haveBase && rec.style == 1 && rec.requestStyle == 1) { m.base = tilesetFrom(rec, 1, token); haveBase = true; }
         else if (!haveRoads && rec.style == 20) { m.roads = tilesetFrom(rec, 20, token); haveRoads = true; }
@@ -297,7 +299,6 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
         else if (!haveTraffic && rec.style == 12) { m.traffic = tilesetFrom(rec, 12, token); haveTraffic = true; }
         else if (!haveTransit && rec.style == 37) { m.transit = tilesetFrom(rec, 37, token); haveTransit = true; }
         else if (!haveSatPoles && rec.style == 91) { m.satellitePoles = tilesetFrom(rec, 91, token); haveSatPoles = true; }
-        else if (!haveSatNight && rec.style == 33) { m.satelliteNight = tilesetFrom(rec, 33, token); haveSatNight = true; }
     }
     if (!havePois && havePoisV1) m.pois = poisV1;
     if (!haveBase) throw ServiceError("manifest: no style-1 base tileset");
@@ -426,7 +427,13 @@ Request satellitePoleRequest(const Manifest& m, int face, int z, std::uint32_t x
 
 Request satelliteNightRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_t y) {
     if (m.satelliteNight.endpoint.empty() || m.satelliteNight.version.empty() || m.token.empty()) throw ServiceError("manifest: no style-33 city lights");
-    return signedPhotoRequest(m, m.satelliteNight.endpoint + "?style=33&size=2&scale=0&v=" + m.satelliteNight.version + "&z=" + std::to_string(z) +
+    return signedPhotoRequest(m, m.satelliteNight.endpoint + "?style=33&size=2&scale=1&v=" + m.satelliteNight.version + "&z=" + std::to_string(z) +
+                                 "&x=" + std::to_string(x) + "&y=" + std::to_string(y));
+}
+
+Request satelliteHeightRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_t y) {
+    if (m.satelliteHeights.endpoint.empty() || m.satelliteHeights.version.empty() || m.token.empty()) throw ServiceError("manifest: no style-92 heights");
+    return signedPhotoRequest(m, m.satelliteHeights.endpoint + "?style=92&size=1&scale=1&v=" + m.satelliteHeights.version + "&z=" + std::to_string(z) +
                                  "&x=" + std::to_string(x) + "&y=" + std::to_string(y));
 }
 

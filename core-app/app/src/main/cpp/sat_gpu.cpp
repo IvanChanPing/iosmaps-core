@@ -6,8 +6,8 @@
 
 namespace iosmaps::core {
 namespace {
-struct SatPush { float transform[4], rotation[4], crop[4], view[4], sun[4]; };
-static_assert(sizeof(SatPush) == 80, "satellite push block");
+struct SatPush { float transform[4], rotation[4], crop[4], view[4], sun[4], relief[4], area[4]; };
+static_assert(sizeof(SatPush) == 112, "satellite push block");
 std::string vkFail(const char* what, VkResult r) { return std::string(what) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")"; }
 constexpr int kGrid = 17;   // vertices per side
 }  // namespace
@@ -26,8 +26,11 @@ VkSatellite::~VkSatellite() {
     if (uploadPool_) vkDestroyCommandPool(device_, uploadPool_, nullptr);
     if (pool_) vkDestroyDescriptorPool(device_, pool_, nullptr);
     if (sampler_) vkDestroySampler(device_, sampler_, nullptr);
+    if (heightSampler_) vkDestroySampler(device_, heightSampler_, nullptr);
     if (pipe_) vkDestroyPipeline(device_, pipe_, nullptr);
     if (fadePipe_) vkDestroyPipeline(device_, fadePipe_, nullptr);
+    if (reliefPipe_) vkDestroyPipeline(device_, reliefPipe_, nullptr);
+    if (reliefFadePipe_) vkDestroyPipeline(device_, reliefFadePipe_, nullptr);
     if (layout_) vkDestroyPipelineLayout(device_, layout_, nullptr);
     if (texLayout_) vkDestroyDescriptorSetLayout(device_, texLayout_, nullptr);
 }
@@ -43,13 +46,13 @@ std::uint32_t VkSatellite::memoryType(std::uint32_t bits, VkMemoryPropertyFlags 
 bool VkSatellite::init(VkRenderPass renderPass, VkDescriptorSetLayout records, const std::uint32_t* vs, std::size_t vsBytes,
                        const std::uint32_t* fs, std::size_t fsBytes, std::string& error) {
     VkResult r;
-    VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; si.bindingCount = 1; si.pBindings = &b;
     if ((r = vkCreateDescriptorSetLayout(device_, &si, nullptr, &texLayout_)) != VK_SUCCESS) { error = vkFail("sat set layout", r); return false; }
-    const VkDescriptorSetLayout sets[3] = {records, texLayout_, texLayout_};   // records, the photo, its city lights
+    const VkDescriptorSetLayout sets[4] = {records, texLayout_, texLayout_, texLayout_};   // records, the photo, its city lights, its heights
     VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SatPush)};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    li.setLayoutCount = 3; li.pSetLayouts = sets; li.pushConstantRangeCount = 1; li.pPushConstantRanges = &range;
+    li.setLayoutCount = 4; li.pSetLayouts = sets; li.pushConstantRangeCount = 1; li.pPushConstantRanges = &range;
     if ((r = vkCreatePipelineLayout(device_, &li, nullptr, &layout_)) != VK_SUCCESS) { error = vkFail("sat pipeline layout", r); return false; }
     struct Modules { VkDevice d; VkShaderModule m[2]{}; ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(d, x, nullptr); } } modules{device_};
     const std::uint32_t* code[2] = {vs, fs}; const std::size_t sizes[2] = {vsBytes, fsBytes};
@@ -61,8 +64,8 @@ bool VkSatellite::init(VkRenderPass renderPass, VkDescriptorSetLayout records, c
         stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
         stages[i].module = modules.m[i]; stages[i].pName = "main";
     }
-    VkVertexInputBindingDescription binding{0, 8, VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription attr{0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
+    VkVertexInputBindingDescription binding{0, 12, VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription attr{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
     VkPipelineVertexInputStateCreateInfo vin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vin.vertexBindingDescriptionCount = 1; vin.pVertexBindingDescriptions = &binding; vin.vertexAttributeDescriptionCount = 1; vin.pVertexAttributeDescriptions = &attr;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO}; ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -85,10 +88,16 @@ bool VkSatellite::init(VkRenderPass renderPass, VkDescriptorSetLayout records, c
     opaque.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA; opaque.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA; opaque.colorBlendOp = VK_BLEND_OP_ADD;
     opaque.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; opaque.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA; opaque.alphaBlendOp = VK_BLEND_OP_ADD;
     if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &fadePipe_)) != VK_SUCCESS) { error = vkFail("sat fade pipeline", r); return false; }
+    dss.depthTestEnable = VK_TRUE; dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;   // raised ground: a fading photo is tested only
+    if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &reliefFadePipe_)) != VK_SUCCESS) { error = vkFail("sat relief fade pipeline", r); return false; }
+    dss.depthWriteEnable = VK_TRUE; opaque.blendEnable = VK_FALSE;
+    if ((r = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, &reliefPipe_)) != VK_SUCCESS) { error = vkFail("sat relief pipeline", r); return false; }
     VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sc.magFilter = sc.minFilter = VK_FILTER_LINEAR; sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; sc.maxLod = 0.f;
     if ((r = vkCreateSampler(device_, &sc, nullptr, &sampler_)) != VK_SUCCESS) { error = vkFail("sat sampler", r); return false; }
+    sc.magFilter = sc.minFilter = VK_FILTER_NEAREST;   // sat.vert reads single points
+    if ((r = vkCreateSampler(device_, &sc, nullptr, &heightSampler_)) != VK_SUCCESS) { error = vkFail("sat height sampler", r); return false; }
     VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxTiles};
     VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; pci.maxSets = kMaxTiles; pci.poolSizeCount = 1; pci.pPoolSizes = &size;
@@ -100,11 +109,22 @@ bool VkSatellite::init(VkRenderPass renderPass, VkDescriptorSetLayout records, c
     if ((r = vkCreateFence(device_, &fi, nullptr, &uploadFence_)) != VK_SUCCESS) { error = vkFail("sat fence", r); return false; }
     // Shared grid: 17 x 17 vertices (x, y in 0..1, y up), 16 x 16 cells, two triangles each.
     std::vector<float> verts; std::vector<std::uint16_t> idx;
-    for (int j = 0; j < kGrid; ++j) for (int i = 0; i < kGrid; ++i) { verts.push_back(float(i) / (kGrid - 1)); verts.push_back(float(j) / (kGrid - 1)); }
+    for (int j = 0; j < kGrid; ++j) for (int i = 0; i < kGrid; ++i) { verts.push_back(float(i) / (kGrid - 1)); verts.push_back(float(j) / (kGrid - 1)); verts.push_back(0.f); }
     for (int j = 0; j + 1 < kGrid; ++j) for (int i = 0; i + 1 < kGrid; ++i) {
         const std::uint16_t a = std::uint16_t(j * kGrid + i), b2 = std::uint16_t(a + 1), c = std::uint16_t(a + kGrid), d = std::uint16_t(c + 1);
         idx.insert(idx.end(), {a, b2, d, a, d, c});
     }
+    indexCount_ = std::uint32_t(idx.size());
+    for (int side = 0; side < 4; ++side) {   // the edge skirt, drawn only for raised ground: every edge point again, hanging down
+        const auto edge = [&](int i) { return side == 0 ? i : side == 1 ? (kGrid - 1) * kGrid + i : side == 2 ? i * kGrid : i * kGrid + kGrid - 1; };
+        const std::uint16_t first = std::uint16_t(verts.size() / 3);
+        for (int i = 0; i < kGrid; ++i) { const int v = 3 * edge(i); verts.insert(verts.end(), {verts[v], verts[v + 1], 1.f}); }
+        for (int i = 0; i + 1 < kGrid; ++i) {
+            const std::uint16_t a = std::uint16_t(edge(i)), b2 = std::uint16_t(edge(i + 1)), c = std::uint16_t(first + i), d = std::uint16_t(c + 1);
+            idx.insert(idx.end(), {a, b2, d, a, d, c});
+        }
+    }
+    skirtCount_ = std::uint32_t(idx.size()) - indexCount_;
     const VkDeviceSize vbytes = verts.size() * 4, ibytes = idx.size() * 2;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = vbytes + ibytes;
     bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -120,7 +140,7 @@ bool VkSatellite::init(VkRenderPass renderPass, VkDescriptorSetLayout records, c
     std::memcpy(mapped, verts.data(), vbytes);
     std::memcpy(static_cast<unsigned char*>(mapped) + vbytes, idx.data(), ibytes);
     vkUnmapMemory(device_, meshMemory_);
-    indexOffset_ = vbytes; indexCount_ = std::uint32_t(idx.size());
+    indexOffset_ = vbytes;
     diag::log("vk satellite ready maxTiles=%u grid=%d", kMaxTiles, kGrid);
     return true;
 }
@@ -133,15 +153,16 @@ void VkSatellite::release(Tile& t) {
     t = {};
 }
 
-bool VkSatellite::upload(const TileKey& key, int width, int height, const std::uint8_t* rgba, std::uint64_t frame, std::string& error) {
+bool VkSatellite::upload(const TileKey& key, int width, int height, const std::uint8_t* rgba, std::uint64_t frame, std::string& error, bool metres) {
     if (tiles_.count(key)) return true;
     if (tiles_.size() >= kMaxTiles) evict(kMaxTiles - 1, frame);
     if (tiles_.size() >= kMaxTiles) { error = "satellite: all descriptor sets in use"; return false; }
     if (width <= 0 || height <= 0 || !rgba) { error = "satellite: empty image"; return false; }
     Tile t;
     const auto fail = [&](const std::string& why) { error = why; release(t); return false; };
+    const VkFormat format = metres ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;   // both 4 bytes a point
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_R8G8B8A8_UNORM; ii.extent = {std::uint32_t(width), std::uint32_t(height), 1};
+    ii.imageType = VK_IMAGE_TYPE_2D; ii.format = format; ii.extent = {std::uint32_t(width), std::uint32_t(height), 1};
     ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT; ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     VkResult r = vkCreateImage(device_, &ii, nullptr, &t.image);
@@ -153,7 +174,7 @@ bool VkSatellite::upload(const TileKey& key, int width, int height, const std::u
     if ((r = vkAllocateMemory(device_, &ai, nullptr, &t.memory)) != VK_SUCCESS) return fail(vkFail("sat image memory", r));
     if ((r = vkBindImageMemory(device_, t.image, t.memory, 0)) != VK_SUCCESS) return fail(vkFail("sat image bind", r));
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image = t.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_R8G8B8A8_UNORM; vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vi.image = t.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = format; vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if ((r = vkCreateImageView(device_, &vi, nullptr, &t.view)) != VK_SUCCESS) return fail(vkFail("sat image view", r));
     const VkDeviceSize bytes = VkDeviceSize(width) * VkDeviceSize(height) * 4;
     VkBuffer stage = VK_NULL_HANDLE; VkDeviceMemory stageMemory = VK_NULL_HANDLE;
@@ -183,7 +204,7 @@ bool VkSatellite::upload(const TileKey& key, int width, int height, const std::u
     vkCmdCopyBufferToImage(cmd, stage, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     vkEndCommandBuffer(cmd);
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount = 1; submit.pCommandBuffers = &cmd;
     r = vkQueueSubmit(queue_, 1, &submit, uploadFence_);
@@ -195,7 +216,7 @@ bool VkSatellite::upload(const TileKey& key, int width, int height, const std::u
     if (r != VK_SUCCESS) return fail(vkFail("sat upload", r));
     VkDescriptorSetAllocateInfo dsa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO}; dsa.descriptorPool = pool_; dsa.descriptorSetCount = 1; dsa.pSetLayouts = &texLayout_;
     if ((r = vkAllocateDescriptorSets(device_, &dsa, &t.set)) != VK_SUCCESS) return fail(vkFail("sat descriptor set", r));
-    VkDescriptorImageInfo info{sampler_, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo info{metres ? heightSampler_ : sampler_, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}; w.dstSet = t.set; w.dstBinding = 0; w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &info;
     vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
@@ -211,7 +232,8 @@ std::size_t VkSatellite::draw(VkCommandBuffer cmd, const std::vector<Draw>& draw
     for (const auto& d : draws) {
         const auto it = tiles_.find(d.tex);
         if (it == tiles_.end()) continue;
-        const VkPipeline pipe = d.alpha < 1 ? fadePipe_ : pipe_;
+        const bool relief = d.relief[3] > 0;
+        const VkPipeline pipe = relief ? (d.alpha < 1 ? reliefFadePipe_ : reliefPipe_) : d.alpha < 1 ? fadePipe_ : pipe_;
         if (bound != pipe) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             const VkDeviceSize zero = 0;
@@ -222,8 +244,11 @@ std::size_t VkSatellite::draw(VkCommandBuffer cmd, const std::vector<Draw>& draw
         const auto night = d.lights ? tiles_.find(d.night) : tiles_.end();
         const bool lights = night != tiles_.end();
         if (lights) night->second.lastFrame = frame;
-        const VkDescriptorSet photos[2] = {it->second.set, lights ? night->second.set : it->second.set};
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 2, photos, 0, nullptr);
+        const auto ground = d.raised ? tiles_.find(d.heights) : tiles_.end();
+        const bool raised = ground != tiles_.end();
+        if (raised) ground->second.lastFrame = frame;   // also while the ground is flat, so that it is there when the map is tilted
+        const VkDescriptorSet photos[3] = {it->second.set, lights ? night->second.set : it->second.set, raised ? ground->second.set : it->second.set};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 3, photos, 0, nullptr);
         SatPush p{};
         std::copy(d.transform, d.transform + 4, p.transform);
         std::copy(rotation, rotation + 4, p.rotation);
@@ -231,8 +256,11 @@ std::size_t VkSatellite::draw(VkCommandBuffer cmd, const std::vector<Draw>& draw
         p.view[0] = float(d.record); p.view[1] = d.face ? float(d.face) : d.globe ? 1.f : 0.f; p.view[2] = d.globe ? (lights ? 1.f : 0.f) : obliqueCos; p.view[3] = d.alpha;
         std::copy(d.sun, d.sun + 3, p.sun);
         p.sun[3] = d.dark;
+        std::copy(d.relief, d.relief + 4, p.relief);
+        std::copy(d.area, d.area + 4, p.area);
+        if (!raised) p.relief[0] = 0;
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
-        vkCmdDrawIndexed(cmd, indexCount_, 1, 0, 0, 0);
+        vkCmdDrawIndexed(cmd, relief && d.alpha >= 1 ? indexCount_ + skirtCount_ : indexCount_, 1, 0, 0, 0);
         it->second.lastFrame = frame;
         ++drawn;
     }

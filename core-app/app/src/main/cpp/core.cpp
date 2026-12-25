@@ -14,6 +14,7 @@
 #include "puck.hpp"
 #include "road_decal.hpp"
 #include "satellite.hpp"
+#include "sat_heights.hpp"
 #include "saved_versions.hpp"
 #include "job_queue.hpp"
 #include "mesh.hpp"
@@ -220,7 +221,8 @@ std::atomic<bool> touching{false};        // a finger is on the map (frame-gap m
 // Map API (core.hpp project/unproject/mapCamera): the camera of the last presented frame, guarded by `mutex`.
 // streets/lift: the street tiles' ground heights and how far the picture raised them (terrainG; 0 = flat), so that the map API finds what lies
 // under a finger on raised ground (height audit: tap-hit-test, iOS MapDataAccess::heightAtCoordinate).
-struct PresentedView { CameraState cam; bool globe = false; std::uint64_t id = 0; std::vector<transit::Ground> streets; float lift = 0; };
+// relief: the mountains of the satellite view instead (sat_heights.hpp), lift = 1 then.
+struct PresentedView { CameraState cam; bool globe = false; std::uint64_t id = 0; std::vector<transit::Ground> streets; float lift = 0; std::shared_ptr<const SatRelief> relief; };
 PresentedView presentedView;
 // App pins / route lines (core.hpp markPin/markLine/markImage; drawn by VkMarks, marks_gpu.hpp), guarded by `mutex`.
 // Kotlin pushes only changes; the render thread copies them when markVersion moved and projects them with each frame's
@@ -418,7 +420,7 @@ bool sameContent(const apple::Manifest& a, const apple::Manifest& b) {
     const auto same = [](const apple::Tileset& x, const apple::Tileset& y) {
         return x.style == y.style && x.version == y.version && x.endpoint == y.endpoint && x.query == y.query;
     };
-    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && same(a.skeleton,b.skeleton) && same(a.satellite,b.satellite) && same(a.satellitePoles,b.satellitePoles) && same(a.satelliteNight,b.satelliteNight) && a.stylesheetSha1 == b.stylesheetSha1;
+    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && same(a.skeleton,b.skeleton) && same(a.satellite,b.satellite) && same(a.satellitePoles,b.satellitePoles) && same(a.satelliteNight,b.satelliteNight) && same(a.satelliteHeights,b.satelliteHeights) && a.stylesheetSha1 == b.stylesheetSha1;
 }
 
 // Fetches the manifest (and the stylesheet when its digest changed) and publishes them; load thread only.
@@ -434,6 +436,8 @@ bool refreshService(std::array<std::uint8_t, SHA_DIGEST_LENGTH>& sheetDigest) {
               manifest->stylesheetName.c_str());
     diag::log("manifest detail style=%d version=%s coverage=%zu", manifest->detail.style,
               manifest->detail.version.c_str(), manifest->detail.coverage.size());
+    diag::log("manifest satellite photos=%s poles=%s lights=%s heights=%s (zooms %x)", manifest->satellite.version.c_str(), manifest->satellitePoles.version.c_str(),
+              manifest->satelliteNight.version.c_str(), manifest->satelliteHeights.version.c_str(), manifest->satelliteHeights.zooms);
     {
         std::lock_guard<std::mutex> l(mutex);
         loadLine = "manifest " + std::to_string(m.body.size()) + " B in " + std::to_string(static_cast<int>(m.seconds * 1000)) + " ms";
@@ -526,7 +530,7 @@ void dropReplacedFiles() {
         if (!svc || std::strtoull(svc->base.version.c_str(), nullptr, 10) < newestStreet) return;
     }
     const std::map<std::string, std::string> versions{
-        {"sat", svc->satellite.version}, {"satp", svc->satellitePoles.version}, {"satn", svc->satelliteNight.version}, {"ground", svc->detail.version}, {"pole", svc->poles.version},
+        {"sat", svc->satellite.version}, {"satp", svc->satellitePoles.version}, {"satn", svc->satelliteNight.version}, {"sath", svc->satelliteHeights.version}, {"ground", svc->detail.version}, {"pole", svc->poles.version},
         {"dvmt", svc->materials.version}, {"lmodel", svc->models.version}, {"dvem", svc->detailCoverage.version}};
     const auto isCurrentBuilt = [&](const std::string& layer, int z, std::uint32_t x, std::uint32_t y, const std::string& name) {
         for (std::uint8_t i = 0; i < kMeshLayers; ++i) {
@@ -1809,9 +1813,12 @@ Cover tileCoverage(const TileId& id,const CameraState& cam,const std::vector<VkR
 // Purpose: data tiles for the globe. The 512-unit data tile is the parent of each 256-unit selector tile
 // (GLOBE_SPEC 20:45 answer 2); selector order (centre first) is kept and duplicates dropped.
 // Invocation: planned frames in globe mode. Verification: globe_check selection gate + "globe mode" log line.
-std::vector<TileKey> globeDataTiles(const globe::View& view, double ground) {
+// relief: raised satellite mountains, whose heights decide which squares reach into the picture (null = none).
+std::vector<TileKey> globeDataTiles(const globe::View& view, double ground, const SatRelief* relief) {
     std::vector<TileKey> out;
-    for (const auto& k : globe::selectTiles(view, 25, ground)) {
+    std::function<void(const TileKey&, double&, double&)> bounds;
+    if (relief) bounds = [relief](const TileKey& k, double& low, double& high) { relief->bounds(k, low, high); };
+    for (const auto& k : globe::selectTiles(view, 25, ground, bounds)) {
         const TileKey p = k.z > 0 ? k.parent() : k;
         if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
     }
@@ -2131,11 +2138,13 @@ void satelliteWorker() {
             std::lock_guard<std::mutex> l(mutex);
             return std::find(satWanted.begin(), satWanted.end(), key) != satWanted.end();
         };
-        const bool night = key.z >= satellite::kNightKeyBase;   // city lights (style 33) of the map square key.z - kNightKeyBase
-        const int face = !night && key.z >= ground::kPoleKeyBase ? key.z - ground::kPoleKeyBase : 0;   // 2 / 5 = a pole photo, 0 = style 7
+        const bool heights = key.z >= satellite::kHeightKeyBase;   // height tile (style 92) of the map square key.z - kHeightKeyBase
+        const bool night = !heights && key.z >= satellite::kNightKeyBase;   // city lights (style 33) of the map square key.z - kNightKeyBase
+        const int face = !heights && !night && key.z >= ground::kPoleKeyBase ? key.z - ground::kPoleKeyBase : 0;   // 2 / 5 = a pole photo, 0 = style 7
         try {
             char name[160];
             if (face) std::snprintf(name, sizeof name, "/satp-%s-%d-%u-%u.bin", svc->satellitePoles.version.c_str(), face, key.x, key.y);
+            else if (heights) std::snprintf(name, sizeof name, "/sath-%s-%d-%u-%u.bin", svc->satelliteHeights.version.c_str(), key.z - satellite::kHeightKeyBase, key.x, key.y);
             else if (night) std::snprintf(name, sizeof name, "/satn-%s-%d-%u-%u.bin", svc->satelliteNight.version.c_str(), key.z - satellite::kNightKeyBase, key.x, key.y);
             else std::snprintf(name, sizeof name, "/sat-%s-%d-%u-%u.bin", svc->satellite.version.c_str(), key.z, key.x, key.y);
             const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
@@ -2143,6 +2152,7 @@ void satelliteWorker() {
             const bool fromDisk = !raw.empty();
             if (raw.empty()) {
                 const auto request = face ? apple::satellitePoleRequest(*svc, face, kSatPoleZoom, key.x, key.y)
+                                   : heights ? apple::satelliteHeightRequest(*svc, key.z - satellite::kHeightKeyBase, key.x, key.y)
                                    : night ? apple::satelliteNightRequest(*svc, key.z - satellite::kNightKeyBase, key.x, key.y)
                                           : apple::satelliteRequest(*svc, key.z, key.x, key.y);
                 char what[64]; std::snprintf(what, sizeof what, "satellite %d/%u/%u", key.z, key.x, key.y);
@@ -2150,10 +2160,20 @@ void satelliteWorker() {
                 if (r.cancelled) { std::lock_guard<std::mutex> l(mutex); satBusy.erase(key); continue; }
                 if (r.status == 204 || r.status == 404) raw.assign(4, 0);   // OURS: no imagery here = EMPTY
                 else if (r.status != 200) throw std::runtime_error("HTTP " + std::to_string(r.status) + " " + r.error);
-                else raw = std::move(r.body);
+                else raw = heights ? ground::gunzipIfNeeded(std::move(r.body)) : std::move(r.body);
+                if (heights && raw.size() < 4) raw.assign(4, 0);   // no heights at this zoom here: a coarser tile covers it
                 writeWholeFile(path, raw);
             } else utimensat(AT_FDCWD, path.c_str(), nullptr, 0);
-            auto image = std::make_shared<satellite::Image>(satellite::decode(raw.data(), raw.size()));
+            auto image = std::make_shared<satellite::Image>();
+            if (heights) {
+                auto metres = std::make_shared<HeightRaster>(decodeHeightTile(raw.data(), raw.size()));
+                image->empty = metres->width == 0;
+                if (!image->empty) {
+                    diag::log("satellite heights %d/%u/%u %.0f..%.0f m", key.z - satellite::kHeightKeyBase, key.x, key.y, metres->low, metres->high);
+                    image->width = int(metres->width); image->height = int(metres->height);
+                    image->heights = std::move(metres);
+                }
+            } else *image = satellite::decode(raw.data(), raw.size());
             if (image->empty) {
                 diag::log("satellite empty %d/%u/%u disk=%d", key.z, key.x, key.y, fromDisk ? 1 : 0);
                 std::lock_guard<std::mutex> l(mutex);
@@ -2578,7 +2598,9 @@ void renderLoop() {
             else {std::lock_guard<std::mutex> lock(mutex);if(frameGeneration==surfaceGeneration&&!goneRequested)completeSurfaceRedrawLocked(frameRedrawTicket,"presented");}
             continue;
         }
-        const auto data = globeOn ? globeDataTiles(globeView, camera.groundMetres()) : dataTiles(cam);
+        static SatRelief relief;    // render thread only: the satellite mountains of the last picture, renewed in the satellite part below
+        bool reliefMoving = false;
+        const auto data = globeOn ? globeDataTiles(globeView, camera.groundMetres(), satelliteMode && relief.strength > 0 ? &relief : nullptr) : dataTiles(cam);
         std::shared_ptr<const apple::Manifest> svc;
         std::uint64_t revision;
         { std::lock_guard<std::mutex> l(mutex); svc = service; revision = serviceRevision; }
@@ -2634,6 +2656,7 @@ void renderLoop() {
                 std::string why;
                 if (!renderer->uploadSatellite(k, *image, why))
                     diag::log("satellite upload %d/%u/%u FAILED %s", k.z, k.x, k.y, why.c_str());
+                else if (image->heights) relief.put({k.z - satellite::kHeightKeyBase, k.x, k.y}, image->heights);
             }
             std::vector<VkRenderer::SatPlan> plan;
             std::vector<TileKey> missing, holes;
@@ -2661,6 +2684,62 @@ void renderLoop() {
                     }
                     if (plan.size() == before) holes.push_back(s);
                 }
+            }
+            // Mountains (sat_heights.hpp): the height tile of every square, asked together with its photo like iOS; while the finest one is not there yet
+            // the next coarser one stands in. Then how far the ground is raised in this picture and which height is drawn at zero.
+            for (auto it = relief.rasters.begin(); it != relief.rasters.end();) {
+                if (renderer->hasSatellite({satellite::kHeightKeyBase + it->first.z, it->first.x, it->first.y})) { ++it; continue; }
+                it = relief.rasters.erase(it);
+                relief.ranges.clear();
+            }
+            {
+                static double grown = 0;             // 0 .. 1: heights that arrive while the map is tilted rise in half a second
+                static bool zeroKnown = false, logged = false;
+                static auto at = Clock::now(), loggedAt = Clock::now();
+                const double dt = std::min(msSince(at) / 1000, 0.1);
+                at = Clock::now();
+                float strength = 0;
+                if (sat && svc && !svc->satelliteHeights.endpoint.empty()) {
+                    std::vector<TileKey> wanted;
+                    const auto want = [&](const TileKey& s) {
+                        for (const int z : {13, 11, 7}) {   // the zooms that have heights (8, 9, 10 and 12 answered empty or with an error)
+                            if (z > s.z || !svc->satelliteHeights.covers(z)) continue;
+                            const TileKey k{satellite::kHeightKeyBase + z, s.x >> (s.z - z), s.y >> (s.z - z)};
+                            if (emptyNow.count(k)) continue;
+                            if (renderer->hasSatellite(k)) return;
+                            if (std::find(wanted.begin(), wanted.end(), k) == wanted.end()) wanted.push_back(k);
+                        }
+                    };
+                    for (const auto& p : plan) want(p.geom);
+                    for (const auto& s : holes) want(s);
+                    std::stable_sort(wanted.begin(), wanted.end(), [](const TileKey& a, const TileKey& b) { return a.z < b.z; });
+                    missing.insert(cam.pitch > 0 ? missing.begin() : missing.end(), wanted.begin(), wanted.end());
+                    const double* e = globeView.eye;
+                    const double flat = std::hypot(e[0], e[1]), lat = std::atan2(e[2], flat * (1 - 0.00669437999014)), lon = std::atan2(e[1], e[0]);
+                    double under[3], target = 0, below = 0, ex = 0, ey = 0;
+                    globe::ecefFromLatLon(lat, lon, 0, under);
+                    const double eye = std::sqrt((e[0] - under[0]) * (e[0] - under[0]) + (e[1] - under[1]) * (e[1] - under[1]) + (e[2] - under[2]) * (e[2] - under[2]));
+                    const double full = globeOn ? satellite_relief_strength(cam.pitch, eye) : 0;
+                    const bool known = relief.metres(cam.cx, cam.cy, target);
+                    if (known || zeroKnown) {
+                        grown = full > 0 ? std::min(1.0, grown + dt / 0.5) : 1;
+                        strength = float(full * grown);
+                        worldFromLatLon(lat * 57.29577951308232, lon * 57.29577951308232, ex, ey);
+                        if (!relief.metres(ex, ey, below)) below = target;
+                        const double goal = known ? satellite_relief_zero(target, below, eye, strength) : relief.zero;
+                        relief.zero = !zeroKnown || !(full > 0) ? goal : relief.zero + (goal - relief.zero) * (1 - std::exp(-dt / 0.15));
+                        if (std::abs(goal - relief.zero) < 0.1) relief.zero = goal;
+                        zeroKnown = true;
+                        reliefMoving = strength > 0 && (grown < 1 || relief.zero != goal);
+                    }
+                    if ((strength > 0) != logged || (strength > 0 && msSince(loggedAt) > 5000)) {
+                        logged = strength > 0; loggedAt = Clock::now();
+                        diag::log("satellite mountains strength=%.2f zero=%.0f m middle=%.0f m under camera=%.0f m camera=%.0f m heights=%zu wanted=%zu", strength,
+                                  relief.zero, target, below, eye, relief.rasters.size(), wanted.size());
+                    }
+                } else { zeroKnown = false; grown = 0; }
+                relief.strength = strength;
+                renderer->setSatelliteRelief(strength, relief.zero);
             }
             // Pole photos on the globe, drawn first so the Mercator photos cover their outer ring (iOS clips them at |z| > 0.9954 of the
             // unit globe instead). A pole is wanted while the view reaches the first / last tile row or its centre lies beyond it.
@@ -2834,7 +2913,8 @@ void renderLoop() {
                 // Shared height datum: the finest drawn tile under the camera target, re-picked after the target moved 5 km.
                 const double mpu = 40075016.686 * std::cos(std::atan(std::sinh(3.141592653589793 * (1 - 2 * cam.cy))));
                 double ddx = cam.cx - fly.datumX; ddx -= std::round(ddx);
-                if (std::isnan(fly.datum) || std::hypot(ddx, cam.cy - fly.datumY) * mpu > 5000) {
+                if (relief.strength > 0) { fly.datum = relief.zero; fly.datumX = cam.cx; fly.datumY = cam.cy; }   // the models stand on the mountains' own zero
+                else if (std::isnan(fly.datum) || std::hypot(ddx, cam.cy - fly.datumY) * mpu > 5000) {
                     const TileKey* best = nullptr;
                     for (const auto& k : drawn) {
                         const double n = std::ldexp(1.0, k.z);
@@ -3206,10 +3286,21 @@ void renderLoop() {
                 mf.ground = globe::groundDepth(globeView, liftPx);
                 mf.depth = mf.ground.eye[3] > 0;
             }
-            const float lineG = renderer->terrainG();   // item 22: route lines follow the raised roads
+            const bool mountains = satelliteMode && globeOn && relief.strength > 0;   // satellite view: everything stands on its raised ground
+            const float lineG = mountains ? 1.f : renderer->terrainG();   // item 22: route lines follow the raised roads
             constexpr double kLiftM = 1.5;   // OURS: how far lines and the car stand above the ground in the hidden test only
             constexpr double kCarHalfDp = 23;   // half the white car disc (NavMapLayer NAV_PUCK_DP 46), before the tilt flattens it
-            const auto ground = lineG > 0 ? renderer->groundSampler() : VkRenderer::GroundSampler{};
+            auto ground = lineG > 0 && !mountains ? renderer->groundSampler() : VkRenderer::GroundSampler{};
+            if (mountains && !data.empty()) {
+                ground.relief = &relief;
+                double west = 1, north = 1, east = 0, south = 0;
+                for (const auto& k : data) {
+                    const double s = std::ldexp(1.0, -k.z);
+                    west = std::min(west, k.x * s); east = std::max(east, (k.x + 1) * s); north = std::min(north, k.y * s); south = std::max(south, (k.y + 1) * s);
+                }
+                latLonFromWorld(west, south, ground.area[0], ground.area[1]);
+                latLonFromWorld(std::min(east, 1 - 1e-9), north, ground.area[2], ground.area[3]);
+            }
             std::vector<DrapedLine> routes;   // raised lines with Apple heights: the car stands on them
             {   // The location dot, under the app's own lines and pins, on the raised ground like the pins below.
                 double lat = 0, lon = 0, wait = 0;
@@ -3254,7 +3345,7 @@ void renderLoop() {
                 // for the depth pass; the flat 3D view lifts it on screen like map.vert (metres * G * px per metre * sin 45).
                 // Lines without Apple point heights (Google routes, other overlays) lie on the ground (iOS DrapingLogic).
                 DrapedLine d;
-                if (lineG > 0) d = drapeLine(ln.latLon, ln.heights, ground.area, [&](double la, double lo) { return ground.at(la, lo); });
+                if (lineG > 0) d = drapeLine(ln.latLon, mountains ? std::vector<float>{} : ln.heights, ground.area, [&](double la, double lo) { return ground.at(la, lo); });
                 const std::size_t dn = d.metres.size();
                 if (dn > 1) {   // DBG/routez (owner 2026-12-23 "in 3D mode route lines are not attached"): drawn line vs ground
                     static double lastRouteZLog = 0;
@@ -3450,7 +3541,7 @@ void renderLoop() {
                                                 satelliteMode ? 0xFF7F7F7Fu : 0xFFF9F5EDu, error, cpuMs, stats);
         publishLabelTaps(*renderer);
         // Upload backlog draws another frame; all other arrivals and touches wake the condition variable.
-        redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts
+        redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame || reliefMoving; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts
         if (result == VkRenderer::Result::Failed) { fail("draw: " + error); renderer.reset(); releaseResults(pendingUploads); continue; }
         if (result == VkRenderer::Result::Retry) { redraw = true; continue; }
         if (result == VkRenderer::Result::Recreate) {
@@ -3472,7 +3563,14 @@ void renderLoop() {
             if (frameGeneration == surfaceGeneration && !goneRequested)
                 completeSurfaceRedrawLocked(frameRedrawTicket, "presented");
             presentedView.cam = cam; presentedView.globe = globeOn; ++presentedView.id;   // map API (project/unproject)
-            presentedView.lift = satelliteMode ? 0.f : renderer->terrainG(); presentedView.streets = std::move(streets);
+            const bool mountains = satelliteMode && globeOn && relief.strength > 0;
+            presentedView.relief = nullptr;
+            if (mountains) {
+                auto shown = std::make_shared<SatRelief>();   // without the ranges, which only the tile choice uses
+                shown->strength = relief.strength; shown->zero = relief.zero; shown->rasters = relief.rasters;
+                presentedView.relief = std::move(shown);
+            }
+            presentedView.lift = mountains ? 1.f : satelliteMode ? 0.f : renderer->terrainG(); presentedView.streets = std::move(streets);
             for(const auto& id:shown){auto it=store.find(id);if(it==store.end()||!it->second.waiting)continue;
                 it->second.waiting=false;const double waited=msSince(it->second.wantedSince);++secShown;secWaitMax=std::max(secWaitMax,waited);
                 if(waited>1000&&slowLogs<10){++slowLogs;diag::log("slow tile %s on screen after ms=%.0f builds=%u",tileName(id).c_str(),waited,it->second.builds);}
@@ -3855,6 +3953,7 @@ double raisedAt(const PresentedView& v, double lat, double lon) {
     if (!(v.lift > 0)) return 0;
     double wx, wy;
     worldFromLatLon(lat, lon, wx, wy);
+    if (v.relief) return v.relief->raised(wx, wy);
     int best = -1;
     float metres = 0;
     for (const auto& t : v.streets) {
@@ -4004,10 +4103,10 @@ bool unproject(float x, float y, double& lat, double& lon) {
     double wx, wy;
     if (v.globe) {
         const globe::View view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
-        if (!globe::groundPoint(view, x, y, wx, wy)) return false;
-        // Raised ground: move the aim until the place found there, at its own height, is the one under the finger.
+        if (v.relief ? !v.relief->under(view, x, y, wx, wy) : !globe::groundPoint(view, x, y, wx, wy)) return false;
+        // Raised streets: move the aim until the place found there, at its own height, is the one under the finger.
         float ax = x, ay = y;
-        for (int i = 0; i < 6 && v.lift > 0; ++i) {
+        for (int i = 0; i < 6 && v.lift > 0 && !v.relief; ++i) {
             latLonFromWorld(wx, wy, lat, lon);
             float px = NAN, py = NAN;
             projectWith(c, true, view, lat, lon, px, py, raisedAt(v, lat, lon));

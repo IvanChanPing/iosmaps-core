@@ -747,6 +747,9 @@ static bool invert4(const double* m, double* inv) {
     return true;
 }
 
+// OURS: the nearest thing drawn in the raised satellite view, as a part of the distance to the middle of the screen.
+constexpr double kReliefNear = 0.05;
+
 // Purpose: the horizon plane in the 16-byte header of the globe record buffer (map_globe.vert "horizon").
 // OURS: iOS's own way of hiding the far side is not traced. Contract: exact WGS84 tangent test, a point P is in front of
 // the horizon iff (Px*Ex + Py*Ey)/a^2 + Pz*Ez/b^2 >= 1 (the same test as globe::project); pulled back to clip space
@@ -1131,7 +1134,7 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
     }
     if (ground_) ground_->evict(kGroundKeep, kGroundBudget, frameNumber_);
     if (landmarks_) landmarks_->evict(24, 96u << 20, frameNumber_);   // OURS: 24 models / 96 MB
-    if (satellite_) satellite_->evict(64, frameNumber_);              // OURS: 64 images (~64 MB at 512 x 512 RGBA8)
+    if (satellite_) satellite_->evict(80, frameNumber_);              // OURS: 80 images: photos of 1 MB, height tiles of 0.25 MB
     return out;
 }
 
@@ -1203,6 +1206,7 @@ VkRenderer::GroundSampler VkRenderer::groundSampler() const {
 float VkRenderer::GroundSampler::at(double lat, double lon) const {
     const double pi = 3.141592653589793, s = std::sin(std::clamp(lat, -85.05, 85.05) * pi / 180);
     const double X = (lon + 180.0) / 360.0, Y = 0.5 - std::log((1 + s) / (1 - s)) / (4 * pi);
+    if (relief) { double m = 0; return relief->metres(X, Y, m) ? float((m - relief->zero) * relief->strength) : NAN; }
     for (const auto& t : tiles) {
         const double m = std::ldexp(1.0, t.key.z), lu = X * m - t.key.x, lv = t.key.y + 1 - Y * m;
         if (lu < 0 || lu > 1 || lv < 0 || lv > 1) continue;
@@ -1591,6 +1595,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if (satelliteOn_ && satellite_) {
             std::vector<VkSatellite::Draw> sd;
             static_assert(SatFades<SatPlan>::kFirstPole == ground::kPoleKeyBase);
+            // Mountains: one real depth for the ground and the Flyover models, 1 - near / distance (no far end, so far ranges are not cut off).
+            // OURS: Flyover models win over ground up to 4 % of the distance nearer (their streets and the ground are nearly the same surface).
+            const bool raisedGround = globeOn_ && satReliefStrength_ > 0;
+            const double groundNear = !raisedGround ? 0 : globeView_.distanceM * kReliefNear / (globeNearDraw && !flyDraws_.empty() ? 1.04 : 1);
             satellitePlan_.each([&](const SatPlan& p, float alpha) {
                 if (!satellite_->has(p.tex)) return;
                 VkSatellite::Draw d{};
@@ -1611,11 +1619,27 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                     }
                 } else if (p.geom.z >= ground::kPoleKeyBase) return;   // never planned flat
                 else tileTransform(camera_, p.geom, d.transform);
+                for (int z = d.face ? 0 : std::min(p.geom.z, 22); z >= satellite::kHeightMinZoom && !d.raised; --z) {   // the finest height tile there is
+                    const int up = p.geom.z - z;
+                    const TileKey k{satellite::kHeightKeyBase + z, p.geom.x >> up, p.geom.y >> up};
+                    if (!satellite_->has(k)) continue;
+                    const double n = std::ldexp(1.0, up);
+                    d.heights = k; d.raised = true;
+                    d.area[0] = float((p.geom.x - (std::uint64_t(k.x) << up)) / n); d.area[1] = float((p.geom.y - (std::uint64_t(k.y) << up)) / n); d.area[2] = float(1 / n);
+                }
                 if (d.globe) {
                     d.night = {satellite::kNightKeyBase + p.tex.z, p.tex.x, p.tex.y};
                     d.lights = !d.face && satellite_->has(d.night);
                     if (d.face) for (int i = 0; i < 3; ++i) d.sun[i] = float(sun[i]); else globe::lightInTile(p.geom, sun, d.sun);
-                    d.dark = night;   // OURS: dark at once, the lights when they arrive, so turning the Earth never flashes a day square on the night side
+                    if (raisedGround && !d.face) {
+                        constexpr double kNorth[3] = {0, 0, 1};
+                        globe::lightInTile(p.geom, kNorth, d.sun);   // sat.vert needs the ellipsoid's own vertical; the night side is never this near
+                        const double n = std::ldexp(1.0, p.geom.z);
+                        d.relief[0] = satReliefStrength_; d.relief[1] = float(satReliefZero_); d.relief[2] = float(n / 40075017.0);   // globe.cpp circumference
+                        d.relief[3] = float(groundNear * (alpha < 1 ? 1.01 : 1));   // a fading photo lies 1 % in front of the one that replaces it
+                        d.area[3] = float(SatRelief::kEdgeSkirt / n * satReliefStrength_);
+                    }
+                    d.dark = raisedGround ? 0 : night;   // OURS: dark at once, the lights when they arrive, so turning the Earth never flashes a day square on the night side
                 }
                 sd.push_back(d);
             });
@@ -1636,6 +1660,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 x.key = d.key; x.alpha = d.alpha; std::copy(d.clip, d.clip + 4, x.clip);
                 const auto frameAxes = flyover::tileFrame(d.lat, d.lon, d.h);
                 flyover::tileMvp(globeView_, frameAxes, x.mvp);
+                if (satReliefStrength_ > 0)   // the depth of the raised ground (above)
+                    for (int c = 0; c < 4; ++c) x.mvp[4 * c + 2] = x.mvp[4 * c + 3] - (c == 3 ? float(globeView_.distanceM * kReliefNear) : 0.f);
                 flyover::eyeLocal(globeView_, frameAxes, x.eye);
                 fd.push_back(x);
             }

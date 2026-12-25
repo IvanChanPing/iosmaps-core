@@ -9,7 +9,10 @@ layout(push_constant) uniform Push {
     vec4 rotation;    // 2x2 Android surface pre-rotation
     vec4 crop;        // texture sub-rectangle u0, v0 (from the image top), du, dv
     vec4 view;        // x = record index, y = 0 flat / 1 globe / 2 or 5 the cube face of a pole photo, z = oblique cos (flat) / 1 = has city lights (globe), w = opacity (sat.frag)
-    vec4 sun;         // direction to the sun in the axes of the record (a map square has its own, globe::lightInTile), w = strength of the night side (0 = none)
+    vec4 sun;         // direction to the sun in the axes of the record (a map square has its own, globe::lightInTile), w = strength of the night side (0 = none).
+                      // Raised ground (relief.w > 0) is never on the night side: then xyz = direction of the North Pole in those axes
+    vec4 relief;      // mountains (sat_heights.hpp): x = strength (0 = flat square), y = metres drawn at zero, z = metre -> size of the square, w = near distance (0 = off)
+    vec4 area;        // the square's part of the height tile: xy = north-west corner, z = size; w = metres the edge skirt hangs down
 } pc;
 struct TileRecord {
     mat4 mvp;
@@ -20,7 +23,8 @@ struct TileRecord {
     vec4 boundsScale;
 };
 layout(std430, set = 0, binding = 0) readonly buffer Records { vec4 horizon; TileRecord records[]; };
-layout(location = 0) in vec2 position;   // tile-local 0..1, y up (north)
+layout(set = 3, binding = 0) uniform sampler2D heights;   // metres above the ellipsoid, rows from north to south, edge samples on the edges
+layout(location = 0) in vec3 position;   // tile-local 0..1, y up (north); z = 1 on the lower rim of the edge skirt
 layout(location = 0) out vec2 uv;
 layout(location = 1) out float night;   // 0 day .. 1 night here
 
@@ -32,6 +36,16 @@ vec4 bernstein(float t) {
 // iOS FlyoverNight::flyoverNight_vertex: clamp(dot(place, -5 * sun), 0, 1) * strength, so dusk reaches a fifth of the radius past the edge.
 float nightAt(vec3 place) { return clamp(-5.0 * dot(normalize(place), pc.sun.xyz), 0.0, 1.0) * pc.sun.w; }
 
+// Bilinear like iOS md::ElevationRaster (whole samples 0 .. size - 1 across the tile).
+float metresAt(vec2 at) {
+    ivec2 size = textureSize(heights, 0);
+    vec2 p = clamp(at, 0.0, 1.0) * vec2(size - 1);
+    ivec2 i = min(ivec2(p), size - 2);
+    vec2 f = p - vec2(i);
+    return mix(mix(texelFetch(heights, i, 0).r, texelFetch(heights, i + ivec2(1, 0), 0).r, f.x),
+               mix(texelFetch(heights, i + ivec2(0, 1), 0).r, texelFetch(heights, i + ivec2(1, 1), 0).r, f.x), f.y);
+}
+
 void main() {
     night = 0.0;
     uv = pc.crop.xy + vec2(position.x, 1.0 - position.y) * pc.crop.zw;
@@ -40,10 +54,10 @@ void main() {
         // Pole photo (style 91), iOS DaVinci::globe_texture_vertex: st in the cube face -> quadratic UV -> point on the unit globe;
         // the record is the ellipsoid's box. The picture's rows run along +t (checked against style 7 in the ring both cover,
         // 2026-12-25: correlation 0.87 north; every flipped or turned reading is below 0.41).
-        vec2 st = position * pc.transform.xy + pc.transform.zw - 0.5;
+        vec2 st = position.xy * pc.transform.xy + pc.transform.zw - 0.5;
         vec2 q = 4.0 / 3.0 * st * (abs(st) + 1.0);
         vec3 P = normalize(pc.view.y < 3.0 ? vec3(-q.x, -q.y, 1.0) : vec3(q.y, q.x, -1.0));
-        uv = position;
+        uv = position.xy;
         clip = records[int(pc.view.x)].mvp * vec4(P, 1.0);
         if (pc.sun.w > 0.0) night = nightAt(P * records[int(pc.view.x)].boundsScale.xyz);
         clip.z = clip.w - dot(horizon, clip);
@@ -59,10 +73,18 @@ void main() {
             P += bu[i] * row;
         }
         clip = r.mvp * vec4(P, 1.0);
-        if (pc.sun.w > 0.0) night = nightAt((P - r.earthCentreLocal.xyz) * r.boundsScale.xyz);
-        clip.z = clip.w - dot(horizon, clip);
+        vec3 place = (P - r.earthCentreLocal.xyz) * r.boundsScale.xyz;
+        if (pc.sun.w > 0.0) night = nightAt(place);
+        if (pc.relief.w > 0.0) {   // mountains: up along the ellipsoid's own vertical, and real depth so that they hide each other
+            if (pc.relief.x > 0.0) {
+                vec3 up = normalize(place + 0.00673949674228 * dot(place, pc.sun.xyz) * pc.sun.xyz);
+                float h = (metresAt(pc.area.xy + vec2(position.x, 1.0 - position.y) * pc.area.z) - pc.relief.y) * pc.relief.x - position.z * pc.area.w;
+                clip += r.mvp * vec4(up * h * pc.relief.z / r.boundsScale.xyz, 0.0);
+            }
+            clip.z = clip.w - pc.relief.w;
+        } else clip.z = clip.w - dot(horizon, clip);
     } else {
-        vec2 p = position * pc.transform.xy + pc.transform.zw;
+        vec2 p = position.xy * pc.transform.xy + pc.transform.zw;
         p.y *= pc.view.z;
         clip = vec4(p, 0.0, 1.0);
     }
