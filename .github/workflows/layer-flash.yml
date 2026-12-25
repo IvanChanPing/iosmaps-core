@@ -22,7 +22,7 @@ jobs:
           sha256sum -c capture/apk.sha256
           unzip -l iosmaps-core.apk | tee capture/apk-files.txt
           grep 'lib/x86_64/libiosmapscore.so' capture/apk-files.txt
-          python3 -m pip install 'frida==17.31.1' 'uiautomator2==3.15.2'
+          python3 -m pip install 'frida==17.31.1' 'uiautomator2==3.15.2' 'mobly==1.13.1'
           curl -fL https://github.com/frida/frida/releases/download/17.31.1/frida-server-17.31.1-android-x86_64.xz -o "$RUNNER_TEMP/frida.xz"
           xz -dc "$RUNNER_TEMP/frida.xz" > "$RUNNER_TEMP/frida-server"
       - name: Enable KVM
@@ -44,7 +44,7 @@ jobs:
           disable-animations: false
           emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim
           script: |
-            adb root && adb wait-for-device
+            python3 -c 'import logging, subprocess; from pathlib import Path; from mobly.controllers.android_device_lib.adb import AdbProxy; logging.basicConfig(level=logging.DEBUG); device = AdbProxy(subprocess.check_output(["adb", "get-serialno"], text=True).strip()); Path("capture/adb-root.txt").write_bytes(device.root()); device.wait_for_device(); uid = device.shell(["id", "-u"]).decode().strip(); Path("capture/adb-root-uid.txt").write_text(uid); assert uid == "0", "ADB daemon is not root: " + uid'
             adb shell wm size 720x1280
             adb install -r iosmaps-core.apk
             adb push "$RUNNER_TEMP/frida-server" /data/local/tmp/frida-server
