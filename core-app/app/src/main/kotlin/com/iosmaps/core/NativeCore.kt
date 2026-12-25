@@ -55,6 +55,8 @@ object NativeCore {
      *  [words]: lower case, no accents or apostrophes, spaces between; [typing]: the last word may be unfinished. */
     external fun offlineSearch(words: ByteArray, typing: Boolean, lat: Double, lon: Double, most: Int): ByteArray?
     external fun offlinePlace(id: Long): ByteArray?
+    /** Only Use Offline Maps: tiles that are on the phone are not asked from Apple. */
+    external fun offlineFirst(on: Boolean)
     /** Surface created or resized (SurfaceHolder.surfaceChanged). */
     external fun surface(surface: Surface, width: Int, height: Int)
     /** Surface going away; returns after the render thread released it. */

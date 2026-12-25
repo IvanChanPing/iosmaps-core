@@ -144,6 +144,7 @@ std::size_t offline_open(const char* dir, std::size_t size); OfflineBytes offlin
 void offline_free(OfflineBytes b); std::size_t offline_count(); }
 std::string offlineDir;
 std::atomic<bool> noNetwork{false};   // the last request found no network: ask the kept areas first, until a request succeeds or Android reports a network
+std::atomic<bool> offlineFirst{false};   // Only Use Offline Maps: what is on the phone is not asked from Apple; the rest still loads
 std::atomic<std::uint64_t> offlineTiles{0};
 bool savedManifestUsed = false;       // started from the kept version list: ask for a new one when the network is back (guarded by mutex)
 bool offlineGaveUp = false;           // tiles that are not on the phone were given up without a network: asked again when it is back (guarded by mutex)
@@ -423,7 +424,7 @@ void networkBackLocked() {
 net::Response getWithRetry(const std::string& url, const net::Headers& headers, const char* what, int maxRefusals = 0,
                            const std::function<bool()>& cancel = {}) {
     net::Response r;
-    if (noNetwork.load() && fromPhone(headers, what, r)) return r;
+    if ((noNetwork.load() || (offlineFirst.load() && keptFile(what).empty())) && fromPhone(headers, what, r)) return r;
     int refusals = 0;
     for (int attempt = 1;; ++attempt) {
         if (cancel && cancel()) { r.cancelled = true; return r; }
@@ -3987,6 +3988,7 @@ void renderLoop() {
 }  // namespace
 
 void setOfflineDir(const std::string& dir) { offlineDir = dir; }
+void setOfflineFirst(bool on) { offlineFirst = on; }
 void start(AAssetManager* assets, const std::string& device, const std::string& diagUrl, const std::string& buildId,
            const std::string& tileCacheDir,const std::function<void()>& initializeText) {
     {

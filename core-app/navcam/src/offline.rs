@@ -10,7 +10,8 @@
 //!
 //! - Search (layer 3): one marisa file, read by offline_search.rs. It is unpacked beside its piece ("<piece>.index"), the piece itself is emptied.
 //!
-//! On disk (`dir`): "<layer>-<version>-<id>.cpio" per piece, "<number>.area" per area = its name, then one piece per line. Areas share pieces
+//! On disk (`dir`): "<layer>-<version>-<id>.cpio" per piece, "<number>.area" per area = its name, "@" and its
+//! rectangle (OfflineMaps.kt), then one piece per line. Areas share pieces
 //! (the world's low zooms are one 45 MB piece), so a piece goes only with the last area that uses it.
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -220,7 +221,7 @@ impl Store {
             let mut l = text.lines();
             let name = l.next().unwrap_or_default().to_string();
             let (mut size, mut whole) = (0, true);
-            for p in l.filter(|p| !p.is_empty()) { match fs::metadata(self.dir.join(p)) { Ok(m) => size += m.len() + fs::metadata(self.dir.join(format!("{p}.index"))).map_or(0, |i| i.len()), Err(_) => whole = false } }
+            for p in l.filter(|p| p.ends_with(".cpio")) { match fs::metadata(self.dir.join(p)) { Ok(m) => size += m.len() + fs::metadata(self.dir.join(format!("{p}.index"))).map_or(0, |i| i.len()), Err(_) => whole = false } }
             (n, name, size, whole)
         }).collect();
         out.sort();

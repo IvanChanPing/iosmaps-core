@@ -105,6 +105,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_offline
     return take(env, offline_search(b.data(), b.size(), typing == JNI_TRUE, lat, lon, static_cast<std::size_t>(most > 0 ? most : 0)));
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_offlinePlace(JNIEnv* env, jobject, jlong id) { return take(env, offline_place(static_cast<std::uint64_t>(id))); }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_offlineFirst(JNIEnv*, jobject, jboolean on) { iosmaps::core::setOfflineFirst(on == JNI_TRUE); }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_offlineAreas(JNIEnv* env, jobject) { return take(env, offline_areas()); }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_iosmaps_core_NativeCore_offlineAreaRemove(JNIEnv*, jobject, jlong number) {
     return offline_area_remove(static_cast<std::uint64_t>(number)) ? JNI_TRUE : JNI_FALSE;

@@ -37,6 +37,7 @@ object AppleSearch {
 
     /** SEARCH (requestType 1): searchParameters { maxResults 2, searchString 3, viewportInfo 4 { mapRegion 1 } }. */
     fun search(query: String, viewport: Region?, max: Int = 20): SearchReply? {
+        if (OfflineMaps.searchHere(viewport)) onPhone(query, viewport, false, max)?.takeIf { it.isNotEmpty() }?.let { return SearchReply(it, null) }
         val sp = Pb().varint(2, max.toLong()).str(3, query).also { b -> viewport?.let { b.msg(4, Pb().msg(1, region(it))) } }
         val r = call(1, Pb().msg(1, sp)) ?: return onPhone(query, viewport, false, max)?.let { SearchReply(it, null) }
         val gr = r.msg(3)?.msg(1)?.msg(1)

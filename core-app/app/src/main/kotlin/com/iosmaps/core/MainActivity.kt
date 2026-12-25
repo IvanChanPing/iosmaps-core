@@ -82,6 +82,7 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
         // Built tiles live in the app's cache folder (Android may clear it when storage is low; the map then downloads again).
         NativeCore.offlineFolder(com.iosmaps.rea.OfflineMaps.folder(this).absolutePath)
         NativeCore.start(assets, Build.MODEL, if (BuildConfig.DIAG) BuildConfig.DIAG_URL else "off", BuildConfig.BUILD_ID, File(cacheDir, "tiles").absolutePath)
+        com.iosmaps.rea.OfflineMaps.onOpen(this)   // its settings, updates of downloaded areas
         NativeCore.observeStatus()
         FlyoverLoader.start(applicationContext)   // item 13c-S2: idle until satellite mode plans Flyover tiles
         installJavaCrashNote()
@@ -107,6 +108,7 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
                     },
                 )
                 ReaContent()
+                com.iosmaps.rea.OfflineAreaPicker()   // the frame over the map: Profile > Offline Maps > Download New Map
                 UpdateDialog(this@MainActivity)   // "Build N is available" pop-up (Updater.kt)
             }
         }
@@ -145,6 +147,7 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
     override fun onPause() {
         NativeCore.setResumed(false)
         coreEvents.stop()
+        com.iosmaps.rea.OfflineMaps.onLeave(this)
         super.onPause()
     }
 
