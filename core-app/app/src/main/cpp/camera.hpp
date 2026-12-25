@@ -72,6 +72,9 @@ public:
     // touch-down stops it. Thread safety: same mutex as touch()/snapshot().
     void fling(float vxPxPerS, float vyPxPerS, double nowS);
     bool step(double nowS);
+    // Seconds until a running move has shifted the picture by a quarter pixel; 0 = draw the next frame. A parked car gets a new glide with every
+    // position (1 s each, once a second): without this the whole map was drawn 60 times a second standing still (owner 2026-12-25 "phone heats up").
+    double restS(double nowS) const;
     bool flinging() const;   // also true while pitch/heading settle back or animateTo runs (step() keeps the frames coming)
     CameraState snapshot() const;
     // Purpose: move the map to a place for the app UI (REA screens port, owner 2026-12-18: search result, place card,

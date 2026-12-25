@@ -57,6 +57,14 @@ int main(){try{
      double t=0;int n=0;while(f.step(t+=1.0/120)&&n<6000)++n;const double movedPt=(0.5-f.snapshot().cx)*s0/3;
      std::cout<<"fling 1000 pt/s: moved "<<movedPt<<" pt in "<<t<<" s, flinging="<<f.flinging()<<"\n";
      if(f.flinging()||movedPt<499.4||movedPt>499.5+1e-9||std::abs(t-4.25)>0.02)throw std::runtime_error("fling does not match the published model");}
+    // Directions: a glide of 1 s per position. Parked = a few pictures a second, driving = every frame, and it always ends on its target.
+    {const auto pictures=[](double movePx){Camera n(0.5,0.5,17.8);n.setViewport(1080,2376,3);const double to=0.5+movePx/n.snapshot().pixelsPerWorld();
+      n.animateTo(to,0.5,17.8,NAN,NAN,1.0,0.0,true);int count=0;double t=0;
+      while(n.flinging()&&count<1000){n.step(t);++count;const double r=n.restS(t);t+=r>0?r:1.0/60;}
+      if(std::abs(n.snapshot().cx-to)>1e-12)throw std::runtime_error("a slow glide does not reach its target");return count;};
+     const int still=pictures(0),jitter=pictures(1),drive=pictures(200);
+     std::cout<<"glide pictures a second: parked "<<still<<", 1 px "<<jitter<<", 200 px "<<drive<<"\n";
+     if(still>3||jitter>20||drive<58)throw std::runtime_error("a glide is drawn too often standing still, or not every frame while driving");}
     // Only rotated (owner 2026-12-18 phone log: pitch 0, bearing -24) is NOT tilted: no 3D walls, landmarks or Flyover.
     {CameraState c;c.bearing=-0.42;if(!c.perspective()||c.tilted())throw std::runtime_error("heading-only camera counted as tilted");
      c.pitch=0.004;if(c.tilted())throw std::runtime_error("0.23 degree settle remainder counted as tilted");

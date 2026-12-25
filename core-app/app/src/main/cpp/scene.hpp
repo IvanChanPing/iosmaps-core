@@ -41,6 +41,9 @@ struct DrawBatch {
     float dashPeriodPt = 0;
     // Railways (kind 6, mesh.cpp): the painted share of that period, measured along the line itself; 0 = the equal dashes along tile x above.
     float dashShare = 0;
+    // Height test only, nothing moves on the screen: metres this batch counts as higher, more for what is painted later (mesh.cpp riseInOrder).
+    // Apple's lawn, courts and sand lie at exactly the same height, so rounding decided which one won, triangle by triangle.
+    float rise = 0;
     // Lane lines of the street detail (kind 2, mesh.cpp): dash periods over the whole length of the line's Apple mesh, 0 = solid (map.vert turns
     // the distance stored per vertex into the map.frag stripe), and the sideways shift of each half of a double line, in tile units.
     float runPeriods = 0, sideOffset = 0;

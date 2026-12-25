@@ -8,7 +8,7 @@ layout(push_constant) uniform Push {
     vec4 line;        // xy = 2/logical width, 2/logical height; z = half line width in pixels; w = family opacity
     vec4 stripe;      // source affine crosswalk mapping, transformed to packed position coordinates
     vec4 view;        // cos/sin oblique pitch, solid-only height/depth scale
-    vec4 lift;        // globe only (map_globe.vert)
+    vec4 lift;        // x = pixels this batch counts as higher in the height test (DrawBatch::rise); the rest: globe only (map_globe.vert)
     vec4 extra;       // y = pixels per unit of height.y (sideways offset of transit lines), 0 for every other draw
 } pc;
 layout(location = 0) in vec2 position;
@@ -37,6 +37,6 @@ void main() {
     // Terrain-on step 4: the raised street ground writes depth (groundDepthPipe_) with solid.vert's view distance, so 3D
     // buildings behind decks are hidden like iOS's depth-tested ground. view.w = 1/depth range there, 0 for every other draw
     // (depth 0 as before; those pipelines have no depth test).
-    const float depth = pc.view.w > 0.0 ? 0.5 + (-groundY / pc.line.y * pc.view.y - liftPx * pc.view.x) * pc.view.w : 0.0;
+    const float depth = pc.view.w > 0.0 ? 0.5 + (-groundY / pc.line.y * pc.view.y - (liftPx + pc.lift.x) * pc.view.x) * pc.view.w : 0.0;
     gl_Position = vec4(pc.rotation.x * p.x + pc.rotation.y * p.y, pc.rotation.z * p.x + pc.rotation.w * p.y, depth, 1.0);
 }

@@ -271,7 +271,7 @@ private:
                lineMaskPipe_ = VK_NULL_HANDLE,solidPipe_ = VK_NULL_HANDLE,fadeSurfacePipe_ = VK_NULL_HANDLE,
                fadeGroundPipe_ = VK_NULL_HANDLE, groundDepthOnlyPipe_ = VK_NULL_HANDLE, globeFadeSurfacePipe_ = VK_NULL_HANDLE,   // fade-claim with height test, its depth, on the globe
                solidGlobePipe_ = VK_NULL_HANDLE, solidGlobeDepthPipe_ = VK_NULL_HANDLE,   // items 11-13: buildings under the perspective camera
-               globeGroundDepthPipe_ = VK_NULL_HANDLE;   // map_globe + depth test/write: raised ground, 3D-button view
+               globeGroundDepthOnlyPipe_ = VK_NULL_HANDLE, globeGroundDepthPipe_ = VK_NULL_HANDLE;   // map_globe + depth test/write: raised ground, 3D-button view
     // Globe path (see setGlobe): own pipeline layout = map push block + one read-only storage buffer of tile records,
     // the four map pipelines with map_globe.vert, and one persistently mapped record buffer per frame in flight.
     static constexpr std::size_t kGlobeRecords = 1024;   // OURS: records per frame (384 B each); overflow is logged and skipped

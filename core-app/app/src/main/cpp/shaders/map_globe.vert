@@ -13,7 +13,7 @@ layout(push_constant) uniform Push {
     vec4 transform;   // globe mode: xy = mesh quantisation scale, zw = offset (tile = q * xy + zw, tile units 0..1, y up = north)
     vec4 rotation;    // 2x2 Android surface pre-rotation applied to clip.xy
     vec4 color;       // fragment colour (map.frag)
-    vec4 line;        // z = half line width in TILE units (0 for fills); w = family opacity (map.frag)
+    vec4 line;        // x = DrawBatch::rise / heightMetres; z = half line width in TILE units (0 for fills); w = family opacity (map.frag)
     vec4 stripe;      // crosswalk stripe mapping (map.frag), same as map.vert
     vec4 view;        // x = record index, yz = child column/row, w = child scale (0 for a whole tile)
     vec4 lift;        // terrain-on (3D-button view): clip offset per unit of height.x = upClip * heightMetres * G; 0 = flat
@@ -64,12 +64,14 @@ void main() {
     // iOS terrain-on street ground (DaVinci ground_base_vertex, z = localZ * T * G * W) under the perspective camera:
     // raised along the tile's geodetic up, the same direction solid_globe.vert raises walls (owner 2026-12-21 3D button).
     vec4 clip = r.mvp * vec4(P, 1.0), raised = clip + pc.lift * height.x;
+    vec4 tested = raised + pc.lift * pc.line.x;   // a little higher for the height test alone (DrawBatch::rise)
     // The depth-writing raised ground keeps real perspective z so solid_globe buildings compare against it (step 4).
     // Flat map: the point stays where it is and takes the depth of its real height, so the higher of two roads is on top.
-    if (pc.extra.x > 1.5) clip.z = raised.z / raised.w * clip.w;
+    if (pc.extra.x > 1.5) clip.z = tested.z / tested.w * clip.w;
     else {
         clip = raised;
         if (pc.extra.x < 0.5) clip.z = clip.w - dot(horizon, clip);
+        else clip.z = tested.z / tested.w * clip.w;
     }
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
 }

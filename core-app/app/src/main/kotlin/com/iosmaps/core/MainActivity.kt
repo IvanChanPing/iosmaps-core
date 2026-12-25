@@ -95,9 +95,13 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
                 CoreScreen(
                     firstMapReady = { firstMapDraw.ready(); if (!reaMapWired) { reaMapWired = true; reaMapReady(coreMap) } },
                     onMapView = { mapView = it },
-                    onMapTouch = { e ->
+                    onMapTouch = { e, forward ->
                         if (e.actionMasked == MotionEvent.ACTION_DOWN) com.iosmaps.core.nav.NavMapLayer.userTouched()   // nav: show Recenter
-                        coreEvents.onTouch(e.actionMasked, e.x, e.y, e.pointerCount)
+                        // One-finger zoom (second tap held and dragged): the native pan is not fed, and at the end called off so nothing slides on.
+                        val zooming = coreEvents.oneFingerZoom(e.actionMasked, e.y, e.pointerCount)
+                        if (!zooming) forward(e)
+                        else if (e.actionMasked != MotionEvent.ACTION_MOVE) MotionEvent.obtain(e).let { it.action = MotionEvent.ACTION_CANCEL; forward(it); it.recycle() }
+                        if (!zooming || e.actionMasked != MotionEvent.ACTION_MOVE) coreEvents.onTouch(e.actionMasked, e.x, e.y, e.pointerCount)
                     },
                 )
                 ReaContent()
@@ -233,7 +237,7 @@ private fun trackFling(event: MotionEvent) {
 }
 
 @Composable
-private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View) -> Unit, onMapTouch: (MotionEvent) -> Unit) {
+private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View) -> Unit, onMapTouch: (MotionEvent, (MotionEvent) -> Unit) -> Unit) {
     val app = LocalContext.current.applicationContext
     var preferences by remember { mutableStateOf<SharedPreferences?>(null) }
     // Purpose: restore the display-only option before the first map surface, without disk reads on the UI thread.
@@ -262,7 +266,9 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         if (preferences != null) AndroidView(modifier = Modifier.fillMaxSize(), factory = { context ->
             MapSurface(context,firstMapReady).apply {
                 contentDescription = "Map"
-                setOnTouchListener { view, event -> forwardTouch(event); onMapTouch(event); if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick(); true }
+                setOnTouchListener { view, event ->
+                    onMapTouch(event, ::forwardTouch)
+                    if (event.actionMasked == MotionEvent.ACTION_UP) view.performClick(); true }
                 onMapView(this)
             }
         })

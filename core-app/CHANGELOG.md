@@ -4,6 +4,14 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 02:07 — Lakes and ponds lie at their own height in the 3D view, level with their shore, instead of far below the land.
+- 2026-12-25 02:07 — Pieces of ground and lane lines that were left out before are drawn now, in Apple's own colours.
+- 2026-12-25 02:07 — In the 3D view a tap finds the place under your finger also where the ground is high, and on a trip the camera looks at the car on the raised road.
+- 2026-12-25 02:07 — The phone works much less while you stand still during directions: the map is drawn about twice a second instead of 60 times.
+- 2026-12-25 02:07 — Street names stay on their street in the 3D view, also where the ground is raised.
+- 2026-12-25 02:07 — Double tap, hold and slide to zoom with one finger: down zooms in, up zooms out.
+- 2026-12-25 02:07 — Raised train tracks no longer have gaps where the rails dip a little.
+- 2026-12-25 02:07 — Streets no longer shine through parks for a moment while the map changes zoom.
 - 2026-12-25 01:23 — Train lines look like tracks close up, as on the iPhone: a line with cross ties, also on top of raised lines such as the one over Broadway in Brooklyn.
 - 2026-12-25 01:05 — Zooming close to the streets no longer makes pale splinters flash up in them.
 - 2026-12-25 00:54 — Double tap on the map zooms in one step, with the iPhone's own speed, and the spot you tapped stays where it is.

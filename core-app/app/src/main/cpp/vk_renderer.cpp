@@ -192,7 +192,7 @@ VkRenderer::~VkRenderer() {
         tiles_.clear();
         destroyRetired(true);   // after vkDeviceWaitIdle: nothing is in flight
         for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, groundDepthPipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,solidGlobeDepthPipe_,fadeSurfacePipe_,fadeGroundPipe_,groundDepthOnlyPipe_,globeFadeSurfacePipe_,
-                             globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeGroundDepthPipe_, globeBasePipe_,
+                             globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeGroundDepthPipe_, globeGroundDepthOnlyPipe_, globeBasePipe_,
                              skyAtmoPipe_, skyStarsPipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
         if (skyLayout_) vkDestroyPipelineLayout(device_, skyLayout_, nullptr);
         if (skyBuffer_) vkDestroyBuffer(device_, skyBuffer_, nullptr);
@@ -651,6 +651,7 @@ bool VkRenderer::createPipelines(std::string& error) {
     // Terrain-on step 4 in the 3D-button view: raised street ground written to depth (LessEqual + write) with real
     // perspective z (map_globe.vert extra.x), so solid_globe buildings behind decks are hidden.
     if (r == VK_SUCCESS) r = make(6, &globeGroundDepthPipe_);
+    if (r == VK_SUCCESS) r = make(8, &globeGroundDepthOnlyPipe_);
     stages[0].module = modules.m[0]; pipeLayout = layout_;
     // Purpose: globe ground (F2, globe_base.vert/.frag): background colour where the view ray hits WGS84, black space
     // elsewhere. Invocation: drawTiles, globe mode, first draw of the pass. Contract: no vertex input, no stencil or depth,
@@ -1615,6 +1616,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // The flat map uses it too (owner 2026-12-24, Kew Gardens interchange): iOS tests this ground by height at every camera angle, so an upper
         // bridge covers the road and the pillars under it. There the heights only decide what is on top, nothing moves on the screen.
         float groundDepthW = 0.f;
+        float metrePx = 0.f;   // flat map: pixels per metre at the current tile
         float railLiftPx = 0.f, railLift[4] = {};   // the current layer-6 tile's heights for the height test of its railways (submitBatch)
         const auto use = [&](const Live& l) {
             if (current == &l) return;
@@ -1660,9 +1662,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // latitude (the same metre scale as the 3D-building pass below); 0 for tiles without heights.
             push.view[2] = 0.f;
             const float lift = camera_.oblique ? terrainG_ : l.item->id.layer == 2 || l.item->id.layer == 6 ? 1.f : 0.f;   // seen from straight above it only sets the depth
+            metrePx = 0.f;
             if (l.tile->heightMetres > 0 && lift > 0) {
                 const double n = std::exp2(l.item->id.key.z);
                 const double metres = 40075016.686 / n / std::cosh(3.141592653589793 * (1 - 2 * (l.item->id.key.y + 0.5) / n));
+                metrePx = static_cast<float>(camera_.pixelsPerWorld() / n / metres);
                 push.view[2] = static_cast<float>(l.tile->heightMetres * lift * camera_.pixelsPerWorld() / n / metres);
             }
             railLiftPx = push.view[2];
@@ -1696,10 +1700,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             const VkPipeline globeDirect[]={globeStencilPipe_,globeCoverPipe_,globeLinePipe_,globeLineMaskPipe_};
             // Opaque street-detail fills/lines write the raised ground's depth so buildings behind decks are hidden (step 4).
             // 3D-button view: the same rule through map_globe (globeGroundDepthPipe_, real perspective depth via extra.x).
-            const VkPipeline pipe=globeOn_?(claim?globeFadeSurfacePipe_:mode==2&&globeNearDraw&&(flatTurned||terrainG_>0)&&byHeight?globeGroundDepthPipe_:globeDirect[mode]):
+            const VkPipeline pipe=globeOn_?(claim==2?globeGroundDepthOnlyPipe_:claim?globeFadeSurfacePipe_:mode==2&&globeNearDraw&&(flatTurned||terrainG_>0)&&byHeight?globeGroundDepthPipe_:globeDirect[mode]):
                 claim==2?groundDepthOnlyPipe_:claim?(groundDepthW>0&&current->item->id.layer==2?fadeGroundPipe_:fadeSurfacePipe_):mode==2&&groundDepthW>0&&byHeight?groundDepthPipe_:direct[mode];
             if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
-            push.extra[0] = flatTurned && byHeight ? 2.f : pipe == globeGroundDepthPipe_ ? 1.f : 0.f;
+            push.extra[0] = flatTurned && byHeight ? 2.f : pipe == globeGroundDepthPipe_ || pipe == globeGroundDepthOnlyPipe_ ? 1.f : 0.f;
+            if (globeOn_) push.line[0] = byHeight && current->tile->heightMetres > 0 ? b.rise / current->tile->heightMetres : 0.f;
+            else push.lift[0] = byHeight ? b.rise * metrePx : 0.f;
             colorOf(look.argb, push.color);push.line[3]=opacity;
             const bool line = kind == DrawBatch::Kind::Line || kind == DrawBatch::Kind::LineMask || kind == DrawBatch::Kind::LineCover;
             // Purpose: reuse the flat shader for metre-width lane paint and source-mapped crosswalk stripes.
@@ -1787,11 +1793,62 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 const double metres=40075016.686/n/std::cosh(3.141592653589793*(1-2*(l.item->id.key.y+0.5)/n));
                 stageDepthRange=std::max(stageDepthRange,(l.item->id.layer==3?l.tile->heightScale:l.tile->heightMetres)*(camera_.pixelsPerWorld()/n/metres)*4);}
             groundDepthW=!globeOn_&&(!camera_.oblique||terrainG_>0)?static_cast<float>(1/stageDepthRange):0.f;
-        for (const auto& l : live) {
-            if(l.item->paintStage!=paintStage)continue;
-            if (l.item->id.layer != 2) continue;
-            for (const auto& b : *l.batches) if (b.pass == 0) { use(l); drawBatch(b); }
-        }
+        // Street areas are tested by height, and an old and a new piece of the same street lie a few centimetres apart. In one test the old one
+        // hid the new one in big triangles, and left holes there while it faded out (owner 2026-12-25 "St flas": pale splinters in the streets at
+        // every zoom step). So each layer of leaving pieces paints its street areas (land 0 and 6, streets 3..5; zoomed out, pass 1 under
+        // the line roads, mesh.cpp) with heights of its own, then the pieces that stay.
+        constexpr std::uint64_t staying=~std::uint64_t{0};
+        const auto layerOf=[&](const Live& l){return l.item->leaving?l.item->wave:staying;};
+        auto& sheets=sheets_;sheets.clear();
+        for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==2&&l.item->opacity>0){
+            const auto sheet=layerOf(l);if(std::find(sheets.begin(),sheets.end(),sheet)==sheets.end())sheets.push_back(sheet);}
+        std::sort(sheets.begin(),sheets.end());
+        enum class Of{All,Streets,Others};
+        const auto drawPass=[&](const std::uint8_t pass,std::size_t from=0,std::size_t count=0,Of of=Of::All,bool heightsOnly=false) {   // the pieces of sheets from..from+count-1; count 0 = all
+            auto& run=run_;run.clear();
+            for (const auto& l : live) {
+            if(l.item->paintStage!=paintStage||(of!=Of::All&&(l.item->id.layer==2)!=(of==Of::Streets)))continue;
+                if(count){const auto at=std::size_t(std::lower_bound(sheets.begin(),sheets.end(),layerOf(l))-sheets.begin());
+                    if(std::min(at,sheets.size()-1)<from||std::min(at,sheets.size()-1)>=from+count)continue;}
+                if(l.item->id.layer==3)continue; // footprint batches belong solely to pass0;3D has its own indexed pass
+                // Display-only switch: retain source beds/kerbs, skip lane/crosswalk masks AND colour submissions.
+                if (!markingsVisible_ && l.item->id.layer == 2 && (pass == 4 || pass == 5)) continue;
+                for (const auto& b : *l.batches) if (b.pass == pass && (shows(b.argb) || l.step != 0)) run.push_back({&l, &b});
+            }
+            if(heightsOnly){for(const auto& [l,b]:run){use(*l);drawBatch(*b,2);}return;}
+            std::sort(run.begin(),run.end(),[](const auto& a,const auto& b){
+                if(a.second->order!=b.second->order)return a.second->order<b.second->order;
+                return a.first!=b.first?a.first<b.first:a.second<b.second;});
+            // Purpose: avoid applying the same layer fade twice at road joins.
+            // Invocation: sorted road surfaces during a detail transition. Contract: draw each
+            // contiguous opaque-material run topmost first. Preserve intrinsic translucency and
+            // mask/cover order as boundaries. Reset stencil before returning to ordinary paint.
+            // Visual: overlapping road beds retain their colour. Verification: Vulkan pixel check.
+            const auto fadingSurface=[&](const auto& entry){   // globe: no fade-claim pipeline, plain order
+                return !globeOn_ && pass==3 && entry.first->item->opacity<1 && entry.second->kind==DrawBatch::Kind::Line &&
+                       (lookAt(*entry.second,entry.first->step,entry.first->part).argb>>24)==255;
+            };
+            for(auto it=run.begin();it!=run.end();){
+                if(!fadingSurface(*it)){use(*it->first);drawBatch(*it->second);++it;continue;}
+                auto end=std::find_if_not(it,run.end(),fadingSurface);
+                if(groundDepthW>0)for(auto each=it;each!=end;++each){use(*each->first);drawBatch(*each->second,2);}
+                for(auto back=end;back!=it;){--back;use(*back->first);drawBatch(*back->second,1);}
+                resetFadeSamples(f.cmd,full);
+                it=end;
+            }
+        };
+        // The street tiles' passes with heights of their own per sheet. `below` = their passes painted before, put back as height alone: a street
+        // that lies under the green stays under it while pieces fade too (owner 2026-12-25 "Sam triangls flas unde gree").
+        const bool byDepth=globeOn_?globeNearDraw&&(flatTurned||terrainG_>0):groundDepthW>0;
+        const auto drawSheets=[&](std::initializer_list<std::uint8_t> below,std::initializer_list<std::uint8_t> passes,Of of){
+            if(sheets.size()<2){for(const auto pass:passes)drawPass(pass,0,0,of);return;}
+            for(std::size_t sheet=0;sheet<sheets.size();++sheet){
+                VkClearAttachment depth{};depth.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depth.clearValue.depthStencil={1,0};
+                VkClearRect rectangle{full,0,1};vkCmdClearAttachments(f.cmd,1,&depth,1,&rectangle);
+                if(byDepth)for(const auto pass:below)drawPass(pass,sheet,1,Of::Streets,true);
+                for(const auto pass:passes)drawPass(pass,sheet,1,of);}
+        };
+        drawSheets({},{0},Of::Streets);
         // Pass 0: areas, tile by tile in item order (tiles do not overlap; a fallback ancestor comes first so the tiles it
         // stands in for are not hidden - core puts ancestors before real tiles).
         bool claimed = false; std::uint64_t baseWave = 0;   // tiles of one wave share the once-per-pixel marks: one clear per wave, not per tile
@@ -1861,10 +1918,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Contract: pass6 is a semantic layer, not a numerically later street pass; existing clips and
         // tile alpha remain shared with the source family. No new geometry, upload or frame scheduling.
         // Verification: real-tile --road-cover host gate plus source pass-order check; phone render follows build.
-        for (const auto& l : live) {
-            if (l.item->paintStage != paintStage || l.item->id.layer != 2) continue;
-            for (const auto& b : *l.batches) if (b.pass == 6) { use(l); drawBatch(b); }
-        }
+        drawSheets({0},{6},Of::Streets);
         // Purpose: include style-1 lines as well as style-20 roads in the existing casing/fill passes.
         // Footprint stencil fills/outlines sit above land-use and below streets/text; all resources keep their own clips.
         // Invocation: retained style73 layer; in oblique mode keep its2D footprint when solid geometry is absent.
@@ -1893,57 +1947,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.
         // 7 = live traffic, over every road pass (kind 7, traffic.cpp); 6 = land cover, drawn above.
-        // Street areas are tested by height, and an old and a new piece of the same street lie a few centimetres apart. In one test the old one
-        // hid the new one in big triangles, and left holes there while it faded out (owner 2026-12-25 "St flas": pale splinters in the streets at
-        // every zoom step). So each layer of leaving pieces paints its street areas (passes 3..5; zoomed out, pass 1 under
-        // the line roads, mesh.cpp) with heights of its own, then the pieces that stay.
-        constexpr std::uint64_t staying=~std::uint64_t{0};
-        const auto layerOf=[&](const Live& l){return l.item->leaving?l.item->wave:staying;};
-        auto& sheets=sheets_;sheets.clear();
-        for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==2&&l.item->opacity>0){
-            const auto sheet=layerOf(l);if(std::find(sheets.begin(),sheets.end(),sheet)==sheets.end())sheets.push_back(sheet);}
-        std::sort(sheets.begin(),sheets.end());
-        enum class Of{All,Streets,Others};
-        const auto drawPass=[&](const std::uint8_t pass,std::size_t from=0,std::size_t count=0,Of of=Of::All) {   // the pieces of sheets from..from+count-1; count 0 = all
-            auto& run=run_;run.clear();
-            for (const auto& l : live) {
-            if(l.item->paintStage!=paintStage||(of!=Of::All&&(l.item->id.layer==2)!=(of==Of::Streets)))continue;
-                if(count){const auto at=std::size_t(std::lower_bound(sheets.begin(),sheets.end(),layerOf(l))-sheets.begin());
-                    if(std::min(at,sheets.size()-1)<from||std::min(at,sheets.size()-1)>=from+count)continue;}
-                if(l.item->id.layer==3)continue; // footprint batches belong solely to pass0;3D has its own indexed pass
-                // Display-only switch: retain source beds/kerbs, skip lane/crosswalk masks AND colour submissions.
-                if (!markingsVisible_ && l.item->id.layer == 2 && (pass == 4 || pass == 5)) continue;
-                for (const auto& b : *l.batches) if (b.pass == pass && (shows(b.argb) || l.step != 0)) run.push_back({&l, &b});
-            }
-            std::sort(run.begin(),run.end(),[](const auto& a,const auto& b){
-                if(a.second->order!=b.second->order)return a.second->order<b.second->order;
-                return a.first!=b.first?a.first<b.first:a.second<b.second;});
-            // Purpose: avoid applying the same layer fade twice at road joins.
-            // Invocation: sorted road surfaces during a detail transition. Contract: draw each
-            // contiguous opaque-material run topmost first. Preserve intrinsic translucency and
-            // mask/cover order as boundaries. Reset stencil before returning to ordinary paint.
-            // Visual: overlapping road beds retain their colour. Verification: Vulkan pixel check.
-            const auto fadingSurface=[&](const auto& entry){   // globe: no fade-claim pipeline, plain order
-                return !globeOn_ && pass==3 && entry.first->item->opacity<1 && entry.second->kind==DrawBatch::Kind::Line &&
-                       (lookAt(*entry.second,entry.first->step,entry.first->part).argb>>24)==255;
-            };
-            for(auto it=run.begin();it!=run.end();){
-                if(!fadingSurface(*it)){use(*it->first);drawBatch(*it->second);++it;continue;}
-                auto end=std::find_if_not(it,run.end(),fadingSurface);
-                if(groundDepthW>0)for(auto each=it;each!=end;++each){use(*each->first);drawBatch(*each->second,2);}
-                for(auto back=end;back!=it;){--back;use(*back->first);drawBatch(*back->second,1);}
-                resetFadeSamples(f.cmd,full);
-                it=end;
-            }
-        };
         if(sheets.size()<2)for(const std::uint8_t pass:{1,2,3,4,5})drawPass(pass);
-        else{
-            const auto clearHeights=[&]{VkClearAttachment depth{};depth.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depth.clearValue.depthStencil={1,0};
-                VkClearRect rectangle{full,0,1};vkCmdClearAttachments(f.cmd,1,&depth,1,&rectangle);};
-            for(std::size_t sheet=0;sheet<sheets.size();++sheet){clearHeights();drawPass(1,sheet,1,Of::Streets);}
-            drawPass(1,0,0,Of::Others);drawPass(2);
-            for(std::size_t sheet=0;sheet<sheets.size();++sheet){clearHeights();for(const std::uint8_t pass:{3,4,5})drawPass(pass,sheet,1);}
-        }
+        else{drawSheets({0,6},{1},Of::Streets);drawPass(1,0,0,Of::Others);drawPass(2);drawSheets({0,6,1},{3,4,5},Of::All);}
         drawPass(7);drawPass(8);
         // Purpose: draw whole border buildings once per retained source, after streets and before billboard names.
         // Invocation:3D frame. Contract: one existing tile buffer, depth-tested roofs/walls, no upload/style/tessellation;

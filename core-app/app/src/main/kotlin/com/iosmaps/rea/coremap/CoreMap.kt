@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Choreographer
 import com.iosmaps.core.NativeCore
+import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -401,6 +402,25 @@ class CoreMap internal constructor(private val context: Context) {
         NativeCore.flyTo(to.latitude, to.longitude, zoom, Double.NaN, Double.NaN, 0.25)
     }
 
+    // One-finger zoom: second tap held and dragged, down = closer, up = further away (owner 2026-12-25 "On Google doubl tap then drag").
+    // Rule = MapLibre's quick zoom (MapGestureDetector, QUICK_ZOOM_MAX_ZOOM_CHANGE): 4 zoom levels per screen height, around the tapped spot.
+    private var dragFrom: DoubleArray? = null   // zoom, tapped spot x y, way from it to the centre x y (Mercator)
+    internal fun dragZoomStart(x: Float, y: Float) {
+        val at = NativeCore.unproject(x, y); val c = NativeCore.mapCamera()
+        if (at == null) { dragFrom = null; return }
+        val fx = mercX(at[1]); val fy = mercY(at[0])
+        var dx = mercX(c[2]) - fx; if (dx > 0.5) dx -= 1.0 else if (dx < -0.5) dx += 1.0
+        dragFrom = doubleArrayOf(c[3], fx, fy, dx, mercY(c[1]) - fy, c[7])
+        NativeCore.log("coremap one-finger zoom from ${"%.2f".format(c[3])}")
+    }
+    internal fun dragZoom(down: Float) {
+        val s = dragFrom ?: return
+        val zoom = (s[0] + (down / s[5]).coerceIn(-1.0, 1.0) * 4.0).coerceIn(min(s[0], 1.0), MAX_ZOOM)
+        val left = Math.pow(2.0, s[0] - zoom)
+        val to = latLonOf(s[1] + s[3] * left, (s[2] + s[4] * left).coerceIn(0.0, 1.0))
+        NativeCore.flyTo(to.latitude, to.longitude, zoom, Double.NaN, Double.NaN, 0.0)
+    }
+
     // Hit tests on a tap only: one NativeCore.project call with the presented frame (pins as the renderer placed them).
     private fun markerAt(x: Float, y: Float): Marker? {
         val shown = markers.filter { it.touchable && it.isVisible && it.alpha > 0f && it.icon != null }.sortedByDescending { it.zIndex }
@@ -497,6 +517,18 @@ class CoreMapEvents(context: Context, private val map: CoreMap) : Choreographer.
     private var tapWaits = false; private var tapX = 0f; private var tapY = 0f; private var second = false
     private val tapRunnable = Runnable { if (tapWaits) { tapWaits = false; map.tap(tapX, tapY) } }
     private val near = android.view.ViewConfiguration.get(context).scaledDoubleTapSlop
+    private var zooming = false
+    /** True = this event belongs to the one-finger zoom (second tap held and dragged): the map itself must not pan with it. */
+    fun oneFingerZoom(action: Int, y: Float, pointers: Int): Boolean {
+        if (action == 0 || action == 5) { zooming = false; if (action == 5) second = false }   // another finger: an ordinary pinch from here on
+        if (action == 2 && second && !longSent && pointers == 1 && (zooming || !moved)) {
+            if (!zooming && abs(y - downY) > slop) { zooming = true; moved = true; handler.removeCallbacks(longRunnable); dragY = y; map.dragZoomStart(downX, downY) }
+            if (zooming) map.dragZoom(y - dragY)
+            return true
+        }
+        return zooming && (action == 1 || action == 3)
+    }
+    private var dragY = 0f
     fun onTouch(action: Int, x: Float, y: Float, pointers: Int) {
         when (action) {
             0 -> { second = tapWaits && hypot(x - tapX, y - tapY) <= near

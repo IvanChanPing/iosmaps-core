@@ -129,7 +129,7 @@ struct Interner {
 struct Candidate { std::uint32_t order; int style; std::uint32_t attrs; std::uint32_t feature; };
 std::vector<Candidate> candidates(const ShapeLayer& layer, const std::vector<std::vector<std::uint32_t>>& shapes,
                                   const style::Sheet& sheet, int orderZoom, Interner& interner, TileMesh& m,
-                                  std::uint32_t ground = 0, std::uint32_t requireKey = 0, std::uint32_t excludeKey = 0) {
+                                  std::uint32_t ground = 0, std::uint32_t requireKey = 0, std::uint32_t excludeKey = 0, bool ownMaterials = false) {
     std::vector<Candidate> out;
     std::map<std::pair<int, std::uint32_t>, std::uint32_t> orderCache;
     for (std::uint32_t f = 1; f < layer.attrs.size(); ++f) {
@@ -145,8 +145,9 @@ std::vector<Candidate> candidates(const ShapeLayer& layer, const std::vector<std
         if (s < 0) {   // station areas (attribute 3 = 59, 60, 61) have a style only in Transit: kept with style -1 = not drawn otherwise
             const auto other = transitLook(attrs);
             const int t = sheet.match(other);
-            if (t < 0) { ++m.unmatched; m.unmatchedAttrs.push_back(attrText(layer.attrs[f])); continue; }
+            if (t < 0 && !ownMaterials) { ++m.unmatched; m.unmatchedAttrs.push_back(attrText(layer.attrs[f])); continue; }
             if (shapes[f].empty()) continue;
+            if (t < 0) { out.push_back({0, -1, interner.of(std::move(attrs)), f}); continue; }   // a lane line: drawn from its own Apple material
             out.push_back({sheet.resolve(t, other, orderZoom).integer(style::kOrder), -1, interner.of(std::move(attrs)), f});
             continue;
         }
@@ -544,7 +545,7 @@ void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, con
     // m.heightMetres (detail / DaVinci roads); the base and style-20 road builders keep no heights.
     std::vector<float> pts, nrm, zs;
     const bool withHeights = !layer.z.empty() && m.heightMetres > 0;
-    for (const auto& c : candidates(layer, shapes, sheet, orderZoom, interner, evidence, ground, requireKey, excludeKey)) {
+    for (const auto& c : candidates(layer, shapes, sheet, orderZoom, interner, evidence, ground, requireKey, excludeKey, along && &m == &evidence && st.kind == 2)) {
         MeshFeature f;
         f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
         f.style = c.style; f.attrs = c.attrs; f.source = c.feature;
@@ -747,8 +748,17 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         // Item 16: iOS DaVinciBaseMapEngineMode::didBecomeActive 0x1b6a6b5f4 sets GroundMode 1 for every style query
         // (StyleLogic::setGroundMode 0x1b675cacc); e.g. Vondelpark park land cover GM0 style 7741 #bce2a1 -> GM1 7751 #9cdb6e.
         auto client = withClient(attrs, ground);
-        const int matched = sheet->match(client);
-        if (matched < 0 && !crosswalk) { ++m.unmatched; m.unmatchedAttrs.push_back(attrText(attrs)); continue; }
+        int matched = sheet->match(client);
+        auto ownMaterial = s.material_id;
+        // Lakes and rivers (kind 21) name a depth-shaded material and no rule of the sheet fits them: they take iOS's own flat water look
+        // (waterFeatureAttributes 0x1b6ca6e80 = {3,18},{5,2}), the same blue as the base map, on their own height (owner 2026-12-25).
+        if (matched < 0 && material && *material == 21) {
+            client = withClient(AttrList{{3, 18}, {5, 2}, {100, 21}}, ground);
+            matched = sheet->match(client);
+            ownMaterial = 0;
+        }
+        // Without a rule an area is still drawn from its own Apple material (style -1). Kind 24 is a sheet over the whole tile, hidden in Apple's file.
+        if (matched < 0 && !crosswalk && (ownMaterial < 256 || (material && *material == 24))) { ++m.unmatched; m.unmatchedAttrs.push_back(attrText(attrs)); continue; }
         MeshFeature f;
         f.firstIndex = static_cast<std::uint32_t>(m.indices.size());
         f.style = matched; f.attrs = interner.of(std::move(client)); f.source = static_cast<std::uint32_t>(source);
@@ -761,7 +771,7 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         }
         f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
         st->features.push_back(f);
-        st->materials.push_back(s.material_id);
+        st->materials.push_back(ownMaterial);
         std::array<float, 4> stripe{};
         if (s.has_mapping) {   // crosswalks and painted marks: where the material's stripe picture repeats
             for (float v : s.mapping) if (!std::isfinite(v)) throw style::StyleError("detail: nonfinite mapping");
@@ -965,7 +975,7 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             const std::uint32_t paintColor = painted ? own->second.argb[std::size_t(look)][at] : 0;
             if (crosswalk) { color = painted ? paintColor : 0xffffffffu; pass = 5; }
             else if (material && *material == kRoadDecal) { color = paintColor; order = 0xffff; pass = 5; }   // arrows and words: above all other paint
-            else if (f.style >= 0) {
+            else if (f.style >= 0 || painted) {
                 const auto& value = resolve(f);
                 order = value.integer(style::kOrder);
                 if (!f.rings && painted) {
@@ -990,7 +1000,7 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
                     if (painted) order = std::uint32_t(own->second.order[std::size_t(look)][at]) << 4 | std::min(material && *material == 18 ? std::max(order, 2u) : order, 15u);   // 18 = painted areas: at a tie over the road (sheet order 1)
                     if (material && *material == 3) pass = 0;
                     else if (painted && own->second.stripe > 0) pass = 5;
-                    else if (painted && material && (*material == 20 || *material == 21 || *material == 23)) pass = 6;
+                    else if (material && (*material == 21 || (painted && (*material == 20 || *material == 23)))) pass = 6;
                     // Purpose: prevent high-order PINE land-cover fills from painting over low-order road beds.
                     // Invocation: detailed-tile build/restyle; renderer consumes pass6 before all road passes.
                     // Contract: preserve source triangles, colour, and within-land-cover PID104 order.
@@ -1136,6 +1146,23 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
     return out;
 }
 
+// Paint order as height for the test (DrawBatch::rise): every next order of a tile's street areas counts as 2 cm higher, 30 cm at most, so
+// areas at the same height never flicker and a real step (Apple's streets lie 36 cm above the land, a bridge metres) still decides. The rails
+// get 50 cm: near Fayette St Apple's rail dips up to 16 cm under its own deck. OURS; Apple's line shader has an elevationBias of its own.
+static void riseInOrder(std::vector<DrawBatch>& batches, bool streets) {
+    if (!streets) { for (auto& b : batches) b.rise = b.pass == 4 ? .5f : 0.f; return; }
+    constexpr std::uint8_t painted[] = {0, 6, 1, 3, 4, 5};   // vk_renderer.cpp: the passes in the order they are drawn
+    float step = 0;
+    for (const bool count : {true, false}) {
+        int rank = 0; bool any = false; std::uint32_t last = 0;
+        for (const auto pass : painted) { any = false;
+            for (auto& b : batches) if (b.pass == pass) {
+                if (!any || b.order != last) { ++rank; any = true; last = b.order; }
+                if (!count) b.rise = rank * step;
+            } }
+        if (count) step = std::min(.02f, .3f / std::max(rank, 1));
+    }
+}
 StyledTile joinZooms(StyledTile below, StyledTile now, StyledTile above) {
     auto& out = now.batches;
     // One shape in the lists of two zooms: same triangles, same pass, same side of a double line, same half (edge / fill) of a transit line or a railway.
@@ -1181,7 +1208,9 @@ StyledTile joinZooms(StyledTile below, StyledTile now, StyledTile above) {
     return now;
 }
 StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look) {
-    return styleAround(std::clamp(zoom, 0, 23), [&](int z, bool notes) { return styleAtZoom(mesh, z, look, notes); });
+    auto styled = styleAround(std::clamp(zoom, 0, 23), [&](int z, bool notes) { return styleAtZoom(mesh, z, look, notes); });
+    if (mesh.kind == 2 || mesh.kind == 6) riseInOrder(styled.batches, mesh.kind == 2);
+    return styled;
 }
 
 // ---- disk form ------------------------------------------------------------------------------------------------------

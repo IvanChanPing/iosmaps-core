@@ -123,7 +123,7 @@ private:
         std::vector<std::shared_ptr<GlyphCell>> held;std::size_t pending=0,alternates=0;bool again=false;double ms=0; };   // again: lay out once more, some names wait for the zoom to rest
     // Street names keep their place on the ground (owner 2026-12-24 "Loo at park av"): the last place of every name on screen (world 0..1),
     // so that new tiles or a new zoom step continue it there instead of on another piece of the road. Worker thread only.
-    struct RoadKeep { double x=0,y=0;std::string identity,natural;std::uint32_t type=0,fill=0,halo=0;std::uint64_t layout=0;float px=0,py=0; };
+    struct RoadKeep { double x=0,y=0;std::string identity,natural;std::uint32_t type=0,fill=0,halo=0;std::uint64_t layout=0;float px=0,py=0;double h=0; };   // h: metres it is raised in the 3D view
     // While the zoom changes a street name never goes to another place (owner 2026-12-24 "stree nam chang positio"): it stays, or fades out and
     // waits until the zoom has rested for kZoomRest. pointKeeps_: the same continuity for places, so new tiles do not fade a name into itself.
     std::unordered_map<std::string,RoadKeep> roadKeeps_,pointKeeps_;

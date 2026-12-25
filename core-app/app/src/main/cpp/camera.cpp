@@ -314,6 +314,21 @@ bool Camera::step(double nowS) {
 
 bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_ || settling_ || animating_; }
 
+double Camera::restS(double nowS) const {
+    std::lock_guard<std::mutex> l(mutex_);
+    if (!animating_ || flingActive_ || settling_) return 0;
+    const double left = animStart_ + animDuration_ - nowS;
+    if (!(left > 0)) return 0;
+    CameraState to = state_; to.zoom = std::max(animFrom_[2], animTo_[2]);
+    const double half = std::hypot(state_.widthPx, state_.heightPx) / 2;
+    // Farthest any point on screen travels, in pixels; doubled for the near ground of a tilted view (OURS, on the safe side).
+    const double pixels = 2 * (std::hypot(animTo_[0] - animFrom_[0], animTo_[1] - animFrom_[1]) * to.pixelsPerWorld()
+        + (std::abs(animTo_[2] - animFrom_[2]) * 0.6931 + std::abs(animTo_[3] - animFrom_[3]) + 2 * std::abs(animTo_[4] - animFrom_[4])) * half);
+    if (pixels <= 0.25) return left;
+    const double wait = std::min(left, 0.25 * animDuration_ / (1.75 * pixels));   // 1.75 = steepest part of the ease curve
+    return wait < 1.0 / 45 ? 0 : wait;
+}
+
 void Camera::animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS, bool lowView) {
     std::lock_guard<std::mutex> l(mutex_);
     flingActive_ = false;

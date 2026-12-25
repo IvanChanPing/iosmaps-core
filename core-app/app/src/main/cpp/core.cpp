@@ -208,7 +208,9 @@ struct Counters {
 unsigned long long diskWritesTotal = 0;   // guarded by mutex; trims the disk cache every 64 writes
 std::atomic<bool> touching{false};        // a finger is on the map (frame-gap measurement)
 // Map API (core.hpp project/unproject/mapCamera): the camera of the last presented frame, guarded by `mutex`.
-struct PresentedView { CameraState cam; bool globe = false; std::uint64_t id = 0; };
+// streets/lift: the street tiles' ground heights and how far the picture raised them (terrainG; 0 = flat), so that the map API finds what lies
+// under a finger on raised ground (height audit: tap-hit-test, iOS MapDataAccess::heightAtCoordinate).
+struct PresentedView { CameraState cam; bool globe = false; std::uint64_t id = 0; std::vector<transit::Ground> streets; float lift = 0; };
 PresentedView presentedView;
 // App pins / route lines (core.hpp markPin/markLine/markImage; drawn by VkMarks, marks_gpu.hpp), guarded by `mutex`.
 // Kotlin pushes only changes; the render thread copies them when markVersion moved and projects them with each frame's
@@ -228,6 +230,7 @@ struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_
 float markMinZoom = 15, markLiftPx = 0;
 std::vector<GlassPiece> glassPieces; float glassSaturation = 1;   // under mutex: what setGlass last asked for
 LocationPuck puck;                                       // under mutex: the location dot (setUserLocation / setUserHeading / hideUser)
+Clock::time_point glideDue = Clock::time_point::max();   // under mutex: when a slow camera move has shifted the picture (Camera::restS)
 Clock::time_point puckDue = Clock::time_point::max();    // under mutex: when its picture changes by itself (pulse, glide, fades)
 double steadyS() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
 struct MarkImageState { int w = 0, h = 0; std::shared_ptr<const std::vector<std::uint8_t>> rgba; };
@@ -248,7 +251,7 @@ std::vector<ShownIncident> incidentTaps;   // under mutex: the traffic icons on 
 void worldFromLatLon(double lat, double lon, double& wx, double& wy);   // defined with project() below
 std::uint64_t markImageLogs = 0;
 // Defined with project() below: one lat/lon -> map-surface pixels for a given camera (NaN when not visible).
-void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y);
+void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y, double metres = 0);
 // Both building passes and line taps use the same clipping. Flat projection already keeps offscreen points.
 std::vector<float> projectLineWith(const CameraState& c, bool globeOn, const globe::View& view,
                                    const double* ll, std::size_t count, float margin) {
@@ -465,7 +468,7 @@ std::string meshPath(const TileId& id, const apple::Manifest& svc) {
     // Source labels are required metadata, so old geometry-only artifacts cannot satisfy these producers.
     // Invocation: both base/road disk identities; detail caches and immutable GPU geometry format stay unchanged.
     if (id.layer < 2) key += ":labels-v3-shields";
-    if (id.layer == 2) key += ":flat-detail-v1";
+    if (id.layer == 2) key += ":flat-detail-v2";
     if (id.layer == 2 && detailGround(svc, id.key)) key += ":gm1";   // item 16: DaVinci-area detail matched with GroundMode 1
     // v4 (2026-12-14): zero-height real buildings are kept (buildingSliver), so cached v3 tiles that dropped them rebuild.
     if (id.layer == 3) key += ":buildings-v5-landmarks";   // v5 (2026-12-18): LDMK extension (ch147 landmarks)
@@ -2184,7 +2187,8 @@ void renderLoop() {
             // Paused/no-surface loops wait indefinitely. Verification: unchanged CI hold and whole-view assertions.
             const auto needsFrame = [&] { return pendingWindow || resized || goneRequested || trimRequest > 0 || (resumed&&currentWindow&&(dirty||redraw)); };
             if (!resumed || !currentWindow){if(renderer)renderer->pauseFades();changed.wait(l,needsFrame);}
-            else if (!changed.wait_until(l, std::min(puckDue, Clock::now() + std::chrono::seconds(1)), needsFrame)) {
+            else if (!changed.wait_until(l, std::min({puckDue, glideDue, Clock::now() + std::chrono::seconds(1)}), needsFrame)) {
+                if (Clock::now() >= glideDue) { glideDue = Clock::time_point::max(); dirty = true; continue; }
                 if (Clock::now() >= puckDue) { puckDue = Clock::time_point::max(); dirty = true; continue; }   // the dot's next pulse step
                 if (haveLastCam)
                     diag::log("coverage base pct=%.4f roads pct=%.4f lost still px=%.3f revision=%llu pending=%zu touch=%d idle=1",
@@ -2301,7 +2305,12 @@ void renderLoop() {
             const double nowS = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
             camera.step(nowS);
             const bool still = camera.flinging();
-            if (still) { std::lock_guard<std::mutex> l(mutex); dirty = true; }
+            {
+                const double rest = still ? camera.restS(nowS) : 0;
+                std::lock_guard<std::mutex> l(mutex);
+                glideDue = rest > 0 ? Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(rest)) : Clock::time_point::max();
+                if (still && !(rest > 0)) dirty = true;
+            }
             if (wasFlinging && !still) {
                 const CameraState e = camera.snapshot();
                 diag::log("fling end camera zoom=%.3f centre=%.7f,%.7f", e.zoom, e.cx, e.cy);
@@ -3252,6 +3261,12 @@ void renderLoop() {
             redraw = true;
             continue;
         }
+        std::vector<transit::Ground> streets;   // for the map API below
+        if (!satelliteMode && renderer->terrainG() > 0) {
+            std::set<TileKey> had;
+            for (const auto& item : frameItems) if (item.id.layer == 2 && had.insert(item.id.key).second)
+                if (const auto owner = renderer->styleOf(item.id); owner && owner->elevation && owner->elevation->valid()) streets.push_back({item.id.key, owner->elevation});
+        }
         // Only a presented frame becomes the comparison/continuity baseline. A retry or out-of-date swapchain did not
         // show this camera; treating it as presented would compare rectangles from two different views as stationary.
         {
@@ -3259,6 +3274,7 @@ void renderLoop() {
             if (frameGeneration == surfaceGeneration && !goneRequested)
                 completeSurfaceRedrawLocked(frameRedrawTicket, "presented");
             presentedView.cam = cam; presentedView.globe = globeOn; ++presentedView.id;   // map API (project/unproject)
+            presentedView.lift = satelliteMode ? 0.f : renderer->terrainG(); presentedView.streets = std::move(streets);
             for(const auto& id:shown){auto it=store.find(id);if(it==store.end()||!it->second.waiting)continue;
                 it->second.waiting=false;const double waited=msSince(it->second.wantedSince);++secShown;secWaitMax=std::max(secWaitMax,waited);
                 if(waited>1000&&slowLogs<10){++slowLogs;diag::log("slow tile %s on screen after ms=%.0f builds=%u",tileName(id).c_str(),waited,it->second.builds);}
@@ -3615,6 +3631,20 @@ void latLonFromWorld(double wx, double wy, double& lat, double& lon) {
     lat = std::atan(std::sinh(kMapPi * (1 - 2 * wy))) * 180 / kMapPi;
 }
 PresentedView presentedCopy() { std::lock_guard<std::mutex> l(mutex); return presentedView; }
+// Metres the picture raised the ground at a place; 0 on a flat map and where no street tile is loaded.
+double raisedAt(const PresentedView& v, double lat, double lon) {
+    if (!(v.lift > 0)) return 0;
+    double wx, wy;
+    worldFromLatLon(lat, lon, wx, wy);
+    int best = -1;
+    float metres = 0;
+    for (const auto& t : v.streets) {
+        const double n = std::ldexp(1.0, t.key.z), u = wx * n - t.key.x, up = t.key.y + 1 - wy * n;
+        float m = 0;
+        if (t.key.z > best && u >= 0 && u <= 1 && up >= 0 && up <= 1 && t.raster->metresAt(float(u), float(up), m)) { best = t.key.z; metres = m; }
+    }
+    return double(metres) * v.lift;
+}
 }  // namespace
 
 void flyTo(double lat, double lon, double zoom, double bearingDeg, double pitchDeg, double durationS) {
@@ -3636,7 +3666,9 @@ void followTo(double lat, double lon, double zoom, double bearingDeg, double pit
     worldFromLatLon(lat, lon, wx, wy);
     double cx = wx, cy = wy;
     const PresentedView v = presentedCopy();
-    if (v.id && v.cam.widthPx > 0 && std::isfinite(row) && std::fabs(row - 0.5) > 1e-4) {
+    // The car stands on the raised ground: the camera looks at it up there, not at the spot below it at sea level.
+    const double up = v.id && !(pitchDeg <= 0) ? raisedAt(v, lat, lon) : 0;
+    if (v.id && v.cam.widthPx > 0 && std::isfinite(row) && (std::fabs(row - 0.5) > 1e-4 || up > 0)) {
         CameraState t = v.cam;
         if (zoom >= 0) t.zoom = zoom;
         if (!std::isnan(bearingDeg)) t.bearing = bearingDeg * kMapPi / 180;
@@ -3649,11 +3681,11 @@ void followTo(double lat, double lon, double zoom, double bearingDeg, double pit
             globe::View view;
             if (globeOn) view = globe::makeView(t.cx, t.cy, t.zoom, t.widthPx, t.heightPx, t.density, t.bearing, t.pitch);
             float x = NAN, y = NAN;
-            projectWith(t, globeOn, view, lat, lon, x, y);
+            projectWith(t, globeOn, view, lat, lon, x, y, up);
             return std::isfinite(y) ? double(y) : (d > 0 ? 1e9 : -1e9);   // behind the camera = past the bottom edge
         };
         const double span = 2.0 * t.heightPx / t.pixelsPerWorld();
-        double lo = row > 0.5 ? 0 : -span, hi = row > 0.5 ? span : 0;
+        double lo = row > 0.5 && !(up > 0) ? 0 : -span, hi = row > 0.5 || up > 0 ? span : 0;
         for (int i = 0; i < 48; ++i) { const double mid = (lo + hi) / 2; (rowAt(mid) < target ? lo : hi) = mid; }
         cx = wx + (lo + hi) / 2 * fx; cy = wy + (lo + hi) / 2 * fy;
     }
@@ -3664,11 +3696,11 @@ void followTo(double lat, double lon, double zoom, double bearingDeg, double pit
 }
 
 namespace {
-void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y) {
+void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y, double metres) {
     if (globeOn) {
         bool visible = false;
         // The map API takes WGS84 degrees. The globe's ECEF projection takes radians.
-        globe::project(view, lat * kMapPi / 180, lon * kMapPi / 180, 0, x, y, visible);
+        globe::project(view, lat * kMapPi / 180, lon * kMapPi / 180, metres, x, y, visible);
         if (!visible) { x = NAN; y = NAN; }
         return;
     }
@@ -3679,6 +3711,7 @@ void projectWith(const CameraState& c, bool globeOn, const globe::View& view, do
     x = static_cast<float>(dx * s + c.widthPx / 2);
     // Flat path: ground y, compressed about the centre by the 3D (oblique) mode exactly as Camera::touch inverts it.
     y = static_cast<float>((wy - c.cy) * s * c.groundCos() + c.heightPx / 2);
+    if (metres != 0 && c.oblique) y -= static_cast<float>(metres * s / (40075016.686 * std::cos(lat * kMapPi / 180)) * 0.7071067811865475);   // as the pins
 }
 }  // namespace
 
@@ -3688,7 +3721,7 @@ std::uint64_t project(const double* latLon, std::size_t count, float* xy) {
     if (!v.id || !(c.widthPx > 0)) { for (std::size_t i = 0; i < 2 * count; ++i) xy[i] = NAN; return 0; }
     globe::View view;
     if (v.globe) view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
-    for (std::size_t i = 0; i < count; ++i) projectWith(c, v.globe, view, latLon[2 * i], latLon[2 * i + 1], xy[2 * i], xy[2 * i + 1]);
+    for (std::size_t i = 0; i < count; ++i) projectWith(c, v.globe, view, latLon[2 * i], latLon[2 * i + 1], xy[2 * i], xy[2 * i + 1], raisedAt(v, latLon[2 * i], latLon[2 * i + 1]));
     return v.id;
 }
 
@@ -3714,7 +3747,7 @@ bool incidentAt(float x, float y, TrafficIncident& out) {
         icons = incidentTaps.size();
         for (const auto& t : incidentTaps) {
             float px = NAN, py = NAN;
-            projectWith(c, v.globe, view, t.what.lat, t.what.lon, px, py);
+            projectWith(c, v.globe, view, t.what.lat, t.what.lon, px, py, raisedAt(v, t.what.lat, t.what.lon));
             const float away = std::hypot(px - x, py - y);
             if (away < t.reach + 4 * float(c.density) && away < best) { best = away; out = t.what; }   // a finger may miss by 4 points (OURS)
         }
@@ -3735,7 +3768,7 @@ bool placeAt(float x, float y, TappedPlace& out) {
     std::lock_guard<std::mutex> l(mutex);
     for (const auto* list : {&dotTaps, &labelTaps}) for (const auto& t : *list) {
         float px = NAN, py = NAN;
-        projectWith(c, v.globe, view, t.lat, t.lon, px, py);
+        projectWith(c, v.globe, view, t.lat, t.lon, px, py, raisedAt(v, t.lat, t.lon));
         if (!std::isfinite(px) || !std::isfinite(py)) continue;
         const float dx = std::max({px + t.box[0] - x, x - px - t.box[2], 0.f}), dy = std::max({py + t.box[1] - y, y - py - t.box[3], 0.f});
         const float away = std::hypot(dx, dy);
@@ -3753,6 +3786,18 @@ bool unproject(float x, float y, double& lat, double& lon) {
     if (v.globe) {
         const globe::View view = globe::makeView(c.cx, c.cy, c.zoom, c.widthPx, c.heightPx, c.density, c.bearing, c.pitch);
         if (!globe::groundPoint(view, x, y, wx, wy)) return false;
+        // Raised ground: move the aim until the place found there, at its own height, is the one under the finger.
+        float ax = x, ay = y;
+        for (int i = 0; i < 6 && v.lift > 0; ++i) {
+            latLonFromWorld(wx, wy, lat, lon);
+            float px = NAN, py = NAN;
+            projectWith(c, true, view, lat, lon, px, py, raisedAt(v, lat, lon));
+            if (!std::isfinite(px) || !std::isfinite(py) || std::hypot(px - x, py - y) < 0.5f) break;
+            ax += x - px; ay += y - py;
+            double nx, ny;
+            if (!globe::groundPoint(view, ax, ay, nx, ny)) break;
+            wx = nx; wy = ny;
+        }
     } else {
         const double s = c.pixelsPerWorld();
         wx = c.cx + (x - c.widthPx / 2) / s;
@@ -3791,7 +3836,7 @@ std::vector<TransitLineInfo> transitBadgeAt(float x, float y) {
     for (const auto& t : labelTaps) {
         if (t.badges.empty()) continue;
         float px = NAN, py = NAN;
-        projectWith(c, v.globe, view, t.lat, t.lon, px, py);
+        projectWith(c, v.globe, view, t.lat, t.lon, px, py, raisedAt(v, t.lat, t.lon));
         if (!std::isfinite(px) || !std::isfinite(py)) continue;
         for (const auto& b : t.badges) {
             const float away = std::hypot(std::max({px + b.box[0] - x, x - px - b.box[2], 0.f}), std::max({py + b.box[1] - y, y - py - b.box[3], 0.f}));

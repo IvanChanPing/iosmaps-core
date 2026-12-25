@@ -314,7 +314,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     if(std::abs(camera.zoom-layoutZoom_)>1e-4){layoutZoom_=camera.zoom;zoomMoved_=time;}
     const bool zoomRests=std::chrono::duration<double>(time-zoomMoved_).count()>=kZoomRest;
     for(auto* keeps:{&roadKeeps_,&pointKeeps_})for(auto it=keeps->begin();it!=keeps->end();){auto& k=it->second;bool on=true;
-        if(job.globeOn)globe::project(job.globeView,latOf(k.y),2*pi*k.x-pi,0,k.px,k.py,on);
+        if(job.globeOn)globe::project(job.globeView,latOf(k.y),2*pi*k.x-pi,k.h,k.px,k.py,on);
         else{k.px=float((k.x-camera.cx)*camera.pixelsPerWorld()+width/2.);k.py=float((k.y-camera.cy)*camera.pixelsPerWorld()*camera.groundCos()+height/2.);}
         on=on&&k.px>=0&&k.py>=0&&k.px<float(width)&&k.py<float(height)&&(keeps==&roadKeeps_||layoutCount_-k.layout<=2);
         if(on)++it;else it=keeps->erase(it);}
@@ -379,6 +379,9 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         // Terrain-on in the 3D-button view (globe-near, owner 2026-12-21): a point label / pin is projected at its ground
         // metres * G (elevationLift_ = G there) above WGS84, like the raised street ground under it.
         const double groundH=source.point&&t.globe&&job.elevationLift>0?double(groundMetres(t,t.style->labelPoints[source.path.start],job.elevation))*job.elevationLift:0.0;
+        // Street names rise with their street, point by point (owner 2026-12-25 "Centr Park w not pin": at sea level they slid off it in 3D).
+        const bool raisedRoad=!source.point&&t.globe&&job.elevationLift>0;
+        const auto roadH=[&](LabelPoint p){return raisedRoad?double(groundMetres(t,p,job.elevation))*job.elevationLift:0.0;};
         for(unsigned j=0;j<source.path.count;++j){const auto p=t.style->labelPoints[source.path.start+j];
             if(t.globe){
                 // Globe (GLOBE_SPEC L239, VectorKit 0x1b70ca0e4): tile point (tile units, y up = north) -> Mercator ->
@@ -390,7 +393,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 float px=0,py=0;bool visible=false;
                 const double lat=2*std::atan(std::exp(pi*(1-2*Y)))-pi/2,lon=2*pi*X-pi;
                 if(j==0){firstLat=lat;firstLon=lon;}
-                globe::project(*t.globe,lat,lon,groundH,px,py,visible);
+                globe::project(*t.globe,lat,lon,raisedRoad?roadH(p):groundH,px,py,visible);
                 if(!visible){hidden=true;break;}
                 path.push_back({px,py});continue;}
             path.push_back({((p.x/32767.f*t.quant[0]+t.quant[2])*t.transform[0]+t.transform[2]+1)*width/2,
@@ -605,29 +608,30 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         PlannedUnit planned;planned.identity=identity;planned.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
         planned.fill=look.fill;planned.halo=look.halo;planned.family=t.family;planned.revision=t.revision;planned.opacity=t.opacity;
         planned.anchorX=anchorX;planned.anchorY=anchorY;planned.globe=t.globe!=nullptr;
-        if(planned.globe){planned.lat=firstLat;planned.lon=firstLon;planned.h=groundH;planned.offX=anchorX-path[0][0];planned.offY=anchorY-path[0][1];}
+        if(planned.globe){planned.lat=firstLat;planned.lon=firstLon;planned.h=raisedRoad?roadH(t.style->labelPoints[source.path.start]):groundH;planned.offX=anchorX-path[0][0];planned.offY=anchorY-path[0][1];}
         // Names and signs along a road: their own spot on the line, not its start (they slid off the street while zooming, owner 2026-12-24).
         if(!source.point){
-            const auto ground=[&](float x,float y){float best=-1;std::array<double,2> out{};
+            const auto ground=[&](float x,float y){float best=-1;std::array<double,3> out{};
                 for(std::size_t i=1;i<path.size();++i){const float dx=path[i][0]-path[i-1][0],dy=path[i][1]-path[i-1][1],len=dx*dx+dy*dy;
                     const float f=len>0?std::clamp(((x-path[i-1][0])*dx+(y-path[i-1][1])*dy)/len,0.f,1.f):0,away=std::hypot(path[i-1][0]+dx*f-x,path[i-1][1]+dy*f-y);
                     if(best>=0&&away>=best)continue;
                     best=away;const auto a=t.style->labelPoints[source.path.start+i-1],b=t.style->labelPoints[source.path.start+i];
-                    out=worldOf(t,a.x+(double(b.x)-a.x)*f,a.y+(double(b.y)-a.y)*f);}
+                    const double qx=a.x+(double(b.x)-a.x)*f,qy=a.y+(double(b.y)-a.y)*f;const auto w=worldOf(t,qx,qy);
+                    out={w[0],w[1],roadH({std::int16_t(std::lround(qx)),std::int16_t(std::lround(qy))})};}
                 return out;};
             const auto at=ground(anchorX,anchorY);
             if(planned.globe&&path.size()>1){float px=0,py=0;bool on=false;
-                planned.lat=latOf(at[1]);planned.lon=2*pi*at[0]-pi;planned.h=0;
-                globe::project(*t.globe,planned.lat,planned.lon,0,px,py,on);planned.offX=anchorX-px;planned.offY=anchorY-py;
+                planned.lat=latOf(at[1]);planned.lon=2*pi*at[0]-pi;planned.h=at[2];
+                globe::project(*t.globe,planned.lat,planned.lon,planned.h,px,py,on);planned.offX=anchorX-px;planned.offY=anchorY-py;
                 if(road&&letters.size()>1){float ex[2],ey[2];
                     for(int e=0;e<2;++e){const auto& l=e?letters.back():letters.front();const auto w=ground(l.x,l.y);
-                        planned.ends.lat[e]=latOf(w[1]);planned.ends.lon[e]=2*pi*w[0]-pi;globe::project(*t.globe,planned.ends.lat[e],planned.ends.lon[e],0,ex[e],ey[e],on);}
+                        planned.ends.lat[e]=latOf(w[1]);planned.ends.lon[e]=2*pi*w[0]-pi;globe::project(*t.globe,planned.ends.lat[e],planned.ends.lon[e],planned.h,ex[e],ey[e],on);}
                     planned.ends.set=std::hypot(ex[1]-ex[0],ey[1]-ey[0])>1;planned.ends.angle=std::atan2(ey[1]-ey[0],ex[1]-ex[0]);}}
             // A name that stayed keeps the very same ground point: taking it from the picture again adds a little error at every layout.
-            if(road&&path.size()>1){const auto place=goesOn?std::array<double,2>{keep->x,keep->y}:ground(middle[0],middle[1]);
-                roadKeeps_[source.text]={place[0],place[1],planned.identity,natural,source.type,look.fill,look.halo,layoutCount_,middle[0],middle[1]};}
+            if(road&&path.size()>1){const auto place=goesOn?std::array<double,3>{keep->x,keep->y,keep->h}:ground(middle[0],middle[1]);
+                roadKeeps_[source.text]={place[0],place[1],planned.identity,natural,source.type,look.fill,look.halo,layoutCount_,middle[0],middle[1],place[2]};}
         }else if(!source.isShield){const auto p=t.style->labelPoints[source.path.start];const auto w=worldOf(t,p.x,p.y);
-            pointKeeps_[displayIdentity]={w[0],w[1],planned.identity,natural,source.type,look.fill,look.halo,layoutCount_,anchorX,anchorY};}
+            pointKeeps_[displayIdentity]={w[0],w[1],planned.identity,natural,source.type,look.fill,look.halo,layoutCount_,anchorX,anchorY,groundH};}
         if(planned.kind==2||source.place){planned.name=source.text;planned.place=source.place;   // these answer a tap
             planned.box={bounds[0]-anchorX,bounds[1]-anchorY,bounds[2]-anchorX,bounds[3]-anchorY};}
         planned.badges=badgeBoxes;
@@ -780,7 +784,7 @@ void VkLabels::draw(VkCommandBuffer cmd,unsigned slot,const float rotation[4],St
             if(!visible)continue;
             anchorX=px+unit.offX;anchorY=py+unit.offY;
             if(unit.ends.set){float ex[2],ey[2];bool on=false;
-                for(int e=0;e<2;++e)globe::project(globeView_,unit.ends.lat[e],unit.ends.lon[e],0,ex[e],ey[e],on);
+                for(int e=0;e<2;++e)globe::project(globeView_,unit.ends.lat[e],unit.ends.lon[e],unit.h,ex[e],ey[e],on);
                 const float dx=ex[1]-ex[0],dy=ey[1]-ey[0];
                 if(std::isfinite(dx)&&std::isfinite(dy)&&std::hypot(dx,dy)>1)turn=std::remainder(std::atan2(dy,dx)-unit.ends.angle,2*3.14159265f);
                 if(std::abs(turn)<1e-4f)turn=0;}
