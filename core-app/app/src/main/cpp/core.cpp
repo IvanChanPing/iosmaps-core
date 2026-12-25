@@ -1611,12 +1611,25 @@ void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& r
     std::array<std::vector<TileKey>,coverageLayers> wanted;
     // Layer 5 (globe latitude lines) is wanted only on the real globe.
     // Layer 1 (style-20 roads) or layer 6 (style-66 DaVinci roads), never both, per daVinciRoads.
+    const auto planWith=[&](bool dv){
+        for(std::uint8_t layer=0;layer<kMeshLayers;++layer){
+            wanted[layer].clear();
+            if((layer!=5||sphere)&&(layer!=kTrafficLayer||trafficOn.load())&&(layer!=kTransitLayer||transitOn.load())&&(layer==1?!dv:layer==6?dv:true))
+                wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
+        }
+        CoverageMask required;required.set(0);required.set(dv?6:1);
+        return planCoverage(key,wanted,required,[&](const CoverageSource& source){
+            return renderer.hasTile({source.layer,source.key,revision});},retained);
+    };
     const bool dv=daVinciRoads(svc,key,cam,sphere);   // sphere = the real globe; the 3D-button view uses layer 6 too
-    for(std::uint8_t layer=0;layer<kMeshLayers;++layer)if((layer!=5||sphere)&&(layer!=kTrafficLayer||trafficOn.load())&&(layer!=kTransitLayer||transitOn.load())&&(layer==1?!dv:layer==6?dv:true))
-        wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
-    CoverageMask required;required.set(0);required.set(dv?6:1);
-    const auto plan=planCoverage(key,wanted,required,[&](const CoverageSource& source){
-        return renderer.hasTile({source.layer,source.key,revision});},retained);
+    auto plan=planWith(dv);
+    // Owner 2026-12-25 "Sometims tils flas": the globe and the street view use different roads. At the switch the new ones were not loaded yet, and
+    // a square without its roads shows nothing at all, for 0.05-0.4 s (phone log: "exact -> blank ... on gpu=1"). The other roads stay until then.
+    if(!plan.missing.empty()&&daVinciRoads(svc,key,cam,!sphere)!=dv){
+        auto before=planWith(!dv);
+        if(before.missing.empty())plan=std::move(before);
+        else planWith(dv);   // `wanted` as chosen, for the counters below
+    }
     for(const auto& p:plan.pieces){
         if(std::find(selected.begin(),selected.end(),p.source)==selected.end())selected.push_back(p.source);
         const TileId id{p.source.layer,p.source.key,revision};

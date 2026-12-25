@@ -1360,7 +1360,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     if(layoutChanged){textTiles_.clear();textTiles_.reserve(items.size());
         // Near perspective (tilted/rotated above the globe zooms): detail and POI labels too, never buildings/geolines.
         const bool globeNear=globeOn_&&!globe::splined(globeView_);
-        for(const auto& item:items){if(globeOn_&&(globeNear?item.id.layer==3||item.id.layer==5:item.id.layer>=2&&item.id.layer!=8))continue;   // 8: station names
+        for(const auto& item:items){if(globeOn_&&(globeNear?item.id.layer==3||item.id.layer==5:item.id.layer>=2&&item.id.layer!=6&&item.id.layer!=8))continue;   // 6: street-view roads until the globe's are loaded, 8: station names
             auto it=tiles_.find(item.id);if(it==tiles_.end()||!it->second.style->text)continue;
             const auto& t=it->second;VkLabels::Tile text{t.style.get(),{t.quant[0],t.quant[1],t.quant[2],t.quant[3]},
                 {item.transform[0],item.transform[1],item.transform[2],item.transform[3]},
@@ -1499,7 +1499,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Layer 5 (globe latitude lines) draws only on the globe; the flat map never shows it.
             // Items 11/12 near perspective (not splined): detail streets and POIs draw too; buildings (flat solid
             // pipeline) and the globe latitude lines do not.
-            if (globeOn_ ? (globeNearDraw ? item.id.layer == 5 : item.id.layer >= 2 && item.id.layer != 5 && item.id.layer != 7 && item.id.layer != 8)
+            if (globeOn_ ? (globeNearDraw ? item.id.layer == 5 : item.id.layer >= 2 && item.id.layer != 5 && item.id.layer != 6 && item.id.layer != 7 && item.id.layer != 8)
                          : item.id.layer == 5) continue;
             auto it = tiles_.find(item.id);
             if (it == tiles_.end() || !it->second.buffer || it->second.styled.empty()) continue;
@@ -1859,10 +1859,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // source clips, alpha and every draw sibling. Index lifetime matches the selected style generation.
         // Verification: content_check compares final visible batch identities with the old linear pass;
         // existing auto-uploaded record breakdown reports visited/total work from its correlated frame.
-        // Near perspective (items 11-13): buildings are the solid_globe pass below, never flat footprints (their culling
-        // view is the flat transform).
-        for(const auto& l:live)if(!globeOn_&&l.item->paintStage==paintStage&&l.item->id.layer==3&&(!camera_.oblique||l.tile->solidChunks.empty())) {
-            const auto view=buildingView(l.item->transform,l.tile->quant,l.item->clip?l.item->rect:nullptr,
+        // Turned or tilted map without standing buildings: the same fills and outlines (owner 2026-12-25 "Buildin lines go awa when not nort").
+        // Its view is not the flat transform, so the whole tile is drawn: at most 16 fills + 16 outlines (mesh.cpp buildFootprintMesh).
+        for(const auto& l:live)if((!globeOn_||flatTurned)&&l.item->paintStage==paintStage&&l.item->id.layer==3&&(flatTurned||!camera_.oblique||l.tile->solidChunks.empty())) {
+            constexpr float all=std::numeric_limits<float>::infinity();
+            const auto view=globeOn_?CullRect{-all,-all,all,all}:buildingView(l.item->transform,l.tile->quant,l.item->clip?l.item->rect:nullptr,
                                          w,h,density_,camera_.groundCos(),l.visibility->halfWidth());
             buildingWork[1]+=l.batches->size();
             l.visibility->each(view,buildingSelection_,[&](std::size_t index) {
@@ -1872,11 +1873,6 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if(b.pass==0){use(l);if(drawBatch(b)&&b.kind==DrawBatch::Kind::Fill)++stats.footprints;}
             });
         }
-        // Turned flat map (owner 2026-12-21 "Mak buildinw correc color in flat"): the camera is rotated but the buildings do
-        // not stand (no 3D button / not tilted). The solid pass below draws them (a few draws per tile) in the tile's flat
-        // footprint style colour (buildFootprintMesh gives every footprint the same style + attrs, so one PID163 colour per
-        // tile) instead of per-building source colours. Drawing the per-building footprint batches here instead (f9c794f)
-        // cost up to 41862 draws and 100 ms per frame on the phone (owner 2026-12-21 "It lags intensely").
         // Invocation: every frame's retained batch list. Contract: native PID104 sort spans BOTH sources; each keeps
         // its own resource clip and packed buffer, no extra upload or geometry build. Verification: mixed base CI/tour.
         // 7 = live traffic, over every road pass (kind 7, traffic.cpp); 6 = land cover, drawn above.
@@ -1990,17 +1986,15 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 m[8]=0.f;m[9]=float(-up*ly*sinP);m[10]=float(-up*cosP*dw);m[11]=0.f;
                 m[12]=float(t.x*T[0]+T[2]);m[13]=float(yg*cosP-base*ly*sinP);m[14]=float(0.5+(-yg/ly*sinP-base*cosP)*dw);m[15]=1.f;
             });
-        } else if(globeNearDraw&&solidGlobePipe_) {
-            // Items 11-13: 3D buildings under the TILTED camera. Only rotated (pitch 0) = flat like the flat map: this path is
-            // the only one that draws buildings on the rotated globe (the footprint pass above skips globeOn_), so walls are
-            // drawn as flat footprints (solid_globe.vert; their real height only decides what covers them, so a bridge hides its pillars) and
-            // landmark models are left out (owner 2026-12-18: "3D buildings stay on even when I turn them off").
+        } else if(globeNearDraw&&!flatTurned&&solidGlobePipe_) {
+            // Items 11-13: 3D buildings under the TILTED camera. A flat map, turned or not, has the footprint pass above and no
+            // landmark models (owner 2026-12-18: "3D buildings stay on even when I turn them off").
             // Owner 2026-12-18 ("u never fixed the 3d buildin always on prob"): a tilt with the 3D switch OFF raised them too;
             // now they stand only while the 3D switch is on (buildings3d_) AND the camera is really tilted.
             // Each building tile already has its record (live index, written above); walls rise along the tile's geodetic up (globe::upClip) by heightScale metres.
             // iOS navigation (submitRenderItems 0x1b7228e6c, layoutMaterialRenderables 0x1b75106a4): depth of all buildings first, then their colour
             // blended (nav colours, alpha 0.8): roads show through a building, other buildings never do.
-            const bool seeThrough=navBuildings_>0&&!flatTurned&&solidGlobeDepthPipe_;
+            const bool seeThrough=navBuildings_>0&&solidGlobeDepthPipe_;
             auto& drawn=solidDrawn_;
             for(int step=seeThrough?0:1;step<2;++step){
             drawn.clear();const VkPipeline pipe=step==0?solidGlobeDepthPipe_:solidGlobePipe_;
@@ -2013,7 +2007,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 double up[4];globe::upClip(l.item->id.key,globeView_,up);
                 for(int i=0;i<4;++i)push.stripe[i]=static_cast<float>(up[i]*l.tile->heightScale);
                 push.extra[1]=terrainG_;   // solid_globe.vert G (terrain-on in the 3D-button view; 0 = flat ground as before)
-                push.extra[2]=flatTurned?1.f:0.f;   // solid_globe.vert: 1 = flat footprint style colour, unshaded
+                push.extra[2]=0.f;
                 push.extra[3]=seeThrough?navBuildings_:0.f;   // solid_globe.vert: share of the navigation colours
                 std::uint32_t color=0xffd8d5cfu;
                 for(const auto& b:*l.batches)if(b.kind==DrawBatch::Kind::Cover||b.kind==DrawBatch::Kind::Fill){color=lookAt(b,l.step,l.part).argb;break;}

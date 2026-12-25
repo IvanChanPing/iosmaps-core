@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 00:41 — No more flashing around the zoom where the map changes from globe to streets: the old roads stay until the new ones are loaded.
+- 2026-12-25 00:26 — Buildings keep their outlines when the map is turned. Until now only the north-up map had them.
 - 2026-12-25 00:20 — Street and neighborhood names are easier to read: full capitals with space between the letters, as on the iPhone. They were about a quarter too small and too heavy.
 - 2026-12-25 00:20 — The pin stands exactly on the icon you tapped, the icon under it hides, and the square shadow behind the pin is gone.
 - 2026-12-25 00:20 — New switch in Preferences > Map: Place Icons turns the icons and names of shops, stations and other places on or off.

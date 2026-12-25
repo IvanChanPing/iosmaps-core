@@ -14,7 +14,7 @@ layout(push_constant) uniform Push {
     vec4 stripe;      // clip offset per unit of signed normalized elevation (height scale already applied)
     vec4 view;        // x = record index
     vec4 lift;        // unused here (map_globe street-ground lift)
-    vec4 extra;       // y = G, iOS terrain-on factor (0 = flat ground); z = 1: turned flat map, tile footprint style colour; w = 0..1: share of navColour
+    vec4 extra;       // y = G, iOS terrain-on factor (0 = flat ground); z = 0; w = 0..1: share of navColour
 } pc;
 struct TileRecord {
     mat4 mvp;
@@ -56,17 +56,9 @@ void main() {
     float G = pc.extra.y;
     float elevation = elevationBase.x - elevationBase.y * (1.0 - G);
     if (footprint.x > 0.5) elevation = max(elevation, G * elevationBase.x);
-    vec4 clip = r.mvp * vec4(P, 1.0);
-    if (pc.extra.z > 0.5) {   // turned flat map: a flat footprint with the depth of its real height, like the streets (map_globe.vert extra.x = 2)
-        vec4 raised = clip + pc.stripe * elevationBase.x;
-        clip.z = raised.z / raised.w * clip.w;
-    } else clip += pc.stripe * elevation;
+    vec4 clip = r.mvp * vec4(P, 1.0) + pc.stripe * elevation;
     gl_Position = vec4(pc.rotation.x * clip.x + pc.rotation.y * clip.y, pc.rotation.z * clip.x + pc.rotation.w * clip.y, clip.z, clip.w);
     float shade = dot(normal, normal) < 0.001 ? 1.0 : 0.62 + 0.22 * abs(normal.y) - 0.08 * normal.x;
-    // Turned flat map (pc.extra.z = 1): the flat footprint colour as-is, like the unturned flat map's stencil/cover fill.
-    if (pc.extra.z > 0.5) faceColor = vec4(pc.color.rgb, pc.color.a * pc.line.w);
-    else {
-        vec4 look = mix(vec4(rgb.a > 0.5 ? rgb.rgb : pc.color.rgb, 1.0), navColour, pc.extra.w);
-        faceColor = vec4(clamp(look.rgb * shade, 0.0, 1.0), look.a * pc.color.a * pc.line.w);
-    }
+    vec4 look = mix(vec4(rgb.a > 0.5 ? rgb.rgb : pc.color.rgb, 1.0), navColour, pc.extra.w);
+    faceColor = vec4(clamp(look.rgb * shade, 0.0, 1.0), look.a * pc.color.a * pc.line.w);
 }
