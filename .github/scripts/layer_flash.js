@@ -5,6 +5,7 @@ let frame = 0;
 let rows = new Map();
 let copies = 0;
 let pushes = 0;
+let unmaps = 0;
 const attached = new Set();
 function ours(address) {
     // Every hook filters the original caller to this app's loaded core module.
@@ -33,29 +34,48 @@ function hook(name, address) {
         }});
     } else if (name === 'vkCmdCopyBuffer') {
         Interceptor.attach(address, {onEnter() {if (ours(this.returnAddress)) copies++;}});
+    } else if (name === 'vkUnmapMemory') {
+        Interceptor.attach(address, {onEnter() {if (ours(this.returnAddress)) unmaps++;}});
     } else if (name === 'vkQueuePresentKHR') {
         Interceptor.attach(address, {
             onEnter() {this.coreFrame = ours(this.returnAddress);},
             onLeave(result) {
                 if (!this.coreFrame) return;
-                send({event: 'present', time: Date.now(), frame: frame++, result: result.toInt32(), copies, pushes, rows: Array.from(rows.values())});
-                rows = new Map(); copies = 0; pushes = 0;
+                send({event: 'present', time: Date.now(), frame: frame++, result: result.toInt32(), copies, unmaps, pushes, rows: Array.from(rows.values())});
+                rows = new Map(); copies = 0; pushes = 0; unmaps = 0;
             }
         });
     } else if (name === 'vkGetDeviceProcAddr' || name === 'vkGetInstanceProcAddr') {
         Interceptor.attach(address, {
             onEnter(args) {this.name = args[1].readUtf8String();},
             onLeave(result) {
-                if (['vkCmdPushConstants', 'vkCmdCopyBuffer', 'vkQueuePresentKHR'].includes(this.name)) hook(this.name, result);
+                if (['vkCmdPushConstants', 'vkCmdCopyBuffer', 'vkQueuePresentKHR', 'vkUnmapMemory'].includes(this.name)) hook(this.name, result);
             }
         });
     }
     send({event: 'hook', name, address: address.toString()});
 }
+function bindDevice() {
+    // Late attachment must observe the same pointers volkLoadDevice cached.
+    // Getter source only returns loadedDevice; querying entry points changes no
+    // Vulkan state. Verified getter/export against exact build186 ELF and volk.c.
+    if (core === null) return;
+    const vk = Process.findModuleByName('libvulkan.so');
+    if (vk === null) return;
+    const getDevice = new NativeFunction(core.getExportByName('volkGetLoadedDevice'), 'pointer', []);
+    const device = getDevice();
+    if (device.isNull()) return;
+    const getProc = new NativeFunction(vk.getExportByName('vkGetDeviceProcAddr'), 'pointer', ['pointer', 'pointer']);
+    for (const name of ['vkCmdPushConstants', 'vkCmdCopyBuffer', 'vkQueuePresentKHR', 'vkUnmapMemory']) {
+        hook(name, getProc(device, Memory.allocUtf8String(name)));
+    }
+    send({event: 'device-bound', device: device.toString(), time: Date.now()});
+}
 const observer = Process.attachModuleObserver({onAdded(module) {
     if (module.name === 'libiosmapscore.so') {
         core = module;
         send({event: 'core', name: module.name, base: module.base.toString(), size: module.size});
+        Interceptor.attach(module.getExportByName('volkLoadDevice'), {onLeave() {bindDevice();}});
     }
     if (module.name === 'libvulkan.so') {
         for (const name of ['vkCmdPushConstants', 'vkCmdCopyBuffer', 'vkQueuePresentKHR', 'vkGetDeviceProcAddr', 'vkGetInstanceProcAddr']) {
@@ -63,4 +83,5 @@ const observer = Process.attachModuleObserver({onAdded(module) {
         }
     }
 }});
+bindDevice();
 send({event: 'ready', time: Date.now()});
