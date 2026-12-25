@@ -10,7 +10,7 @@ import semmle.code.cpp.dataflow.new.DataFlow
 predicate reads(Expr wanted, string reader, Expr use) {
   exists(Call c |
     c.getTarget().getName() = ["has", "colour", "number", "integer"] and
-    c.getTarget().getFile().getBaseName() = "style.hpp" and
+    c.getTarget().getDeclaringType().getName() = "Values" and
     wanted = c.getArgument(0) and reader = c.getTarget().getName() and use = c
   )
   or
