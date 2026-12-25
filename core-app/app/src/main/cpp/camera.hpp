@@ -63,6 +63,9 @@ public:
     // the zoom-out stop becomes minZoom - log2(scale(cy)/scale(0.5)), and the flat-map edge limit is not applied.
     // scale = globe::groundScale (Mercator units per metre). core passes it each frame; scale == nullptr turns it off.
     void setGlobe(double maxZoom, double (*scale)(double cy));
+    // Metres the picture raises the ground in the middle of the screen (3D view, core.cpp raisedAt), once per frame: a finger holds that ground,
+    // not the one at sea level below it, so hills and high streets no longer slip while dragging, pinching or turning.
+    void setGroundHeight(double metres);
     // MotionEvent: action = getActionMasked(); the arrays hold the pointers that are DOWN after this event (Java leaves out
     // the pointer lifted by ACTION_POINTER_UP; ACTION_UP / ACTION_CANCEL send none). Returns true when the camera moved.
     bool touch(int action, int count, const int* ids, const float* xs, const float* ys);
@@ -96,6 +99,7 @@ private:
     double flingVx_ = 0, flingVy_ = 0, flingLast_ = 0;   // points per ms, seconds
     bool flingActive_ = false;
     double globeMaxZoom_ = 0;
+    double groundHeight_ = 0;
     double (*globeScale_)(double) = nullptr;
     // Two-finger gesture (items 11/12). Undecided until the fingers move 10 pt; Tilt = both fingers move up/down together
     // while side by side (iOS pitch recogniser; its exact thresholds are in UIKit/MapKit, not read: OURS), else

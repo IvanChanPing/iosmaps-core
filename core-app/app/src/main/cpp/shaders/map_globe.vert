@@ -13,7 +13,7 @@ layout(push_constant) uniform Push {
     vec4 transform;   // globe mode: xy = mesh quantisation scale, zw = offset (tile = q * xy + zw, tile units 0..1, y up = north)
     vec4 rotation;    // 2x2 Android surface pre-rotation applied to clip.xy
     vec4 color;       // fragment colour (map.frag)
-    vec4 line;        // x = DrawBatch::rise / heightMetres; z = half line width in TILE units (0 for fills); w = family opacity (map.frag)
+    vec4 line;        // x = DrawBatch::rise / heightMetres; y = how far the street areas are lit (map.vert extra.x); z = half line width in TILE units (0 for fills); w = family opacity (map.frag)
     vec4 stripe;      // crosswalk stripe mapping (map.frag), same as map.vert
     vec4 view;        // x = record index, yz = child column/row, w = child scale (0 for a whole tile)
     vec4 lift;        // terrain-on (3D-button view): clip offset per unit of height.x = upClip * heightMetres * G; 0 = flat
@@ -37,6 +37,14 @@ layout(location = 1) in vec2 normal;
 layout(location = 2) in vec2 height;   // binding 1: x = street-ground metres / heightMetres (SNORM), as map.vert
 layout(location = 0) out float stripePhase;
 layout(location = 1) out vec2 regionUV;
+layout(location = 2) out vec3 tint;
+// Street areas in the 3D view (street_light.hpp): Apple multiplies the linear colour with the light of the side; height.y holds light - 1.
+vec3 tinted(vec3 c, float light) {
+    if (light == 1.0) return c;
+    vec3 l = mix(c * 0.07739938, pow(c * 0.947867334 + 0.0521327034, vec3(2.4)), greaterThanEqual(c, vec3(0.040449936)));
+    l = clamp(l * light, 0.0, 1.0);
+    return mix(12.92 * l, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, greaterThan(l, vec3(0.0031308)));
+}
 
 vec4 bernstein(float t) {
     float s = 1.0 - t;
@@ -44,6 +52,7 @@ vec4 bernstein(float t) {
 }
 
 void main() {
+    tint = tinted(pc.color.rgb, 1.0 + pc.line.y * height.y);
     // Lane lines (extra.z != 0): height.y = side * (1 + distance * 32766) / 32767, distance 0..1 of the line's Apple mesh (mesh.cpp pushAlong).
     stripePhase = pc.extra.z != 0.0 ? (abs(height.y) * 32767.0 - 1.0) / 32766.0 * pc.extra.z : dot(position, pc.stripe.xy) + pc.stripe.z;
     TileRecord r = records[int(pc.view.x)];

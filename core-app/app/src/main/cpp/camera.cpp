@@ -53,6 +53,11 @@ void Camera::setGlobe(double maxZoom, double (*scale)(double)) {
     globeMaxZoom_ = maxZoom; globeScale_ = scale;
 }
 
+void Camera::setGroundHeight(double metres) {
+    std::lock_guard<std::mutex> l(mutex_);
+    groundHeight_ = std::isfinite(metres) ? metres : 0;
+}
+
 bool Camera::globeActive() const { return globeScale_ && !state_.oblique && state_.zoom <= globeMaxZoom_; }
 
 double Camera::iosZoomNow() const { return globe::iosZoom(state_.zoom + (globeActive() && globeScale_ ?
@@ -64,7 +69,7 @@ bool Camera::panScreen(double x0, double y0, double x1, double y1) {
     const globe::View v = globe::makeView(state_.cx, state_.cy, state_.zoom, state_.widthPx, state_.heightPx,
                                           state_.density, state_.bearing, state_.pitch);
     double ax, ay, bx, by;
-    if (!globe::groundPoint(v, float(x0), float(y0), ax, ay) || !globe::groundPoint(v, float(x1), float(y1), bx, by))
+    if (!globe::groundPoint(v, float(x0), float(y0), ax, ay, groundHeight_) || !globe::groundPoint(v, float(x1), float(y1), bx, by, groundHeight_))
         return false;
     moveCentre(state_.cx + wrapHalf(ax - bx), state_.cy + (ay - by));
     return true;
@@ -193,7 +198,7 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
             const globe::View v0 = globe::makeView(state_.cx, state_.cy, state_.zoom, state_.widthPx, state_.heightPx,
                                                    state_.density, state_.bearing, state_.pitch);
             double ax, ay;
-            const bool anchored = globe::groundPoint(v0, float(c0x), float(c0y), ax, ay);
+            const bool anchored = globe::groundPoint(v0, float(c0x), float(c0y), ax, ay, groundHeight_);
             if (d0 > 1 && d1 > 1) state_.zoom = std::clamp(state_.zoom + std::log2(d1 / d0), minZoomHere(), kMaxZoom);
             // Twist: content follows the fingers, so a clockwise screen turn lowers the heading (screen y is down).
             // iOS rotation hysteresis (camera.hpp rotating_): no turn until the finger line passed the threshold.
@@ -213,7 +218,7 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
             const globe::View v1 = globe::makeView(state_.cx, state_.cy, state_.zoom, state_.widthPx, state_.heightPx,
                                                    state_.density, state_.bearing, state_.pitch);
             double bx, by;
-            if (anchored && globe::groundPoint(v1, float(c1x), float(c1y), bx, by))
+            if (anchored && globe::groundPoint(v1, float(c1x), float(c1y), bx, by, groundHeight_))
                 moveCentre(state_.cx + wrapHalf(ax - bx), state_.cy + (ay - by));
         }
         clamp();

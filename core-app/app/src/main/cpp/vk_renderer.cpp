@@ -1413,6 +1413,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // 1%-squashed buildings). The real globe (splined) stays flat.
         terrainG_ = globeOn_ && (globe::splined(globeView_) || !(buildings3d_ && camera_.tilted())) ? 0.f : layerFades_[0].alpha *
             ground::groundElevationScale(globe::iosZoom(camera_.zoom + camera_.zoomShift, camera_.widthPx, camera_.density));
+        streetLit_ = terrainG_ > 0 && (globeOn_ || camera_.oblique) ? layerFades_[0].alpha : 0.f;
         // Globe ground (F2): the background colour on the ellipsoid before any tile draws, so land without a polygon is
         // not the black space clear (phone build 2). One full-screen triangle; the map draws below re-push their own state.
         // Globe sky (S2): atmosphere ring then stars, before the ground (iOS pushes the atmosphere item, then stars).
@@ -1706,6 +1707,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             push.extra[0] = flatTurned && byHeight ? 2.f : pipe == globeGroundDepthPipe_ || pipe == globeGroundDepthOnlyPipe_ ? 1.f : 0.f;
             if (globeOn_) push.line[0] = byHeight && current->tile->heightMetres > 0 ? b.rise / current->tile->heightMetres : 0.f;
             else push.lift[0] = byHeight ? b.rise * metrePx : 0.f;
+            (globeOn_ ? push.line[1] : push.extra[0]) = b.lit && current->item->id.layer == 2 ? streetLit_ : 0.f;   // map_globe.vert / map.vert
             colorOf(look.argb, push.color);push.line[3]=opacity;
             const bool line = kind == DrawBatch::Kind::Line || kind == DrawBatch::Kind::LineMask || kind == DrawBatch::Kind::LineCover;
             // Purpose: reuse the flat shader for metre-width lane paint and source-mapped crosswalk stripes.
@@ -1873,7 +1875,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 Push ground = push;
                 ground.transform[0] = ground.transform[1] = ground.transform[2] = ground.transform[3] = 0.5f;
                 colorOf(background, ground.color);
-                ground.line[2] = 0.f; ground.line[3] = l.item->opacity;
+                ground.line[1] = 0.f; ground.line[2] = 0.f; ground.line[3] = l.item->opacity;
                 ground.stripe[0] = ground.stripe[1] = ground.stripe[2] = ground.stripe[3] = 0.f;
                 vkCmdPushConstants(f.cmd, globeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ground, &ground);
                 pushed = ground; havePush = true; ++stats.pushes;

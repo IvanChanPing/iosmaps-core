@@ -400,6 +400,7 @@ private:
     // iOS terrain-on factor G = e * g * f for this frame (Tile::Transform field 9): street-detail ground lift and building
     // base. e = street-detail layer fade (OURS staging until the coarse ground is raised too), g = groundElevationScale, f = 1.
     float terrainG_ = 0.f;
+    float streetLit_ = 0.f;   // 0 = flat map, plain colours; 1 = 3D view, street areas fully lit (Apple: 1 - StyleTransitionToFlat)
     float labelLift_ = 0.f;   // G * sin(pitch) used by the last label layout (point labels on raised ground, label_gpu)
     std::string description_;
 };

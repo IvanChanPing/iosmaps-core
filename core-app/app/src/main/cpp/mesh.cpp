@@ -1,5 +1,6 @@
 // mesh.cpp — see mesh.hpp. Build-once compact tile geometry, per-zoom styling, disk form.
 #include "mesh.hpp"
+#include "street_light.hpp"
 #include "third_party/meshoptimizer/meshoptimizer.h"
 #include <algorithm>
 #include <type_traits>
@@ -764,10 +765,13 @@ TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std:
         f.style = matched; f.attrs = interner.of(std::move(client)); f.source = static_cast<std::uint32_t>(source);
         f.rings = static_cast<std::uint32_t>(s.triangles.size() / 6);
         const bool hasZ = s.triangle_z.size() * 2 == s.triangles.size();
+        // The second height number of an area = its light in 3D minus 1 (street_light.hpp), in steps of 1/256 so equal corners stay one vertex.
+        const auto light = street_light::corners(s.triangles, s.triangle_z, s.z_div / (40075016.686 / std::exp2(orderZoom)));
         for (std::size_t i = 0; i < s.triangles.size(); i += 2) {
             m.indices.push_back(static_cast<std::uint32_t>(m.vertices.size()));
             pushVertex(m, s.triangles[i], s.triangles[i + 1], 0, 0);
-            pushHeight(m, hasZ ? s.triangle_z[i / 2] * s.z_div : 0.f);
+            m.heights.push_back(q16((hasZ ? s.triangle_z[i / 2] * s.z_div : 0.f) / m.heightMetres));
+            m.heights.push_back(q16(std::round((light[i / 2] - 1) * 256) / 256));
         }
         f.indexCount = static_cast<std::uint32_t>(m.indices.size()) - f.firstIndex;
         st->features.push_back(f);
@@ -1017,6 +1021,7 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             if (f.rings) b.stripe = mesh.stripes[i];
             if (b.stripe[3] != 0) b.stripe[3] = painted ? own->second.stripe : crosswalk ? 0.5f : 0.f;   // painted share, 0 = plain
             b.widthInTileUnits = !f.rings;
+            b.lit = f.rings != 0;
             if (!f.rings && painted) {
                 // The picture lies across the width and repeats every width * height / width-of-picture along the line (ribbon_vertex vScale).
                 const auto& p = own->second;
@@ -1227,7 +1232,7 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 15;  // 15 (2026-12-24): street detail (kind 2) ends with the arrows and words painted on the roads; 14 (2026-12-24): lane lines (kind 2) keep their material and the distance along the line; 13 (2026-12-24): street detail (kind 2) keeps the stripe mapping of painted marks; 12: each area's material number; version 10 and 11 files of the other kinds still read
+constexpr std::uint32_t kVersion = 16;  // 16 (2026-12-25): areas of the street detail (kind 2) keep their light in 3D; 15 (2026-12-24): street detail (kind 2) ends with the arrows and words painted on the roads; 14 (2026-12-24): lane lines (kind 2) keep their material and the distance along the line; 13 (2026-12-24): street detail (kind 2) keeps the stripe mapping of painted marks; 12: each area's material number; version 10 and 11 files of the other kinds still read
                                          // 11 (2026-12-23): base tiles (kind 0) keep the areas only Transit shows; version-10 files of every other kind still read
                                          // 10 (2026-12-21): 512ccab (reverted) gave many tiles the same downloaded bytes; every cache < 10 may hold a wrong tile
                                          // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
@@ -1407,7 +1412,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 14 && h.kind != 2) && !(h.version == 13 && h.kind != 2) && !(h.version == 12 && h.kind != 2) && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 15 && h.kind != 2) && !(h.version == 14 && h.kind != 2) && !(h.version == 13 && h.kind != 2) && !(h.version == 12 && h.kind != 2) && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.version < 10) { error = "cache before v10 (512ccab era: may hold another tile's data)"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.

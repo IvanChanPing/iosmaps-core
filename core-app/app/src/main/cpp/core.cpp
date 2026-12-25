@@ -249,6 +249,8 @@ std::vector<LabelTap> labelTaps, dotTaps;   // under mutex: what answers a tap (
 struct ShownIncident { TrafficIncident what; float reach; };
 std::vector<ShownIncident> incidentTaps;   // under mutex: the traffic icons on screen (incidentAt)
 void worldFromLatLon(double lat, double lon, double& wx, double& wy);   // defined with project() below
+void latLonFromWorld(double wx, double wy, double& lat, double& lon);
+double raisedAt(const PresentedView& v, double lat, double lon);
 std::uint64_t markImageLogs = 0;
 // Defined with project() below: one lat/lon -> map-surface pixels for a given camera (NaN when not visible).
 void projectWith(const CameraState& c, bool globeOn, const globe::View& view, double lat, double lon, float& x, float& y, double metres = 0);
@@ -2328,6 +2330,13 @@ void renderLoop() {
         camera.setViewport(renderer->logicalWidth(), renderer->logicalHeight(), density);
         camera.setMinZoom(globe::minOurZoom(renderer->logicalWidth(), density));   // traced iOS zoom-out stop
         camera.setGlobe(globe::globeMaxOurZoom(renderer->logicalWidth(), density), &globe::groundScale);   // globe pan keeps size
+        {   // fingers hold the ground of the last picture at its own height
+            PresentedView shown;
+            { std::lock_guard<std::mutex> l(mutex); shown = presentedView; }
+            double lat = 0, lon = 0;
+            latLonFromWorld(shown.cam.cx, shown.cam.cy, lat, lon);
+            camera.setGroundHeight(shown.id && shown.globe ? raisedAt(shown, lat, lon) : 0);
+        }
         // Fling (Camera::fling): advance the sliding camera once per frame and ask for the next frame while it moves.
         // Logged once when it stops (uploaded diag log) so phone runs show distance/duration without the owner.
         {

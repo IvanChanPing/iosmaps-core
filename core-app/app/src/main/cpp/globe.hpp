@@ -58,8 +58,9 @@ View makeView(double cx, double cy, double ourZoom, float widthPx, float heightP
 // Screen pixel (y down) -> the WGS84 ground point under it: ECEF metres, or world x/y (Mercator 0..1, y down, x wrapped).
 // False when the ray misses the ellipsoid (sky above a tilted horizon) or the view is empty. Used for touches under a
 // tilted/rotated camera (Camera::touch) and the horizon-plane scale (vk_renderer globeHorizon).
-bool groundRay(const View&, float px, float py, double ecefOut[3]);
-bool groundPoint(const View&, float px, float py, double& worldX, double& worldY);
+// metres: height of the ground that is meant (raised streets of the 3D view), 0 = the plain globe.
+bool groundRay(const View&, float px, float py, double ecefOut[3], double metres = 0);
+bool groundPoint(const View&, float px, float py, double& worldX, double& worldY, double metres = 0);
 // The app zoom expressed as the iOS camera zoom (screen width normalised to 256-point tiles, same as centreZoomIos).
 double iosZoom(double ourZoom, float widthPx, float density);
 // iOS pitch limit for a zoom, radians (VectorKit 24B156 pitchForZ max table, JOURNAL 23:45Z, floor of the iOS zoom):

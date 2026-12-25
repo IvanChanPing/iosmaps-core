@@ -278,6 +278,7 @@ std::shared_ptr<const TextLooks> looks(JNIEnv* e,const style::Sheet& sheet,int s
                 if(!std::isfinite(shift))throw std::runtime_error("label colour shift");
                 row.fill=iosIconTextColour(iconInk[source-5],shift);++iconInkRows;}
             out->haloWidth[z]=radius;
+            float room=0;values.number(193,room);out->room[z]=std::isfinite(room)?std::clamp(room,0.f,64.f):0.f;
             // Unmatched place points keep the previous type rule (2/187); every matched style decides by PID111.
             out->uppercase[z]=styleIndex>=0?values.integer(111)!=0:(type==2||type==187);
             // HorizontalTextLabelPart::updateWithStyle 0x1b67c8698 <- LabelPointStyleGroup+0xc <- PID112 (0x70);

@@ -19,6 +19,8 @@ static_assert(sizeof(TextLook)==20,"shared appearance row ABI");
 struct TextLooks : std::array<TextLook,24> { std::array<float,24> haloWidth{}; std::array<bool,24> uppercase{};
     // wrapGlyphs: point-caption line limit per zoom (PID112; 1 = VectorKit default 18, 0 = no wrap), see SourceLineBreaks.wrap.
     std::array<std::uint8_t,24> wrapGlyphs{};
+    // Points kept free around a name on every side (PID193; LabelPart::padding, added to its own box in CollisionObject::setupShapeData).
+    std::array<float,24> room{};
     // Item 8c (Codex 2026-12-18, VectorKit 24B156): expansion = PID119 Font Expansion in points (glyph i of a line moves right by
     // i x PID119 pt before measuring/centering, 0x1b68f3c1c); lineFactor = PID402 x 0.01 (line box B = max(factor x size,
     // tallest line + 1 pt), lines 0.95 B apart, 0x1b697552c / 0x1b729f324), 0 = absent (shaper's own line height).

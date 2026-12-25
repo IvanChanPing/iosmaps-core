@@ -233,7 +233,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
     }
 
     /** Back to the small badge, [t] = 0..0.4 s (animationParams, "out" of types 11-14 and "in" of type 10): the balloon shrinks
-     * onto the place; tail and picture go within 0.1 s, the dot at once, the head from 0.2 to 0.3 s while the badge comes back. */
+     * onto the place; tail, picture and dot go within 0.1 s, the head from 0.2 to 0.3 s while the badge comes back. */
     private fun poseOut(entry: Entry, t: Float) {
         val art = entry.art ?: return; val parts = entry.parts ?: return
         val size = over(t / 0.4f); val height = 1f - quadOut(t / 0.3f)
@@ -242,7 +242,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val swap = quadOut((t - 0.2f) / 0.1f)
         entry.marker.pose(scale, shift, 0f, 1f - swap)
         parts.front.pose(scale, shift, 0f, 1f - quadOut(t / 0.1f))
-        parts.dot.pose(1f, 0f, 0f, 0f)
+        parts.dot.pose(1f, 0f, 0f, 1f - quadOut(t / 0.1f))
         parts.label?.pose(1f, 0f, 0f, 1f - quadOut(t / 0.3f))
         parts.old?.pose(1f / entry.from + (1f - 1f / entry.from) * size, -height * art.centre * density, 0f, swap)
     }

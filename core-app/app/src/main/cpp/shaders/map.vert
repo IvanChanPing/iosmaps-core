@@ -9,14 +9,23 @@ layout(push_constant) uniform Push {
     vec4 stripe;      // source affine crosswalk mapping, transformed to packed position coordinates
     vec4 view;        // cos/sin oblique pitch, solid-only height/depth scale
     vec4 lift;        // x = pixels this batch counts as higher in the height test (DrawBatch::rise); the rest: globe only (map_globe.vert)
-    vec4 extra;       // y = pixels per unit of height.y (sideways offset of transit lines), 0 for every other draw
+    vec4 extra;       // x = how far the street areas are lit (0 = plain colour); y = pixels per unit of height.y (sideways offset of transit lines), 0 for every other draw
 } pc;
 layout(location = 0) in vec2 position;
 layout(location = 1) in vec2 normal;
 layout(location = 2) in vec2 height;   // binding 1: x = street-ground metres / heightMetres (SNORM); 0 elsewhere (view.z = 0); y = offset, see extra.y
 layout(location = 0) out float stripePhase;
 layout(location = 1) out vec2 regionUV;
+layout(location = 2) out vec3 tint;
+// Street areas in the 3D view (street_light.hpp): Apple multiplies the linear colour with the light of the side; height.y holds light - 1.
+vec3 tinted(vec3 c, float light) {
+    if (light == 1.0) return c;
+    vec3 l = mix(c * 0.07739938, pow(c * 0.947867334 + 0.0521327034, vec3(2.4)), greaterThanEqual(c, vec3(0.040449936)));
+    l = clamp(l * light, 0.0, 1.0);
+    return mix(12.92 * l, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, greaterThan(l, vec3(0.0031308)));
+}
 void main() {
+    tint = tinted(pc.color.rgb, 1.0 + pc.extra.x * height.y);
     regionUV = vec2(0.5); // Flat coverage is already clipped by the physical scissor.
     // Purpose: retain the source stripe phase across zoom/fallback with no extra vertex attributes.
     // Invocation: style-58 crosswalk batch; contract: affine interpolation, zero enable for other batches.

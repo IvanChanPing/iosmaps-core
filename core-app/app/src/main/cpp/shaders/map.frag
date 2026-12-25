@@ -10,6 +10,7 @@ layout(push_constant) uniform Push {
 } pc;
 layout(location = 0) in float stripePhase;
 layout(location = 1) in vec2 regionUV;
+layout(location = 2) in vec3 tint;   // the batch colour, lit for street areas in 3D
 layout(location = 0) out vec4 outColor;
 // Purpose: Apple's stripe pictures without a texture: crosswalks 60 x 32 px, painted marks 100 x 80 px, both plain rows with only the last part
 // (50 % / 10 %) painted. stripe.w = that share, 0 = plain colour. Invocation: mapped crosswalks and marks, dashed lines.
@@ -26,5 +27,5 @@ void main() {
     }
     // Purpose: apply family opacity after stripe rejection. Invocation: every map draw.
     // Contract: straight alpha with intrinsic material coverage. Verification: Vulkan road pixel check.
-    outColor = vec4(pc.color.rgb,pc.color.a * pc.line.w * covered);
+    outColor = vec4(tint,pc.color.a * pc.line.w * covered);
 }

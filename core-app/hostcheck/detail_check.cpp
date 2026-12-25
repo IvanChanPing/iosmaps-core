@@ -5,6 +5,7 @@
 // Contract: preserve source triangles/mappings; lane geometry and disk bytes never depend on display zoom.
 // Verification: synthetic material/unit assertions and real style-58 content/packing checks below; pixels via tour.
 #include "mesh.hpp"
+#include "street_light.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -157,6 +158,9 @@ int main(int argc, char** argv) {
         input[3].attributes = {{101, 1}, {5, 19}, {1, 2}};
         input[3].lines = {{0, 0, 0.5f, 0.25f, 1, 1}};
         const auto synthetic = buildDetailMesh(input, sheet(argv[1]), 14, 1000);
+        // Light in 3D: level ground just over 1, a side facing away from the sun (east) clearly darker than one facing it (west).
+        require(std::abs(street_light::factor(0, 0, 1) - 1.02) < 0.01, "level ground light");
+        require(street_light::factor(0.87, 0, -0.5) < 0.75 && street_light::factor(0.87, 0, 0.5) < street_light::factor(-0.87, 0, 0.5) - 0.2, "side light");
         require(synthetic.vertices.size() == 10, "triangle vertices not shared / lane point duplication");
         require(synthetic.indices.size() == 30 && synthetic.segments == 2, "detail topology changed");
         const auto styled = styleMesh(*synthetic.style, 14);

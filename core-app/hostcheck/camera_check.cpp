@@ -2,6 +2,7 @@
 // Invocation: Actions only. Contract: exact pointer anchoring, no jump after mode switch; 2D demand subset of3D demand.
 // Verification: assertions below; actual images/option persistence belong to TourTest.
 #include "camera.hpp"
+#include "globe.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -65,6 +66,15 @@ int main(){try{
      const int still=pictures(0),jitter=pictures(1),drive=pictures(200);
      std::cout<<"glide pictures a second: parked "<<still<<", 1 px "<<jitter<<", 200 px "<<drive<<"\n";
      if(still>3||jitter>20||drive<58)throw std::runtime_error("a glide is drawn too often standing still, or not every frame while driving");}
+    // A finger holds raised ground: the place 150 m up under the finger is under it again after a drag in the 3D view.
+    {const auto slip=[](double told){Camera r(0.3015,0.3758,17);r.setViewport(1080,2376,3);r.animateTo(0.3015,0.3758,17,0.4,0.9,0,0,true);r.step(1);r.setGroundHeight(told);
+      const auto view=[&]{const auto s=r.snapshot();return globe::makeView(s.cx,s.cy,s.zoom,s.widthPx,s.heightPx,s.density,s.bearing,s.pitch);};
+      double ax,ay,bx,by;if(!globe::groundPoint(view(),500,1500,ax,ay,150))throw std::runtime_error("raised ground missed");
+      const int id=3;float x=500,y=1500;r.touch(0,1,&id,&x,&y);for(int i=0;i<20;++i){x+=9;y+=11;r.touch(2,1,&id,&x,&y);}
+      if(!globe::groundPoint(view(),x,y,bx,by,150))throw std::runtime_error("raised ground missed after the drag");
+      return std::hypot(ax-bx,ay-by)*r.snapshot().pixelsPerWorld();};
+     const double held=slip(150),before=slip(0);std::cout<<"raised ground under a finger slips "<<held<<" px (sea level: "<<before<<" px)\n";
+     if(held>3||before<held)throw std::runtime_error("the ground slips under the finger in 3D");}
     // Only rotated (owner 2026-12-18 phone log: pitch 0, bearing -24) is NOT tilted: no 3D walls, landmarks or Flyover.
     {CameraState c;c.bearing=-0.42;if(!c.perspective()||c.tilted())throw std::runtime_error("heading-only camera counted as tilted");
      c.pitch=0.004;if(c.tilted())throw std::runtime_error("0.23 degree settle remainder counted as tilted");

@@ -465,7 +465,7 @@ GroundDepth groundDepth(const View& v, float liftPx) {
     return g;
 }
 
-bool groundRay(const View& v, float px, float py, double ecefOut[3]) {
+bool groundRay(const View& v, float px, float py, double ecefOut[3], double metres) {
     if (!(v.distanceM > 0 && v.widthPx > 0 && v.heightPx > 0)) return false;
     const double ty = tanHalfV(), tx = ty*v.widthPx/v.heightPx;
     const double nx = 2.0*px/v.widthPx - 1, ny = 2.0*py/v.heightPx - 1;
@@ -473,8 +473,8 @@ bool groundRay(const View& v, float px, float py, double ecefOut[3]) {
     const double d[3] = {nx*tx, -ny*ty, -1};
     V dir{};
     for (int k = 0; k < 3; ++k) dir[k] = v.view[4*k]*d[0] + v.view[4*k+1]*d[1] + v.view[4*k+2]*d[2];
-    const double b = a*std::sqrt(1-e2);
-    const V o = {v.eye[0]/a, v.eye[1]/a, v.eye[2]/b}, r = {dir[0]/a, dir[1]/a, dir[2]/b};
+    const double wide = a+metres, b = a*std::sqrt(1-e2)+metres;
+    const V o = {v.eye[0]/wide, v.eye[1]/wide, v.eye[2]/b}, r = {dir[0]/wide, dir[1]/wide, dir[2]/b};
     const double A = dot(r, r), B = 2*dot(o, r), C = dot(o, o) - 1, disc = B*B - 4*A*C;
     if (!(A > 0) || disc < 0) return false;
     const double t = (-B - std::sqrt(disc)) / (2*A);
@@ -484,9 +484,9 @@ bool groundRay(const View& v, float px, float py, double ecefOut[3]) {
     return true;
 }
 
-bool groundPoint(const View& v, float px, float py, double& worldX, double& worldY) {
+bool groundPoint(const View& v, float px, float py, double& worldX, double& worldY, double metres) {
     double p[3];
-    if (!groundRay(v, px, py, p)) return false;
+    if (!groundRay(v, px, py, p, metres)) return false;
     const double lat = std::clamp(latOf(read3(p)), -maxLat, maxLat), lon = std::atan2(p[1], p[0]);
     worldX = wrap(0.5 + lon/(2*pi));
     worldY = 0.5 - mercator(lat);

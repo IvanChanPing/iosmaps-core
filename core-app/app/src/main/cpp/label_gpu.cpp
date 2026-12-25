@@ -437,6 +437,9 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             std::max(1.f,artwork->width*density/2-4*density)/run->advance,
             std::max(1.f,artwork->height*density/2-2*density)/run->lineHeight));
         const bool road=run&&!source.point&&!source.isShield;
+        // Apple keeps PID193 points free around every name. A box that already holds the halo only gets the rest.
+        const float room=run&&ready.looks?ready.looks->room[row]*density:0,pastHalo=run&&ready.looks?std::max(0.f,room-ready.looks->haloWidth[row]*density):0;
+        const auto roomy=[](std::array<float,4> b,float by){return std::array<float,4>{b[0]-by,b[1]-by,b[2]+by,b[3]+by};};
         const RoadKeep* keep=nullptr;std::array<float,2> middle{};bool slid=false;   // middle: where the middle of a street name is
         if(road){
             if(run->lines!=1)continue; // a multi-paragraph caption cannot be laid along a single road baseline
@@ -455,7 +458,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                         if(mid.x<t.clip[0]||mid.y<t.clip[1]||mid.x>=t.clip[2]||mid.y>=t.clip[3])continue;
                         std::array<float,4> box={mid.x,mid.y,mid.x,mid.y};
                         for(const auto& l:letters)box={std::min(box[0],l.x-radius),std::min(box[1],l.y-radius),std::max(box[2],l.x+radius),std::max(box[3],l.y+radius)};
-                        if(collision.overlaps(box))continue;
+                        if(collision.overlaps(roomy(box,room)))continue;
                         fits=true;middle=centre;slid=step!=0;++(step?roadsSlid_:roadsKept_);break;}
                 }}
             if(!fits&&keep&&!zoomRests){out.again=true;++roadsWaited_;continue;}
@@ -505,7 +508,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                     std::array<float,4> all={std::min(anchorX-signW/2-rim,originX-halo),std::min(anchorY-signH/2-rim,top-halo),
                         std::max(anchorX+signW/2+rim,originX+textW+halo),std::max(anchorY+signH/2+rim,top+textH+halo)};
                     if(!ready.row.empty()){all[0]=std::min(all[0],rowX);all[2]=std::max(all[2],rowX+rowW);all[3]=std::max(all[3],rowY+rowH);}
-                    if(!collision.overlaps(all)){placed=true;if(spot)++out.alternates;break;}
+                    if(!collision.overlaps(roomy(all,pastHalo))){placed=true;if(spot)++out.alternates;break;}
                 }
                 if(!placed)continue;
                 const auto put=[&](const Word& w,float centreX,float centreY){const float s=density/w.raster;
@@ -548,7 +551,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                     originX=anchor[0]==1?anchorX-radius-gap-textWidth:anchor[0]==2?anchorX+radius+gap:anchorX-textWidth/2;
                     baselineY=anchor[1]==8?anchorY-radius-gap-descent:anchor[1]==5?anchorY+radius+gap+ascent:
                         anchorY+(run->baseline-run->lineHeight*.5f)*scale;
-                    if(!collision.overlaps({originX,baselineY-ascent,originX+textWidth,baselineY+descent})){placed=true;if(s)++out.alternates;}
+                    if(!collision.overlaps(roomy({originX,baselineY-ascent,originX+textWidth,baselineY+descent},room))){placed=true;if(s)++out.alternates;}
                 }
                 if(!placed)continue;
             }
@@ -559,7 +562,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             if(!letters.empty()){rough={anchorX,anchorY,anchorX,anchorY};const float radius=run->lineHeight*scale/2;
                 for(const auto& l:letters){rough[0]=std::min(rough[0],l.x-radius);rough[1]=std::min(rough[1],l.y-radius);
                     rough[2]=std::max(rough[2],l.x+radius);rough[3]=std::max(rough[3],l.y+radius);}}
-            if(collision.overlaps(rough))continue;
+            if(collision.overlaps(roomy(rough,pastHalo)))continue;
             const float haloPoints=ready.looks?ready.looks->haloWidth[row]:0;
             const float edge=std::max(1.f/255.f,.5f-(haloPoints*density/pixelScale)/(2*std::max(1,glyphPadding())));
             for(const auto& glyph:run->glyphs){const auto key=glyphKey(*run,glyph,bucket);
@@ -585,7 +588,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         // and a lower ranked name took its place for a moment.
         if(pending&&drawing&&run&&!letters.empty()){const float radius=run->lineHeight*scale/2;std::array<float,4> box={anchorX,anchorY,anchorX,anchorY};
             for(const auto& l:letters)box={std::min(box[0],l.x-radius),std::min(box[1],l.y-radius),std::max(box[2],l.x+radius),std::max(box[3],l.y+radius)};
-            if(collision.admit(box)){const bool stays=keep&&!slid&&moved<=12*density;PlannedUnit wait;wait.identity=stays?keep->identity:identity;wait.hold=true;
+            if(collision.admit(roomy(box,room))){const bool stays=keep&&!slid&&moved<=12*density;PlannedUnit wait;wait.identity=stays?keep->identity:identity;wait.hold=true;
                 out.units.push_back(std::move(wait));seen.insert(displayIdentity);++labelsHeld_;
                 if(stays)roadKeeps_[source.text].layout=layoutCount_;}
             continue;}
@@ -603,7 +606,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 const float x=q.x[0]+u*(q.x[1]-q.x[0])+v*(q.x[3]-q.x[0]),y=q.y[0]+u*(q.y[1]-q.y[0])+v*(q.y[3]-q.y[0]);
                 bounds[0]=std::min(bounds[0],x);bounds[1]=std::min(bounds[1],y);bounds[2]=std::max(bounds[2],x);bounds[3]=std::max(bounds[3],y);}}
         if(bounds[0]>bounds[2]||bounds[1]>bounds[3])continue;
-        if(!collision.admit(bounds))continue;
+        if(!collision.admit(roomy(bounds,pastHalo)))continue;
         if(row!=zoom)++rowsBorrowed_;
         PlannedUnit planned;planned.identity=identity;planned.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
         planned.fill=look.fill;planned.halo=look.halo;planned.family=t.family;planned.revision=t.revision;planned.opacity=t.opacity;

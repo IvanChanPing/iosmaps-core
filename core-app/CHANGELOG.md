@@ -4,6 +4,10 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 02:32 — In the 3D view raised train tracks, bridges and slopes have darker sides, with the sun where Apple puts it, so they stand out from the street below.
+- 2026-12-25 02:32 — Names keep the same free space around them as on the iPhone, so they no longer crowd each other.
+- 2026-12-25 02:32 — In the 3D view the ground stays under your fingers when you drag, zoom or turn the map, also where the land is high.
+- 2026-12-25 02:32 — When you close a place, the small dot under its pin fades out instead of vanishing at once.
 - 2026-12-25 02:17 — New map data arrives by itself: each time you open the app it checks for a new version of Apple's map, satellite photos and 3D buildings and loads it, with no app update. 3D places you had already looked at now get the new version too.
 - 2026-12-25 02:07 — Lakes and ponds lie at their own height in the 3D view, level with their shore, instead of far below the land.
 - 2026-12-25 02:07 — Pieces of ground and lane lines that were left out before are drawn now, in Apple's own colours.

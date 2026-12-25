@@ -31,6 +31,7 @@ struct DrawBatch {
     // Contract: defaults preserve base/road batches; neither field changes or uploads geometry. Actions detail check.
     std::array<float, 4> stripe{};
     bool widthInTileUnits = false;
+    bool lit = false;   // street areas: the 3D view shades them by the way they face (street_light.hpp, stored per vertex)
     // Purpose: bound each building's stencil/cover/outline raster work to its own extent, including cache reload.
     // Invocation: kind3 style batches -> physicalScissor. Contract: tile XY, CPU metadata only; GPU stays8-byte/UInt16.
     // Verification: Actions courtyard/cache bounds plus full-content software-Vulkan tour.
