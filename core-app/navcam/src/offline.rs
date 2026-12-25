@@ -23,7 +23,7 @@ use crate::offline_search::{best, Index};
 pub const TILES: u32 = 9;
 pub const SEARCH: u32 = 3;
 const HEAD: usize = 110;   // cpio "newc": the magic and 13 numbers of 8 hex digits
-const LARGEST: u32 = 64 << 20;
+const LARGEST: u32 = 64 << 20;   // of an entry that is read into memory (a map tile); a search entry is larger and goes from file to file
 
 fn varint(out: &mut Vec<u8>, mut v: u64) {
     while v > 127 { out.push(v as u8 & 127 | 128); v >>= 7; }
@@ -119,7 +119,7 @@ fn entries<R: Read + Seek>(r: R) -> io::Result<Vec<(Vec<u8>, u64, u32)>> {
         if &head[..6] != b"070701" { return Err(bad()); }
         let number = |i: usize| std::str::from_utf8(&head[6 + 8 * i..14 + 8 * i]).ok().and_then(|s| u32::from_str_radix(s, 16).ok()).ok_or_else(bad);
         let (size, name) = (number(6)?, number(11)?);
-        if size > LARGEST || !(1..=4096).contains(&name) { return Err(bad()); }
+        if !(1..=4096).contains(&name) { return Err(bad()); }   // any size: too large a one runs past the end of the file and fails there
         let data = (at + HEAD as u64 + name as u64 + 3) & !3;
         let mut text = vec![0u8; (data - at) as usize - HEAD];
         r.read_exact(&mut text)?;
@@ -149,11 +149,26 @@ fn unpack(raw: Vec<u8>) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 fn read_at(path: &Path, at: u64, size: u32) -> io::Result<Vec<u8>> {
+    if size > LARGEST { return Err(io::ErrorKind::InvalidData.into()); }
     let mut f = File::open(path)?;
     f.seek(SeekFrom::Start(at))?;
     let mut raw = vec![0; size as usize];
     f.read_exact(&mut raw)?;
     unpack(raw)
+}
+
+/// Writes an entry to a file of its own, unpacked, without holding it in memory. The search entry of Kings County has 87 MB: over LARGEST, so until
+/// 2026-12-25 the piece was thrown away after every download and the area never became whole (owner "It won finis").
+fn unpack_to(from: &Path, at: u64, size: u32, to: &Path) -> io::Result<()> {
+    let mut f = File::open(from)?;
+    f.seek(SeekFrom::Start(at))?;
+    let mut start = Vec::new();
+    Read::by_ref(&mut f).take(size.min(3) as u64).read_to_end(&mut start)?;
+    f.seek(SeekFrom::Start(at))?;
+    let (mut entry, mut out) = (f.take(size as u64), File::create(to)?);
+    if start == b"bvx" { lzfse_rust::LzfseRingDecoder::default().decode(&mut entry, &mut out).map_err(|_| io::ErrorKind::InvalidData)?; }
+    else if io::copy(&mut entry, &mut out)? != size as u64 { return Err(io::ErrorKind::UnexpectedEof.into()); }
+    Ok(())
 }
 
 struct Place { file: u32, at: u64, size: u32 }
@@ -190,7 +205,7 @@ impl Store {
             if let Some((_, at, size)) = list.iter().find(|(key, ..)| key.starts_with(b"index_")) {
                 let file = self.dir.join(format!("{piece}.index"));
                 let half = self.dir.join(format!("{piece}.index.part"));
-                fs::write(&half, read_at(&part, *at, *size)?)?;
+                if let Err(e) = unpack_to(&part, *at, *size, &half) { let _ = fs::remove_file(half); let _ = fs::remove_file(part); return Err(e); }
                 fs::rename(half, file)?;
                 fs::write(&part, empty_archive())?;
             }
@@ -439,6 +454,22 @@ mod tests {
         }
         s.remove_area(7).unwrap();
         assert!(s.find("harbor", false, [41.5, -81.69], 5).is_none() && fs::read_dir(&d).unwrap().next().is_none());
+        fs::remove_dir_all(d).unwrap();
+    }
+    #[test] fn a_search_piece_larger_than_64_mb_and_a_packed_one_are_kept() {
+        let d = folder("large");
+        let mut s = Store::open(&d).unwrap();
+        let key: String = b"index_1_2_3".iter().map(|b| format!("{b:02X}")).collect();
+        let large: Vec<u8> = (0..LARGEST + 5).map(|i| (i % 251) as u8).collect();
+        save(&mut s, "3-1-large.cpio", &cpio(&[(&key, &large)])).unwrap();
+        assert!(fs::read(d.join("3-1-large.cpio.index")).unwrap() == large);
+        let packed = [0x62, 0x76, 0x78, 0x2d, 4, 0, 0, 0, 0x74, 0x65, 0x73, 0x74, 0x62, 0x76, 0x78, 0x24];
+        save(&mut s, "3-1-packed.cpio", &cpio(&[(&key, &packed)])).unwrap();
+        assert_eq!(fs::read(d.join("3-1-packed.cpio.index")).unwrap(), b"test");
+        s.save_area(1, "One", &["3-1-large.cpio", "3-1-packed.cpio"]).unwrap();
+        assert!(s.areas()[0].3);
+        assert!(save(&mut s, "3-1-broken.cpio", &cpio(&[(&key, &packed[..9])])).is_err());   // the packed part is cut short, nothing of it stays
+        assert!(fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains("broken")));
         fs::remove_dir_all(d).unwrap();
     }
     #[test] fn removing_an_area_keeps_what_another_one_uses() {

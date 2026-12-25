@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-26 01:00 — Offline Maps: larger areas now finish downloading. Before, a map with a big list of places (for example a whole New York county) stayed at "Download paused" for good. Tap the arrow on a paused map and it goes on with what is missing.
+- 2026-12-26 01:15 — Offline Maps: the app no longer has a size limit of its own. You can download any area that Apple's server offers.
 - 2026-12-26 00:20 — The map follows your finger more closely: every touch reaches the map at once, and finished pictures no longer wait in line before they are shown.
 - 2026-12-25 23:50 — Offline Maps looks and moves like on the iPhone: its own pages for the list, the search and each map, pull a row to the left to rename or delete, and a small picture of every map. Download New Map now searches: pick a town or a street address and the map goes there with the crop frame open; you can move the map under it. Maps you already have show as a grey outline. While only saved maps are used, a small label at the top says so.
 - 2026-12-25 23:50 — The zoom that goes on after a pinch now follows how fast your fingers move: a gentle pinch goes on a little, a hard one a lot, whether your fingers are close together or wide apart.

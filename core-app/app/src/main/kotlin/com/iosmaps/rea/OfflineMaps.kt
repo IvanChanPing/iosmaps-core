@@ -25,8 +25,6 @@ import kotlin.concurrent.thread
 object OfflineMaps {
     private const val HOST = "https://gspe121-ssl.ls.apple.com"
     private const val UA = "geod/1 CFNetwork/3826.400.120 Darwin/25.1.0"
-    /** OURS: larger areas than this are refused, iOS has its own limit that we have not read. About 280 km high. */
-    private const val MOST_DEGREES = 2.5
 
     /** OURS: Apple says "periodically" and "in a while". */
     private const val UPDATE_DAYS = 7
@@ -157,7 +155,6 @@ object OfflineMaps {
     /** Asks for the rectangle: its pieces, their size, and a name for it. Only the last question counts. */
     fun offer(c: Context, r: AppleSearch.Region) {
         clearOffer()
-        if (r.north - r.south > MOST_DEGREES || r.east - r.west > MOST_DEGREES * 1.6) { message = "This area is too large. Make the frame smaller."; return }
         val mine = askedLast; asking = true
         val p = pick
         val known = p?.replaces?.name ?: p?.name?.takeIf { p.at == null || p.at.first in r.south..r.north && p.at.second in r.west..r.east }
@@ -293,7 +290,8 @@ object OfflineMaps {
     private fun failed(what: String, e: Exception) {
         DiagLog.post("offline $what failed ${e.javaClass.simpleName} ${e.message?.take(80)}")
         message = when (e) {
-            is Refused -> if (e.code == 404 || e.code == 410) "Apple has a newer map now. Delete this area and download it again." else "Apple's map server refused the download (${e.code})."
+            is Refused -> if (e.code == 413) "This area is too large for Apple's map server. Make the frame smaller."   // "Invalid Region"; the only limit, 4 degrees high still works
+                else if (e.code == 404 || e.code == 410) "Apple has a newer map now. Delete this area and download it again." else "Apple's map server refused the download (${e.code})."
             is java.io.IOException -> "No connection. Check the internet and try again."
             else -> "The download didn't work. Try again."
         }
