@@ -1723,10 +1723,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             push.extra[1] = current->item->id.layer == 8 ? kOffsetRange * density_ / (globeOn_ ? globeTilePx : 1.f) : 0.f;
             // Lane lines: dash periods over the stored distance, and the shift of one half of a double line in the unit of line.z.
             push.extra[2] = line ? b.runPeriods : 0.f;
+            const bool alongLine = push.extra[2] != 0;
             push.extra[3] = line ? look.side * (globeOn_ ? 1.f : units) : 0.f;
             const float* q = current->tile->quant;
             push.stripe[0] = b.stripe[0] * q[0]; push.stripe[1] = b.stripe[1] * q[1];
             push.stripe[2] = b.stripe[0] * q[2] + b.stripe[1] * q[3] + b.stripe[2];
+            if (alongLine) push.stripe[2] = 0;   // lane lines start their first period at the start of the line
             push.stripe[3] = kind == DrawBatch::Kind::LineMask || kind == DrawBatch::Kind::Stencil ? 0 : b.stripe[3];
             // Dashed line (PID 300, scene.hpp dashPeriodPt): one stripe period per dash period in points, measured along
             // tile x with this tile's on-screen pixels per tile unit (globe: globeTilePx; flat: transform). OURS: exact for
@@ -1736,6 +1738,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 // 2 ^ (-trunc(4 * log2(period)) / 4)), so the ties stay where they are in between.
                 const float tilePx = globeOn_ ? globeTilePx : std::abs(current->item->transform[0]) * w / 2;
                 push.extra[2] = kAlongTiles * std::exp2(-std::trunc(4 * std::log2(b.dashPeriodPt * density_ / tilePx)) / 4);
+                push.stripe[2] = b.dashEnd > 0 ? 1 - b.dashEnd : 0.f;   // the shader paints the end of each period
                 if (kind != DrawBatch::Kind::LineMask) push.stripe[3] = b.dashShare;
             } else if (line && b.dashPeriodPt > 0 && kind != DrawBatch::Kind::LineMask) {
                 const float tilePx = globeOn_ ? globeTileEastPx : std::abs(current->item->transform[0]) * w / 2;

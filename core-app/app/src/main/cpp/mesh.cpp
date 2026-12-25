@@ -562,12 +562,44 @@ void appendRoadGeometry(TileMesh& m, MeshStyle& st, const ShapeLayer& layer, con
 }
 }  // namespace
 
+namespace {
+// Distance of every point along its line, 0..1 = 0..kAlongTiles tile widths (pushAlong), for dashes.
+std::vector<float> distances(const ShapeLayer& lines) {
+    std::vector<float> along(lines.xy.size() / 2, 0.f);
+    for (const auto& s : lines.shapes) {
+        double run = 0;
+        for (std::uint32_t i = 1; i < s.count; ++i) {
+            const float* p = lines.xy.data() + 2 * (std::size_t{s.start} + i);
+            run += std::hypot(double(p[0]) - p[-2], double(p[1]) - p[-1]);
+            along[s.start + i] = static_cast<float>(run / kAlongTiles);
+        }
+    }
+    return along;
+}
+constexpr std::uint32_t kBorderKey = 2;   // attribute of country and state borders
+bool hasBorder(const std::vector<style::Attrs>& lists) {
+    for (const auto& a : lists) for (const auto& kv : a) if (kv.first == kBorderKey) return true;
+    return false;
+}
+}  // namespace
+
 TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom) {
     TileMesh m;
     auto st = newStyle(1, sheet);
     setQuant(m, roads.lines.xy);
     Interner interner;
-    appendRoadGeometry(m, *st, roads.lines, *sheet, orderZoom, interner, m);
+    // A tile with a border keeps the distance along its lines (in the height numbers, all heights 0): Apple's borders are long-short-dot dashes.
+    bool border = false;
+    for (const auto& a : roads.lines.attrs) border = border || attrValue(a, kBorderKey);
+    if (border) {
+        ShapeLayer lines = roads.lines;
+        lines.z.assign(lines.xy.size() / 2, 0.f);
+        m.heightMetres = 1;
+        st->measured = true;
+        const auto along = distances(lines);
+        appendRoadGeometry(m, *st, lines, *sheet, orderZoom, interner, m, 0, 0, 0, &along);
+        if (m.heights.size() != 2 * m.vertices.size()) throw style::StyleError("roads: distance per vertex");
+    } else appendRoadGeometry(m, *st, roads.lines, *sheet, orderZoom, interner, m);
     appendLabels(m, *st, roads.lines, roads.roadLabels, false, interner);
     finishMesh(m, std::move(st), interner);
     return m;
@@ -656,15 +688,8 @@ TileMesh buildDaVinciRoadMesh(const VectorTile& roads, std::shared_ptr<const sty
     ShapeLayer flat;
     if (roads.lines.z.empty()) { flat = roads.lines; flat.z.assign(flat.xy.size() / 2, 0.f); }
     const ShapeLayer& lines = roads.lines.z.empty() ? flat : roads.lines;
-    std::vector<float> along(lines.xy.size() / 2, 0.f);
-    for (const auto& s : lines.shapes) {
-        double run = 0;
-        for (std::uint32_t i = 1; i < s.count; ++i) {
-            const float* p = lines.xy.data() + 2 * (std::size_t{s.start} + i);
-            run += std::hypot(double(p[0]) - p[-2], double(p[1]) - p[-1]);
-            along[s.start + i] = static_cast<float>(run / kAlongTiles);
-        }
-    }
+    st->measured = true;
+    const auto along = distances(lines);
     appendRoadGeometry(m, *st, lines, *sheet, orderZoom, interner, m, 1, 0, 161, &along);
     if (m.heights.empty()) m.heights.assign(2 * m.vertices.size(), 0);   // tile without a height tail: flat
     if (m.heights.size() != 2 * m.vertices.size()) throw style::StyleError("droads: height per vertex");
@@ -1054,7 +1079,7 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
         std::stable_sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.order < b.order; });
         for (const auto& a : areas) out.batches.push_back({DrawBatch::Kind::Fill, a.first, a.count, a.argb, 0, a.order, 0});
     }
-    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; float dash; bool zoomColour; std::array<float, 2> ties; };
+    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; float dash; bool zoomColour; std::array<float, 2> ties; std::vector<std::array<float, 2>> dashes; };
     // PID 300 dash pattern: uint16 little-endian lengths in points with two fraction bits (VectorKit dash decoder
     // 0x1b69167fc: [4,0] -> [1,0] solid, [12,12,12,12] -> 3 pt on / 3 pt off). The shader stripe (map.frag) draws a
     // 50 % duty pattern, so only equal on/off lengths become a dash (period = on + off); anything else stays solid (OURS).
@@ -1080,6 +1105,24 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             bool same = on > 0 && off > 0;   // the sheet writes the pair twice
             for (std::size_t i = 4; i < bytes.size(); ++i) same = same && bytes[i] == bytes[i - 4];
             if (same) out = {on + off, on / (on + off)};
+        }
+        return out;
+    };
+    // PID 300 with uneven lengths, [on, off, on, off ...]: state and country borders are 4.5 on, 1 off, 2.5 on, 1 off, 1 on, 1 off. {start, length} of
+    // each dash in points; the last entry is {the whole pattern, 0}. Empty = solid or the even dashes above.
+    using Dashes = std::vector<std::array<float, 2>>;
+    const auto dashesOf = [&](const style::Sheet::Values& v) {
+        Dashes out;
+        if (!mesh.measured || dashPeriod(v) > 0) return out;
+        for (const auto& [pid, bytes] : v.raw) {
+            if (pid != 300 || bytes.size() < 8 || bytes.size() % 4 || bytes.size() > 28) continue;
+            float at = 0;
+            for (std::size_t i = 0; i + 1 < bytes.size(); i += 2) {
+                const float length = (bytes[i] | bytes[i + 1] << 8) / 4.f;
+                if (i % 4 == 0 && length > 0) out.push_back({at, length});
+                at += length;
+            }
+            if (at > 0 && !out.empty()) out.push_back({at, 0}); else out.clear();
         }
         return out;
     };
@@ -1110,7 +1153,7 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             continue;
         }
         list.push_back({v.integer(style::kOrder), hasFill ? fill : 0u, hasCasing ? casing : 0u, width / 2, casingWidth / 2,
-                        f.firstIndex, f.indexCount, dashPeriod(v), v.integer(108) != 0, tiesOf(v)});
+                        f.firstIndex, f.indexCount, dashPeriod(v), v.integer(108) != 0, tiesOf(v), dashesOf(v)});
         if (const std::uint32_t cls = notes ? mesh.roadClass[f.attrs] : 0u) {
             const std::pair<std::uint32_t, std::uint32_t> look{hasFill ? fill : 0u, hasCasing ? casing : 0u};
             ++classes[cls][look];
@@ -1126,6 +1169,15 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             if (!visible(colour) || !(half > 0) || !road.count) continue;
             DrawBatch paint{DrawBatch::Kind::Line, road.first, road.count, colour, half, road.order, std::uint8_t(casingPass ? 1 : 2)};
             paint.dashPeriodPt = road.dash; paint.zoomColour = road.zoomColour; paint.once = true;
+            if (!casingPass && !road.dashes.empty()) {   // the band under the dashes (casing) stays whole
+                const float period = road.dashes.back()[0];
+                paint.dashPeriodPt = period; paint.once = false;
+                for (std::size_t d = 0; d + 1 < road.dashes.size(); ++d) {
+                    paint.dashPart = std::uint8_t(d); paint.dashShare = road.dashes[d][1] / period; paint.dashEnd = (road.dashes[d][0] + road.dashes[d][1]) / period;
+                    out.batches.push_back(paint);
+                }
+                continue;
+            }
             if (road.ties[0] > 0) {
                 if (casingPass) { paint.dashPeriodPt = road.ties[0]; paint.dashShare = road.ties[1]; }
                 // From zoom 16 the street surface is painted over the line roads. Apple's rails lie 0.2-0.3 m above the deck they run on, so
@@ -1172,7 +1224,7 @@ StyledTile joinZooms(StyledTile below, StyledTile now, StyledTile above) {
     auto& out = now.batches;
     // One shape in the lists of two zooms: same triangles, same pass, same side of a double line, same half (edge / fill) of a transit line or a railway.
     const auto key = [](const DrawBatch& b) {
-        return std::uint64_t(b.first) << 16 | std::uint64_t(b.pass) << 8 | (b.sideOffset < 0 ? 128u : 0u) | ((b.pass == 8 && b.order & 1) || b.dashShare > 0 ? 64u : 0u) | std::uint64_t(b.kind);
+        return std::uint64_t(b.first) << 16 | std::uint64_t(b.pass) << 8 | (b.sideOffset < 0 ? 128u : 0u) | ((b.pass == 8 && b.order & 1) || b.dashShare > 0 ? 64u : 0u) | std::uint64_t(b.dashPart & 7u) << 3 | std::uint64_t(b.kind);
     };
     for (auto& b : out) { b.paired = true; b.halfWidthNextPt = b.halfWidthPt; b.sideOffsetNext = b.sideOffset; }
     const std::size_t own = out.size();
@@ -1204,7 +1256,7 @@ StyledTile joinZooms(StyledTile below, StyledTile now, StyledTile above) {
         const DrawBatch b = out[i];
         if (kept && (b.pass == 1 || b.pass == 2) && b.kind == DrawBatch::Kind::Line && !b.widthInTileUnits && b.stripe[3] == 0 && plain(b.argb) && plain(b.argbPrev) && plain(b.argbNext)) {
             DrawBatch& l = out[kept - 1];
-            const auto look = [](const DrawBatch& d) { return std::tie(d.kind, d.pass, d.order, d.argb, d.argbPrev, d.argbNext, d.halfWidthPt, d.halfWidthNextPt, d.dashPeriodPt, d.dashShare, d.zoomColour, d.once, d.widthInTileUnits, d.stripe); };
+            const auto look = [](const DrawBatch& d) { return std::tie(d.kind, d.pass, d.order, d.argb, d.argbPrev, d.argbNext, d.halfWidthPt, d.halfWidthNextPt, d.dashPeriodPt, d.dashShare, d.dashEnd, d.zoomColour, d.once, d.widthInTileUnits, d.stripe); };
             if (l.first + l.count == b.first && look(l) == look(b)) { l.count += b.count; continue; }
         }
         out[kept++] = b;
@@ -1232,7 +1284,7 @@ constexpr char kMagic[4] = {'I', 'M', 'C', '2'};
 // version-5 files of every other kind are unchanged and still read.
 // Version 7 (2026-12-21, terrain-on step 5): kind-2 files end with the chapter-100 tree instances (LDMK block). Version-6
 // kind-2 files are refused (rebuilt); version 5/6 files of every other kind still read.
-constexpr std::uint32_t kVersion = 16;  // 16 (2026-12-25): areas of the street detail (kind 2) keep their light in 3D; 15 (2026-12-24): street detail (kind 2) ends with the arrows and words painted on the roads; 14 (2026-12-24): lane lines (kind 2) keep their material and the distance along the line; 13 (2026-12-24): street detail (kind 2) keeps the stripe mapping of painted marks; 12: each area's material number; version 10 and 11 files of the other kinds still read
+constexpr std::uint32_t kVersion = 17;  // 17 (2026-12-25): road tiles (kind 1) with a border keep the distance along their lines; 16 (2026-12-25): areas of the street detail (kind 2) keep their light in 3D; 15 (2026-12-24): street detail (kind 2) ends with the arrows and words painted on the roads; 14 (2026-12-24): lane lines (kind 2) keep their material and the distance along the line; 13 (2026-12-24): street detail (kind 2) keeps the stripe mapping of painted marks; 12: each area's material number; version 10 and 11 files of the other kinds still read
                                          // 11 (2026-12-23): base tiles (kind 0) keep the areas only Transit shows; version-10 files of every other kind still read
                                          // 10 (2026-12-21): 512ccab (reverted) gave many tiles the same downloaded bytes; every cache < 10 may hold a wrong tile
                                          // 9 (2026-12-21): kind-6 road labels matched with GroundMode 1; kind-6 caches < 9 hold GroundMode 0 label attrs
@@ -1283,6 +1335,12 @@ bool writeMesh(const std::string& path, const TileMesh& mesh, std::string& error
         if (mesh.heights.size() != 2 * mesh.vertices.size()) { error = "detail heights missing"; return false; }
         w.put(&mesh.heightMetres, 4);
         w.put(mesh.heights.data(), mesh.heights.size() * 2);
+    }
+    if (st.kind == 1) {   // 0 = no distances
+        const float scale = st.measured ? mesh.heightMetres : 0.f;
+        if (st.measured && mesh.heights.size() != 2 * mesh.vertices.size()) { error = "road distances missing"; return false; }
+        w.put(&scale, 4);
+        if (st.measured) w.put(mesh.heights.data(), mesh.heights.size() * 2);
     }
     if (h.indexSize == 2) {
         for (const auto i : mesh.indices) { const auto s = static_cast<std::uint16_t>(i); w.put(&s, 2); }
@@ -1412,7 +1470,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
     if (readError) { error = "read error"; return false; }
     Reader r{bytes.data(), bytes.size()};
     Header h{};
-    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && !(h.version == 15 && h.kind != 2) && !(h.version == 14 && h.kind != 2) && !(h.version == 13 && h.kind != 2) && !(h.version == 12 && h.kind != 2) && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
+    if (!r.get(&h, sizeof h) || std::memcmp(h.magic, kMagic, 4) != 0 || (h.version != kVersion && h.version != 16 && !(h.version == 15 && h.kind != 2) && !(h.version == 14 && h.kind != 2) && !(h.version == 13 && h.kind != 2) && !(h.version == 12 && h.kind != 2) && !(h.version == 11 && h.kind != 2) && !(h.version == 10 && h.kind != 0 && h.kind != 2) && !(h.version == 8 && h.kind != 6) && !(h.version == 7 && h.kind != 3 && h.kind != 6) && !((h.version == 5 || h.version == 6) && h.kind != 2 && h.kind != 3) && !(h.version >= 3 && h.version <= 4 && h.kind != 2 && h.kind != 3) && !(h.version == 2 && h.kind != 0 && h.kind != 2 && h.kind != 3))) { error = "bad header"; return false; }
     if (h.version < 10) { error = "cache before v10 (512ccab era: may hold another tile's data)"; return false; }
     if (h.kind != kind || h.indexSize != 2) { error = "wrong kind or index size"; return false; }
     // Size check before any allocation: every section must fit in what is left of the file.
@@ -1435,6 +1493,17 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
         out.heights.resize(2 * std::size_t{h.vertices});
         if (!r.get(&out.heightMetres, 4) || !r.get(out.heights.data(), out.heights.size() * 2)) { error = "truncated heights"; return false; }
         if (!std::isfinite(out.heightMetres) || !(out.heightMetres > 0)) { error = "invalid height scale"; return false; }
+        st->measured = kind == 6;
+    }
+    if (kind == 1 && h.version >= 17) {
+        float scale = 0;
+        if (!r.get(&scale, 4) || !std::isfinite(scale) || scale < 0) { error = "invalid road distances"; return false; }
+        if (scale > 0) {
+            if (std::uint64_t{h.vertices} * 4 > r.left) { error = "truncated road distances"; return false; }
+            out.heightMetres = scale; out.heights.resize(2 * std::size_t{h.vertices});
+            r.get(out.heights.data(), out.heights.size() * 2);
+            st->measured = true;
+        }
     }
     out.indices.resize(h.indices);
     for (auto& i : out.indices) {
@@ -1476,6 +1545,7 @@ bool readMesh(const std::string& path, std::uint8_t kind, std::shared_ptr<const 
             if (st->attrs[a][i - 1].first >= st->attrs[a][i].first) { error = "unordered attributes"; return false; }
         r.u32(st->roadClass[a]);
     }
+    if (kind == 1 && h.version < 17 && hasBorder(st->attrs)) { error = "border saved without its dashes"; return false; }   // built again from Apple's tile
     if (kind == 2) {
         if (!r.get(&st->tileMetres, sizeof st->tileMetres) || !std::isfinite(st->tileMetres) || st->tileMetres <= 0 ||
             std::uint64_t{h.features} * 16 > r.left) { error = "invalid detail metadata"; return false; }

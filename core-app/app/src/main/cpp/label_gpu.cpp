@@ -428,6 +428,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 }else if(!compatible&&fraction>=.5f)run=upperRun.get();
             }}
         const Word* artwork=ready.artwork.get();if(!run&&!artwork)continue;
+        const Word* const town=!artwork&&source.point&&ready.ranks?ready.ranks->dot[zoom].get():nullptr;if(town)artwork=town;   // the dot of a town, under its name's rules
         if(source.sign&&ready.signs.empty())continue;
         float anchorX=path[0][0],anchorY=path[0][1];
         if(source.isShield){float total=0;for(std::size_t i=1;i<path.size();++i)total+=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);
@@ -481,7 +482,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         const bool goesOn=keep&&!slid&&(keep->natural==natural?moved<=12*density:keep->fill==look.fill&&keep->halo==look.halo&&moved<=(source.point?3.f:1.5f)*density);
         const std::string identity=goesOn?keep->identity:keep&&road?natural+"#"+std::to_string(layoutCount_):natural;
         bool pending=false,drawing=false;
-        if(artwork){const float s=density/2;quads.push_back(rect(anchorX-artwork->width*s/2,anchorY-artwork->height*s/2,artwork->width*s,artwork->height*s,artwork,.5f));}
+        if(artwork){const float s=density/artwork->raster;quads.push_back(rect(anchorX-artwork->width*s/2,anchorY-artwork->height*s/2,artwork->width*s,artwork->height*s,artwork,.5f));}
         if(run){const int bucket=glyphBucket(scale*32);const float pixelScale=scale*32/bucket;
             float originX=anchorX-run->advance*scale/2;
             float baselineY=anchorY+(run->baseline-run->lineHeight*.5f)*scale;
@@ -534,7 +535,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             // OURS: the 3-point gap on every side (iOS's vertical gap/insets were not recoverable from the decompile).
             else if(artwork||source.dotPoints>0){   // station names: beside the dot, which is drawn as a pin (core.cpp)
                 constexpr std::array<std::array<std::uint8_t,2>,9> iconAnchors={{{2,3},{2,8},{3,8},{1,8},{1,3},{1,5},{3,5},{2,5},{3,3}}};
-                const float radius=artwork?artwork->advance*density/4:source.dotPoints*density,gap=artwork?3*density:1*density,textWidth=run->advance*scale;
+                const float radius=artwork?artwork->advance*density/4:source.dotPoints*density,gap=town?ready.ranks->dotGap[zoom]*density:artwork?3*density:1*density,textWidth=run->advance*scale;
                 const float ascent=run->baseline*scale,descent=(run->lineHeight*float(std::max(1u,run->lines))-run->baseline)*scale;
                 std::array<std::uint8_t,10> spots{};std::size_t spotCount=0;
                 const std::uint8_t primary=ready.ranks?ready.ranks->position[zoom]:9;

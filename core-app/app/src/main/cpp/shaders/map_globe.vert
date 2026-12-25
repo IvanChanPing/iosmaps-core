@@ -54,7 +54,7 @@ vec4 bernstein(float t) {
 void main() {
     tint = tinted(pc.color.rgb, 1.0 + pc.line.y * height.y);
     // Lane lines (extra.z != 0): height.y = side * (1 + distance * 32766) / 32767, distance 0..1 of the line's Apple mesh (mesh.cpp pushAlong).
-    stripePhase = pc.extra.z != 0.0 ? (abs(height.y) * 32767.0 - 1.0) / 32766.0 * pc.extra.z : dot(position, pc.stripe.xy) + pc.stripe.z;
+    stripePhase = pc.extra.z != 0.0 ? (abs(height.y) * 32767.0 - 1.0) / 32766.0 * pc.extra.z + pc.stripe.z : dot(position, pc.stripe.xy) + pc.stripe.z;
     TileRecord r = records[int(pc.view.x)];
     // Tile-local position (north-positive), widened in tile space first (ribbon_vertex order). Normals are stored at half
     // length (mesh.hpp miter <= 2), hence * 2 as in map.vert.

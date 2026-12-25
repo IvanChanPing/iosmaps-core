@@ -55,7 +55,10 @@ struct TextVariant { int font;float stretch;std::shared_ptr<const Word> word;int
 // (allowed-position bitmask, absent -> 0x8000 = iOS default mask rule) into group+0x6a = LabelStyle+0xfe, which
 // CaptionedIconLabelPart::initAlternatePlacements 0x1b69493a4 turns into the ordered list (caption_policy.hpp).
 struct LabelRanks { std::array<std::uint32_t,24> priority{}; std::array<float,24> tie{};
-    std::array<std::uint8_t,24> position{}; std::array<std::uint16_t,24> allowed{}; };
+    std::array<std::uint8_t,24> position{}; std::array<std::uint16_t,24> allowed{};
+    // Town dots: the picture on the place itself (PID113, its name in Apple's icon pack; size step PID189) and the points between it and the name
+    // (PID230). Null = no dot at that zoom, the name stands on the place.
+    std::array<std::shared_ptr<const Word>,24> dot{}; std::array<float,24> dotGap{}; };
 struct PreparedLabel {
     std::shared_ptr<const TextLooks> looks;
     std::shared_ptr<const LabelRanks> ranks;

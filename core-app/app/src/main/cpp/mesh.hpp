@@ -151,6 +151,7 @@ struct MeshStyle {
     std::vector<MeshLabel> labels;
     std::vector<LabelPoint> labelPoints;
     std::vector<StationMark> stations;
+    bool measured = false;   // kinds 1 and 6: TileMesh::heights carry the distance along each line (kAlongTiles), so uneven dashes can be drawn
     std::vector<BadgeRow> badges;
     std::vector<TransitLineInfo> lines;
     std::vector<TransitTrack> tracks;

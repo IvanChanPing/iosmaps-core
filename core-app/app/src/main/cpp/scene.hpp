@@ -42,6 +42,9 @@ struct DrawBatch {
     float dashPeriodPt = 0;
     // Railways (kind 6, mesh.cpp): the painted share of that period, measured along the line itself; 0 = the equal dashes along tile x above.
     float dashShare = 0;
+    // Borders: one batch per dash of the pattern; where in the period this one ends (0 = at the end of it), and which one it is.
+    float dashEnd = 0;
+    std::uint8_t dashPart = 0;
     // Height test only, nothing moves on the screen: metres this batch counts as higher, more for what is painted later (mesh.cpp riseInOrder).
     // Apple's lawn, courts and sand lie at exactly the same height, so rounding decided which one won, triangle by triangle.
     float rise = 0;

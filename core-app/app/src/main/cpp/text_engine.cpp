@@ -236,6 +236,21 @@ std::shared_ptr<const Word> signWord(std::uint32_t system,int size){
     }
     return word;
 }
+// townDot — small black-and-white dot (solid) or ring on a town. town-dots.webp: cells of 30 pixels, 3 per point, picture in the middle: rings of
+// icon size 2..8, then solid dots of size 1..4. Cut from Apple's Default_Icons @3x (SettlementDot-Ring-City 101523, SettlementDot-Solid-City 101524;
+// the CapitalCity pictures are the same ones) by tools-notes/match/dotsheet.py. Size = 4 + the step of PID189, as for the traffic icons.
+std::shared_ptr<const Word> townDot(const std::string& name,std::uint32_t step){
+    const bool ring=name.rfind("SettlementDot-Ring",0)==0;if(!ring&&name.rfind("SettlementDot-Solid",0)!=0)return {};
+    constexpr int kSteps[]={-1,2,-2,3,-3,4,5,1,-4},kRing[]={12,15,18,21,24,27,30},kSolid[]={9,12,14,14};
+    const int wanted=4+(step>=1&&step<=9?kSteps[step-1]:0),size=ring?std::clamp(wanted,2,8):std::clamp(wanted,1,4);
+    const int cell=ring?size-2:6+size,pixels=ring?kRing[size-2]:kSolid[size-1];
+    bool made=false;const auto key="town:"+std::to_string(cell);
+    return artworkImages.get(key,[&]()->std::shared_ptr<const Word>{
+        auto out=std::make_shared<Word>();out->key=key;out->channels=4;out->raster=3;out->width=out->height=pixels;
+        out->advance=out->lineHeight=pixels*2/3.f;
+        out->pixels=cropArtwork("town-dots.webp",cell*30+(30-pixels)/2,(30-pixels)/2,pixels,pixels);
+        ++artworkCount;retainedBytes+=out->pixels.size();return out;},made);
+}
 // A badge under a station name, from its picture (premultiplied) to artwork (straight).
 std::shared_ptr<const Word> rowWord(const StationSign::Badge& badge,float density){
     bool made=false;
@@ -478,7 +493,10 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
                     float tie=0;v.number(158,tie);r->tie[z]=std::isfinite(tie)?tie:0;
                     const auto mask=v.integer(224)&0xffffu;   // 1,2,4..0x100 -> 0..8 (0x1b68fbee0 switch), else 9
                     for(std::uint8_t b=0;b<9;++b)if(mask==(1u<<b)){r->position[z]=b;break;}
-                    if(v.has(225))r->allowed[z]=std::uint16_t(v.integer(225));}
+                    if(v.has(225))r->allowed[z]=std::uint16_t(v.integer(225));
+                    if(mesh.kind==0)for(const auto& [pid,bytes]:v.raw)if(pid==113&&bytes.size()>1){
+                        const std::string icon(bytes.begin(),std::find(bytes.begin(),bytes.end(),std::uint8_t(0)));
+                        r->dot[z]=townDot(icon,v.integer(189));float gap=1.75f;v.number(230,gap);r->dotGap[z]=std::isfinite(gap)?std::clamp(gap,0.f,16.f):1.75f;}}
                 return r;},made);}
         if(source.isShield){
             const auto recipe=shieldRecipe(e,std::to_string(source.shield)+"\n"+source.text);

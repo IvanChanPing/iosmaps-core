@@ -31,7 +31,7 @@ void main() {
     // Invocation: style-58 crosswalk batch; contract: affine interpolation, zero enable for other batches.
     // Verification: shared MapFlatLayers/path.frag formula and Actions detail screenshots.
     // Lane lines (extra.z != 0): height.y = side * (1 + distance * 32766) / 32767, distance 0..1 of the line's Apple mesh (mesh.cpp pushAlong).
-    stripePhase = pc.extra.z != 0.0 ? (abs(height.y) * 32767.0 - 1.0) / 32766.0 * pc.extra.z : dot(position, pc.stripe.xy) + pc.stripe.z;
+    stripePhase = pc.extra.z != 0.0 ? (abs(height.y) * 32767.0 - 1.0) / 32766.0 * pc.extra.z + pc.stripe.z : dot(position, pc.stripe.xy) + pc.stripe.z;
     vec2 p = position * pc.transform.xy + pc.transform.zw;
     // Tile y is up, clip y is down: a tile-space normal points (n.x, -n.y) on screen. Build-once mesh (mesh.hpp): position
     // and normal arrive as 16-bit normalized integers; the position's per-tile scale is folded into pc.transform, and the
