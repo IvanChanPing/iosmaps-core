@@ -127,14 +127,18 @@ int main(){try{
       auto edge=kids;edge.push_back(source({4,10,8}));fast.presented();fast.select(edge,cam,2.02,totals);fast.advance(cam,1/60.);bool there=false;
       fast.each([&](const Item& i){there|=i.id.key==(TileKey{4,10,8})&&i.opacity==1;});
       require(fast.holding()&&there==pieceInView({4,10,8},cam),"a square that came on screen during a fast zoom stayed empty");}
-     // All together: nothing changes before all are there, or after a second; then everything in one picture.
+     // All together: nothing changes before all are there, or after a second; then all fade in one go, over an old tile that stays in one piece.
+     const auto finish=[&](TileFades<Item>& t,const char* what){int n=0;for(;t.active()||!n;++n){t.advance(camera,1/60.);const auto s=look(t);
+         float low=2,high=-1;t.each([&](const Item& i){if(!(i.id.key==parent)){low=std::min(low,i.opacity);high=std::max(high,i.opacity);}});
+         require(s.old<=1&&!s.cut&&s.least>.9999f&&high-low<1e-5f,what);t.presented();require(n<60,what);}
+         require(n>=28&&n<=32&&look(t).fresh==4&&!look(t).old,what);};
      for(const bool late:{false,true}){TileFades<Item> google;begin(google,ZoomChange::Together);google.style(ZoomChange::Together,false);
-         google.select(kids,camera,2,totals);google.advance(camera,1/60.);google.presented();require(google.holding()&&look(google).old==1&&!look(google).fresh,"all together: changed too early");
+         google.select(kids,camera,2,totals);google.advance(camera,1/60.);google.presented();require(google.holding()&&look(google).old==1&&google.size()==1,"all together: changed too early");
          if(!late)google.style(ZoomChange::Together,true);
-         google.select(kids,camera,late?3.1:2.1,totals);google.advance(camera,1/60.);
-         require(!google.holding()&&!google.active()&&look(google).fresh==4&&!look(google).old,"all together: did not change at once");}
-     TileFades<Item> lone;begin(lone,ZoomChange::AtOnce);lone.select(kids,camera,2,totals);lone.advance(camera,1/60.);
-     require(!lone.active()&&look(lone).fresh==4&&!look(lone).old,"one by one: a new tile did not replace the old one at once");
+         google.select(kids,camera,late?3.1:2.1,totals);require(!google.holding(),"all together: still waiting");finish(google,"all together: not one fade of whole tiles");}
+     // One by one: starts at once, also in a fast zoom.
+     {TileFades<Item> lone;auto cam=camera;begin(lone,ZoomChange::Single);for(int i=0;i<8;++i){cam.zoom+=.1;lone.advance(cam,1/60.);lone.presented();}
+      lone.select(kids,cam,2,totals);require(!lone.holding()&&lone.size()==5,"one by one: a new tile waited");finish(lone,"one by one: not a fade of whole tiles");}
      std::cout<<"map while zooming: whole tiles at most "<<most<<" pieces, "<<frames<<" pictures; fast zoom, all together and one by one passed\n";}
     // joinPieces: every square in use shows the same tiles, equally strong and in the same order, with fewer pieces. 4000 made-up screens.
     std::size_t pieces=0,joined=0,most=0;std::uint32_t seed=1;const auto roll=[&](std::uint32_t n){seed=seed*1664525u+1013904223u;return (seed>>16)%n;};

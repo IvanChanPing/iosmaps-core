@@ -87,13 +87,14 @@ inline bool pieceInView(const TileKey& key,const CameraState& camera){
 // How the map changes to other tiles while zooming (Preferences > Map while zooming, owner 2026-12-25 "Maybe switch between an se which bes").
 // Pieces: as until build 200, every old tile is cut along the new ones and each part fades by itself.
 // Whole: an old tile stays in one piece and goes when everything on top of it is there; a fast zoom keeps the tiles it has (OURS).
-// Together: the old tiles stay, in the colours of the new zoom, until all new ones are there, then all change at once (Google, US8937627).
-// AtOnce: each new tile replaces the old one the moment it is there (MapLibre's vector tiles).
-enum class ZoomChange{Pieces,Whole,Together,AtOnce};
+// Together: the old tiles stay, in the colours of the new zoom, until all new ones are there, then all fade in one go (Google waits like this,
+// US8937627, but does not fade). Single: each new tile fades in the moment it is there, as Whole without waiting in a fast zoom (MapLibre
+// changes its vector tiles like this, without a fade). Owner 2026-12-25: "I want that but with a fad", "Again wit f".
+enum class ZoomChange{Pieces,Whole,Together,Single};
 template<class Item> class TileFades {
     static constexpr std::size_t none=std::numeric_limits<std::size_t>::max();
     struct Group { TileKey family;std::uint64_t revision,stage;double started;float p; };   // p = 0..1 of kSeconds
-    struct Paint { Item item;std::size_t group=none,coveredBy=none;float in=1;bool enabled=true;std::size_t coversAt=0,covers=0; };   // in = 0..1 of its own arrival; covers = Whole: all groups on top of it, in covers_
+    struct Paint { Item item;std::size_t group=none,coveredBy=none;float in=1;bool enabled=true;std::size_t coversAt=0,covers=0; };   // in = 0..1 of its own arrival; covers = of an uncut old tile: all groups on top of it, in covers_
     std::vector<Group> groups_;
     std::vector<Item> wanted_,asked_;   // asked_: as the core chose them; wanted_: what of it is shown, with the tiles that are kept for now
     std::vector<std::size_t> covers_;
@@ -151,7 +152,6 @@ public:
         if(!hold)chosenAt_=camera.zoom;
         holding_=hold;
         if(items.size()==wanted_.size()&&std::equal(items.begin(),items.end(),wanted_.begin(),same))return;
-        const bool instant=change_==ZoomChange::Together||change_==ZoomChange::AtOnce;
         std::vector<std::size_t> covers;
         std::vector<Group> next;next.reserve(items.size());
         const auto cohort=++stage_;begun_=true;
@@ -162,7 +162,7 @@ public:
             const bool sameSources=std::all_of(items.begin(),items.end(),[&](const auto& value){return !member(value)||hasId(wanted_,value);})&&
                 std::all_of(wanted_.begin(),wanted_.end(),[&](const auto& value){return !member(value)||hasId(items,value);});
             if(old!=groups_.end()&&sameSources)next.push_back(*old);
-            else {next.push_back({item.family,item.id.revision,cohort,now,instant?1.f:0.f});++totals.tiles;}}
+            else {next.push_back({item.family,item.id.revision,cohort,now,0});++totals.tiles;}}
         const auto groupFor=[&](const Item& item){return std::size_t(std::find_if(next.begin(),next.end(),[&](const auto& g){return g.family==item.family&&g.revision==item.id.revision;})-next.begin());};
         std::vector<Paint> nextPaint;
         // Partition retained content only when selection changes. Each piece gets one foreground owner,
@@ -198,9 +198,9 @@ public:
         if(haveShown_)for(const auto& old:shown_)if(old.enabled){
             const bool continuing=std::any_of(items.begin(),items.end(),[&](const auto& item){return same(old.item,item);});
             if(continuing)continue;
-            // Whole: uncut, unless the same tile goes on in a part of its square or a part of the square has nothing new yet.
+            // Uncut, unless the same tile goes on in a part of its square or a part of the square has nothing new yet.
             const auto touches=[&](const Item& i){return tileContains(i.region,old.item.region)||tileContains(old.item.region,i.region);};
-            if(change_==ZoomChange::Whole&&std::none_of(items.begin(),items.end(),[&](const auto& i){return i.id==old.item.id&&touches(i);})&&
+            if(change_!=ZoomChange::Pieces&&std::none_of(items.begin(),items.end(),[&](const auto& i){return i.id==old.item.id&&touches(i);})&&
                 pieceInView(old.item.region,camera)&&filled(old.item.region,items,camera)){
                 const auto at=covers.size();bool waiting=false;
                 for(const auto& i:items)if(touches(i)&&pieceInView(i.region,camera)){
@@ -229,7 +229,7 @@ public:
             // Fade in only over something: a square that comes on screen while the map moves, or was empty, is there at once.
             const bool over=std::any_of(shown_.begin(),shown_.end(),[&](const auto& s){return s.enabled&&(tileContains(s.item.region,item.region)||tileContains(item.region,s.item.region));});
             const Paint* old=before(item);
-            nextPaint.push_back({item,group,none,instant?1.f:old?arrived(*old):over?0.f:1.f,true});}
+            nextPaint.push_back({item,group,none,old?arrived(*old):over?0.f:1.f,true});}
         groups_=std::move(next);paint_=std::move(nextPaint);covers_=std::move(covers);wanted_=std::move(items);
         std::stable_sort(paint_.begin(),paint_.end(),[](const auto& a,const auto& b){return a.item.paintStage<b.item.paintStage;});
         shown_.reserve(paint_.size());

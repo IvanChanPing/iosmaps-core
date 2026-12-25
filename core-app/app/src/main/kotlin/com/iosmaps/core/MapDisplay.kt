@@ -30,7 +30,7 @@ object MapDisplay {
     /** "Map while zooming" (owner 2026-12-25 "Maybe switch between an se which bes"): how old map pieces give way to new ones. The place in
      *  this list is the number the native map knows (ZoomChange in tile_fade.hpp). Prefs key "zoomChange". */
     val zoomChanges = listOf("Fade small pieces" to "The way it was before", "Fade whole tiles" to "A fast zoom skips the steps in between",
-        "Change all together" to "Like Google Maps, no fade", "Change one by one" to "Like MapLibre, no fade")
+        "Fade all together" to "Waits until all new tiles are there, like Google Maps", "Fade one by one" to "Each new tile as soon as it is there, like MapLibre")
     var zoomChange by mutableStateOf(1); private set
     fun restoreZoomChange(change: Int) { zoomChange = change.coerceIn(zoomChanges.indices); NativeCore.setZoomChange(zoomChange) }
     fun setZoomChange(ctx: Context, change: Int) {
