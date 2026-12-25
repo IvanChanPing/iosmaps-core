@@ -107,7 +107,8 @@ void dayLight(double cx, double cy, double out[3]);
 // The same vector in a style-58 tile's frame axes (tileRecord's frame: east, north, geodetic up at the tile centre).
 void lightInTile(const TileKey&, const double lightEcef[3], float out[3]);
 // Ordinary traversal, centre first. The renderer owns the 512-unit data-parent rule.
-std::vector<TileKey> selectTiles(const View&, int maxLevel);
+// ground: metres of the raised ground under the middle of the screen, 0 on a flat map.
+std::vector<TileKey> selectTiles(const View&, int maxLevel, double ground = 0);
 void ecefFromLatLon(double lat, double lon, double h, double out[3]);
 // Pixel coordinates remain available off screen for points in front of the camera.
 // OURS: visible includes frustum and ellipsoid occlusion, without label styling.

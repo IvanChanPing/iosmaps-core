@@ -61,6 +61,20 @@ inline RoadSpot nearestOnRoad(const std::vector<std::array<float,2>>& path,float
     out.away=best<0?0:best;out.fraction=out.length>0?at/out.length:0;
     return out;
 }
+// Where the name of a street, or its signs, may stand on its line, best place first (0..1 of the line). APPLE: LineLabelPlacer::doUpdatePositions
+// (VectorKit 24B156 0x1b727d4d0): one place per `repeat` + the length of the name, rounded down to a power of two; the middle first, then the
+// quarters, the eighths. A line for one or two gets its middle and a place `edge` from either end. With the middle alone nearly every name was
+// gone close up, where a line is far longer than the screen (owner 2026-12-25). OURS: names keep their own length, Apple estimates it from the
+// number of letters. All lengths in one unit. Verification: hostcheck/label_keep_check.cpp.
+inline constexpr float kNameRepeat=300, kNameEdge=10;   // points
+inline void roadSpots(float length,float name,float repeat,float edge,std::vector<float>& out) {
+    out.assign(1,0.5f);
+    if(!(length>0)||!(repeat+name>0))return;
+    const int n=int(std::min(length/(repeat+name),4096.f));
+    int k=0;for(int b=1;b<=n;b*=2)k=b;
+    if(n>=1&&repeat+name+edge<length/2){out.push_back((edge+name/2)/length);out.push_back(1-(edge+name/2)/length);}
+    if(k>2)for(int step=k/4;step>=1;step/=2)for(int i=step;i<k;i+=2*step)out.push_back(float(i)/float(k));
+}
 // The point at that fraction of a road line. A name's kept place is the middle of its TEXT: keeping its middle letter instead moved a name of
 // an even number of letters by half a letter at every layout (owner 2026-12-24 "they go back and forth really fast").
 inline std::array<float,2> pointOnRoad(const std::vector<std::array<float,2>>& path,float fraction) {

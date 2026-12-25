@@ -281,11 +281,12 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     const auto width=unsigned(camera.widthPx),height=unsigned(camera.heightPx);
     out.generation=job.generation;out.camera=camera;
     if(!width||!height)return;
-    if(job.generation!=candidateGeneration_){candidateGeneration_=job.generation;candidates_.clear();candidateSources_.clear();candidateTexts_.clear();roadKeeps_.clear();pointKeeps_.clear();}
+    if(job.generation!=candidateGeneration_){candidateGeneration_=job.generation;candidates_.clear();candidateSources_.clear();candidateTexts_.clear();roadKeeps_.clear();pointKeeps_.clear();signKeeps_.clear();}
     auto useGlyph=[&](const std::string& key,const Word& run,const PositionedGlyph& glyph,int bucket){
         std::lock_guard<std::mutex> lock(glyphMutex_);return glyphs_.use(key,frame,[&]{return requestGlyph(run,glyph,bucket);});};
     std::size_t plannedQuads=0;
-    const float boundedZoom=std::clamp(cameraZoom,0.f,23.f);
+    const float boundedZoom=std::clamp(float(labelZoom(cameraZoom)),0.f,23.f);
+    const float signZoom=std::floor(std::clamp(cameraZoom,0.f,23.f));   // road signs: their first zoom fits the pictures only one step earlier; why is not known
     const int zoom=int(std::floor(boundedZoom));const float zoomFraction=boundedZoom-zoom;
     bool sameSources=candidateSources_.size()==tiles.size();
     for(std::size_t i=0;sameSources&&i<tiles.size();++i)sameSources=candidateSources_[i]==tiles[i].style&&
@@ -313,7 +314,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     const auto time=std::chrono::steady_clock::now();
     if(std::abs(camera.zoom-layoutZoom_)>1e-4){layoutZoom_=camera.zoom;zoomMoved_=time;}
     const bool zoomRests=std::chrono::duration<double>(time-zoomMoved_).count()>=kZoomRest;
-    for(auto* keeps:{&roadKeeps_,&pointKeeps_})for(auto it=keeps->begin();it!=keeps->end();){auto& k=it->second;bool on=true;
+    for(auto* keeps:{&roadKeeps_,&pointKeeps_,&signKeeps_})for(auto it=keeps->begin();it!=keeps->end();){auto& k=it->second;bool on=true;
         if(job.globeOn)globe::project(job.globeView,latOf(k.y),2*pi*k.x-pi,k.h,k.px,k.py,on);
         else{k.px=float((k.x-camera.cx)*camera.pixelsPerWorld()+width/2.);k.py=float((k.y-camera.cy)*camera.pixelsPerWorld()*camera.groundCos()+height/2.);}
         on=on&&k.px>=0&&k.py>=0&&k.px<float(width)&&k.py<float(height)&&(keeps==&roadKeeps_||layoutCount_-k.layout<=2);
@@ -324,14 +325,17 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         std::map<std::tuple<const RoadKeep*,std::uint32_t,float,float>,std::vector<Piece>> streets;
         for(std::size_t i=0;i<candidates_.size();++i){const auto& c=candidates_[i];const auto& t=tiles[c.tile];const auto& source=t.style->labels[c.index];
             if(source.point||source.isShield||!t.text||c.index>=t.text->labels.size()||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size())continue;
-            const auto keep=roadKeeps_.find(source.text);if(keep==roadKeeps_.end())continue;
-            const auto& r=t.text->labels[c.index];double best=1e9;std::array<double,2> last{};
+            const auto& r=t.text->labels[c.index];double nearest=1e9;auto keep=roadKeeps_.end();
+            for(int place=0;place<kNamePlaces;++place){const auto known=roadKeeps_.find(roadKey(source.text,place));if(known==roadKeeps_.end())continue;
+            double best=1e9;std::array<double,2> last{};
             for(unsigned j=0;j<source.path.count;++j){const auto p=t.style->labelPoints[source.path.start+j];const auto w=worldOf(t,p.x,p.y);
                 if(j){const double dx=w[0]-last[0],dy=w[1]-last[1],len=dx*dx+dy*dy;
-                    const double f=len>0?std::clamp(((keep->second.x-last[0])*dx+(keep->second.y-last[1])*dy)/len,0.0,1.0):0;
-                    best=std::min(best,std::hypot(last[0]+dx*f-keep->second.x,last[1]+dy*f-keep->second.y));}
+                    const double f=len>0?std::clamp(((known->second.x-last[0])*dx+(known->second.y-last[1])*dy)/len,0.0,1.0):0;
+                    best=std::min(best,std::hypot(last[0]+dx*f-known->second.x,last[1]+dy*f-known->second.y));}
                 last=w;}
-            streets[{&keep->second,r.ranks?r.ranks->priority[zoom]:0xffffffffu,r.minZoom,r.ranks?r.ranks->tie[zoom]:0.f}].push_back({best,i});}
+            if(keep==roadKeeps_.end()||best<nearest){nearest=best;keep=known;}}
+            if(keep==roadKeeps_.end())continue;
+            streets[{&keep->second,r.ranks?r.ranks->priority[zoom]:0xffffffffu,r.minZoom,r.ranks?r.ranks->tie[zoom]:0.f}].push_back({nearest,i});}
         nearestFirst=candidates_;
         std::vector<char> shown(candidates_.size());   // a piece of a street whose name was on screen in the last layout
         for(auto& [key,pieces]:streets){if(std::get<0>(key)->layout+1==layoutCount_)for(const auto& p:pieces)shown[p.slot]=1;
@@ -362,8 +366,21 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
     std::vector<std::shared_ptr<GlyphCell>> held;
     Word tracked; // reuse interpolation vector capacity across candidates in this layout
     std::vector<LabelTap::Badge> badgeBoxes;
-    for(const auto& candidate:nearestFirst.empty()?candidates_:nearestFirst){const auto& t=tiles[candidate.tile];if(!t.text)continue;
+    std::vector<float> spots;
+    std::unordered_map<std::string,std::vector<std::array<float,2>>> namePlaces;   // where a street's name already is on this picture
+    // The signs of one road stand in a row along it, kSignGap apart, all of them or none (MultipleShieldLabelPart::placeShieldsOnPath 0x1b67bb6e4).
+    // MEASURED on an iPhone picture (sim-art/live-20261221/ios_nyc_city_shields.jpg): gap 15 points, signs 18/21 of our drawings, which are Apple's
+    // size 4; Apple's next smaller size is 3 (table 0x1b7739d30 of LabelStyle::shieldIcon 0x1b68ed31c).
+    constexpr float kSignGap=15,kSignSize=18.f/21;
+    struct SignPlan { std::size_t first=0;std::vector<std::array<float,2>> at;std::string identity;bool stays=false; };
+    std::map<std::pair<std::size_t,std::size_t>,SignPlan> signPlans;std::set<std::string> signsShown;
+    // Every street once in the order of rank; then further places for the names that found one.
+    std::vector<Candidate> order=nearestFirst.empty()?candidates_:nearestFirst;const std::size_t once=order.size();
+    for(int again=1;again<kNamePlaces;++again)for(std::size_t i=0;i<once;++i){const auto& l=tiles[order[i].tile].style->labels[order[i].index];
+        if(!l.point&&!l.isShield)order.push_back(order[i]);}
+    for(std::size_t turn=0;turn<order.size();++turn){const Candidate candidate=order[turn];const auto& t=tiles[candidate.tile];if(!t.text)continue;
         const auto& source=t.style->labels[candidate.index];const auto& ready=t.text->labels[candidate.index];
+        if(turn>=once){const auto known=namePlaces.find(source.text);if(known==namePlaces.end()||known->second.empty()||known->second.size()>=std::size_t(kNamePlaces))continue;}
         // Text is prepared for one whole zoom at a time. Until the text of a new zoom step is there, the step before (or after) is used at its
         // near end, which is the same size; without it every name faded out at each step.
         int row=zoom;
@@ -373,7 +390,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         if((job.hideIcons&&t.style->kind==4&&!source.sign)||(job.hidePlace&&source.place==job.hidePlace))continue;
         tracked.cuts.clear();tracked.glyphs.clear();
         path.clear();letters.clear();quads.clear();held.clear();badgeBoxes.clear();
-        if(float(zoom)<std::max(float(source.minZoom),ready.minZoom)||float(zoom)>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;
+        if(const float at=source.isShield?signZoom:float(zoom);at<std::max(float(source.minZoom),ready.minZoom)||at>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;
         path.reserve(source.path.count);
         bool hidden=false;double firstLat=0,firstLon=0;
         // Terrain-on in the 3D-button view (globe-near, owner 2026-12-21): a point label / pin is projected at its ground
@@ -399,12 +416,16 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             path.push_back({((p.x/32767.f*t.quant[0]+t.quant[2])*t.transform[0]+t.transform[2]+1)*width/2,
                             ((p.y/32767.f*t.quant[1]+t.quant[3])*t.transform[1]+t.transform[3]+1)*height/2});}
         if(hidden||path.empty())continue;
+        if(!source.point){std::array<float,4> all={path[0][0],path[0][1],path[0][0],path[0][1]};   // a street beside the picture
+            for(const auto& q:path)all={std::min(all[0],q[0]),std::min(all[1],q[1]),std::max(all[2],q[0]),std::max(all[3],q[1])};
+            if(all[2]<t.clip[0]||all[3]<t.clip[1]||all[0]>=t.clip[2]||all[1]>=t.clip[3])continue;}
         // Terrain-on step 3: a point label / pin rises with the ground under it (groundLiftPx); the tile clip still tests
         // the ground anchor, so a raised label stays owned by its own tile.
         const float lift=source.point&&!t.globe&&job.elevationLift>0?groundLiftPx(t,t.style->labelPoints[source.path.start],job):0.f;
         if(lift!=0)for(auto& q:path)q[1]-=lift;
         TextLook look;std::shared_ptr<const Word> lowerRun,upperRun;const Word* run=nullptr;
         if(ready.looks){look=(*ready.looks)[row];look.height+=((*ready.looks)[std::min(23,row+1)].height-look.height)*rowPart;
+            if(job.hidePlace&&ready.muted&&((*ready.muted)[row].fill>>24)){look.fill=(*ready.muted)[row].fill;look.halo=(*ready.muted)[row].halo;}   // a place is open: the other names step back
             const int lower=source.isShield?12:std::clamp(int(std::floor(look.height)),7,23);
             if(look.height>0&&(look.fill>>24))for(const auto& v:ready.variants)if(v.font==look.font&&v.stretch==look.stretch){
                 if(v.trackingBucket==lower)lowerRun=v.word;
@@ -428,23 +449,69 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 }else if(!compatible&&fraction>=.5f)run=upperRun.get();
             }}
         const Word* artwork=ready.artwork.get();if(!run&&!artwork)continue;
-        const Word* const town=!artwork&&source.point&&ready.ranks?ready.ranks->dot[zoom].get():nullptr;if(town)artwork=town;   // the dot of a town, under its name's rules
+        const Word* const town=!artwork&&source.point&&ready.ranks?(job.hidePlace&&ready.ranks->greyDot[zoom]?ready.ranks->greyDot:ready.ranks->dot)[zoom].get():nullptr;if(town)artwork=town;   // the dot of a town, under its name's rules
         if(source.sign&&ready.signs.empty())continue;
         float anchorX=path[0][0],anchorY=path[0][1];
-        if(source.isShield){float total=0;for(std::size_t i=1;i<path.size();++i)total+=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);
-            float target=total/2;for(std::size_t i=1;i<path.size();++i){const float length=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);if(length>0&&target<=length){anchorX=path[i-1][0]+(path[i][0]-path[i-1][0])*target/length;anchorY=path[i-1][1]+(path[i][1]-path[i-1][1])*target/length;break;}target-=length;}}
-        float scale=look.height*density/32;
+        const float art=source.isShield?density*kSignSize:density;   // pixels per point of the drawing and what is written on it
+        const SignPlan* sign=nullptr;
+        if(source.isShield){const auto& labels=t.style->labels;const auto same=[&](std::size_t i){return labels[i].isShield&&labels[i].path.start==source.path.start&&labels[i].path.count==source.path.count;};
+            std::size_t first=candidate.index,last=candidate.index+1;while(first&&same(first-1))--first;while(last<labels.size()&&same(last))++last;
+            const auto [made,fresh]=signPlans.try_emplace({candidate.tile,first});SignPlan& plan=made->second;
+            if(fresh){plan.first=first;std::string all;std::vector<const Word*> art1;bool shown=false;float wide=0;std::size_t many=0;
+                for(std::size_t i=first;i<last;++i){const Word* w=t.text->labels[i].artwork.get();art1.push_back(w);if(!w)continue;
+                    const std::string one=std::to_string(labels[i].shield)+"="+labels[i].text;all+=one+"\n";shown=shown||signsShown.count(one);wide+=w->width/w->raster*art;++many;}
+                wide+=kSignGap*density*float(many?many-1:0);
+                float length=0;for(std::size_t i=1;i<path.size();++i)length+=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);
+                const auto known=signKeeps_.find(all);const RoadKeep* was=known==signKeeps_.end()||known->second.layout==layoutCount_?nullptr:&known->second;
+                if(many&&!shown&&length>=wide){
+                    roadSpots(length/density,wide/density,kNameRepeat,kNameEdge,spots);
+                    bool keeps=false;
+                    if(was){const auto spot=nearestOnRoad(path,was->px,was->py);if(spot.away<=12*density){keeps=true;spots.insert(spots.begin(),std::clamp(spot.fraction,wide/2/length,1-wide/2/length));}}
+                    for(std::size_t s=0;s<spots.size()&&plan.at.empty();++s){float along=spots[s]*length-wide/2;if(along<-.5f||along+wide>length+.5f)continue;
+                        std::vector<std::array<float,2>> at;std::vector<std::array<float,4>> boxes;bool free=true;
+                        for(const Word* w:art1){if(!w){at.push_back({});continue;}
+                            const float ww=w->width/w->raster*art,hh=w->height/w->raster*art;const auto p=pointOnRoad(path,std::clamp((along+ww/2)/length,0.f,1.f));along+=ww+kSignGap*density;
+                            const std::array<float,4> box={p[0]-ww/2,p[1]-hh/2,p[0]+ww/2,p[1]+hh/2};
+                            if(p[0]<t.clip[0]||p[1]<t.clip[1]||p[0]>=t.clip[2]||p[1]>=t.clip[3]||collision.overlaps(box)){free=false;break;}
+                            at.push_back(p);boxes.push_back(box);}
+                        if(!free)continue;
+                        for(const auto& box:boxes)collision.admit(box);
+                        plan.at=std::move(at);plan.stays=keeps&&s==0;
+                        plan.identity=plan.stays?was->identity:"signs:"+all+"#"+std::to_string(layoutCount_);
+                        const auto middle=pointOnRoad(path,spots[s]);std::array<double,3> ground{};float best=-1;   // the spot on the ground
+                        for(std::size_t i=1;i<path.size();++i){const float dx=path[i][0]-path[i-1][0],dy=path[i][1]-path[i-1][1],len=dx*dx+dy*dy;
+                            const float f=len>0?std::clamp(((middle[0]-path[i-1][0])*dx+(middle[1]-path[i-1][1])*dy)/len,0.f,1.f):0,away=std::hypot(path[i-1][0]+dx*f-middle[0],path[i-1][1]+dy*f-middle[1]);
+                            if(best>=0&&away>=best)continue;
+                            best=away;const auto a=t.style->labelPoints[source.path.start+i-1],b=t.style->labelPoints[source.path.start+i];
+                            const auto w=worldOf(t,a.x+(double(b.x)-a.x)*f,a.y+(double(b.y)-a.y)*f);ground={w[0],w[1],roadH(a)};}
+                        RoadKeep next;next.x=plan.stays?was->x:ground[0];next.y=plan.stays?was->y:ground[1];next.h=ground[2];next.identity=plan.identity;next.layout=layoutCount_;next.px=middle[0];next.py=middle[1];
+                        signKeeps_[all]=next;
+                        for(std::size_t i=first;i<last;++i)if(art1[i-first])signsShown.insert(std::to_string(labels[i].shield)+"="+labels[i].text);}
+                }}
+            if(plan.at.empty())continue;
+            sign=&plan;anchorX=plan.at[candidate.index-plan.first][0];anchorY=plan.at[candidate.index-plan.first][1];}
+        float scale=look.height*art/32;
         if(source.isShield&&artwork&&run)scale=std::min(scale,std::min(
-            std::max(1.f,artwork->width*density/2-4*density)/run->advance,
-            std::max(1.f,artwork->height*density/2-2*density)/run->lineHeight));
+            std::max(1.f,artwork->width*art/2-4*art)/run->advance,
+            std::max(1.f,artwork->height*art/2-2*art)/run->lineHeight));
         const bool road=run&&!source.point&&!source.isShield;
         // Apple keeps PID193 points free around every name. A box that already holds the halo only gets the rest.
         const float room=run&&ready.looks?ready.looks->room[row]*density:0,pastHalo=run&&ready.looks?std::max(0.f,room-ready.looks->haloWidth[row]*density):0;
         const auto roomy=[](std::array<float,4> b,float by){return std::array<float,4>{b[0]-by,b[1]-by,b[2]+by,b[3]+by};};
-        const RoadKeep* keep=nullptr;std::array<float,2> middle{};bool slid=false;   // middle: where the middle of a street name is
+        const RoadKeep* keep=nullptr;int place=0;std::array<float,2> middle{};bool slid=false;   // middle: where the middle of a street name is
         if(road){
             if(run->lines!=1)continue; // a multi-paragraph caption cannot be laid along a single road baseline
-            if(const auto kept=roadKeeps_.find(source.text);kept!=roadKeeps_.end()&&kept->second.type==source.type&&kept->second.layout!=layoutCount_)keep=&kept->second;
+            auto& others=namePlaces[source.text];if(others.size()>=std::size_t(kNamePlaces))continue;
+            // Which of the street's places this is: the nearest one that is not taken yet; none left = a new one, only while the zoom rests.
+            float nearest=0;int freePlace=-1;
+            for(int p=0;p<kNamePlaces;++p){const auto kept=roadKeeps_.find(roadKey(source.text,p));
+                if(kept==roadKeeps_.end()){if(freePlace<0)freePlace=p;continue;}
+                if(kept->second.type!=source.type||kept->second.layout==layoutCount_)continue;
+                const float away=nearestOnRoad(path,kept->second.px,kept->second.py).away;
+                if(!keep||away<nearest){keep=&kept->second;nearest=away;place=p;}}
+            if(!keep){if(freePlace<0)continue;place=freePlace;if(!others.empty()&&!zoomRests){out.again=true;continue;}}
+            const float nameWide=run->cuts.back()*scale;
+            const auto spaced=[&](std::array<float,2> at){return std::all_of(others.begin(),others.end(),[&](const auto& o){return std::hypot(o[0]-at[0],o[1]-at[1])>=kNameRepeat*density+nameWide;});};
             bool fits=false;middle={};slid=false;
             // The place it had; when something ranked higher is there now and the zoom rests, up to one and a half names along the same street
             // (OURS: 12 points is how far two tile sets may differ in where a road lies).
@@ -454,7 +521,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                     for(const int step:{0,1,-1,2,-2,3,-3}){const float at=kept+step*half;
                         const auto centre=pointOnRoad(path,at);
                         if(!zoomRests&&(step||std::hypot(centre[0]-keep->px,centre[1]-keep->py)>12*density))break;
-                        if(at<half||at>1-half||!roadLetters(path,run->cuts,scale,letters,at))continue;
+                        if(at<half||at>1-half||!spaced(centre)||!roadLetters(path,run->cuts,scale,letters,at))continue;
                         const auto& mid=letters[letters.size()/2];
                         if(mid.x<t.clip[0]||mid.y<t.clip[1]||mid.x>=t.clip[2]||mid.y>=t.clip[3])continue;
                         std::array<float,4> box={mid.x,mid.y,mid.x,mid.y};
@@ -463,14 +530,22 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                         fits=true;middle=centre;slid=step!=0;++(step?roadsSlid_:roadsKept_);break;}
                 }}
             if(!fits&&keep&&!zoomRests){out.again=true;++roadsWaited_;continue;}
-            if(!fits&&!roadLetters(path,run->cuts,scale,letters))continue;
-            if(!fits)middle=pointOnRoad(path,.5f);
+            if(!fits){float length=0;for(std::size_t i=1;i<path.size();++i)length+=std::hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]);
+                const float radius=run->lineHeight*scale/2;roadSpots(length/density,nameWide/density,kNameRepeat,kNameEdge,spots);
+                for(const float at:spots){const auto centre=pointOnRoad(path,at);
+                    if(centre[0]<t.clip[0]||centre[1]<t.clip[1]||centre[0]>=t.clip[2]||centre[1]>=t.clip[3]||!spaced(centre)||!roadLetters(path,run->cuts,scale,letters,at))continue;
+                    const auto& mid=letters[letters.size()/2];if(mid.x<t.clip[0]||mid.y<t.clip[1]||mid.x>=t.clip[2]||mid.y>=t.clip[3])continue;
+                    std::array<float,4> box={mid.x,mid.y,mid.x,mid.y};
+                    for(const auto& l:letters)box={std::min(box[0],l.x-radius),std::min(box[1],l.y-radius),std::max(box[2],l.x+radius),std::max(box[3],l.y+radius)};
+                    if(collision.overlaps(roomy(box,room)))continue;
+                    fits=true;middle=centre;break;}
+                if(!fits)continue;}
             anchorX=letters[letters.size()/2].x;anchorY=letters[letters.size()/2].y;
         }
         if(anchorX<t.clip[0]||anchorY+lift<t.clip[1]||anchorX>=t.clip[2]||anchorY+lift>=t.clip[3])continue;
         const std::string displayIdentity=std::to_string(source.point)+":"+std::to_string(source.isShield)+":"+source.text+":"+std::to_string(source.type)+":"+std::to_string(source.shield)+
-            (source.sign?":"+std::to_string(source.sign->station):std::string());   // the stations of one interchange have the same name
-        if(seen.count(displayIdentity))continue;
+            (source.sign?":"+std::to_string(source.sign->station):std::string())+(place?":place"+std::to_string(place):std::string());   // the stations of one interchange have the same name
+        if(!sign&&seen.count(displayIdentity))continue;
         // A shared word is not a label identity: two branches of the same business must not teleport one
         // retained unit between anchors. Immutable source/candidate identity survives identical reuploads.
         const std::string natural=displayIdentity+"@"+std::to_string(t.source.z)+"/"+std::to_string(t.source.x)+"/"+
@@ -480,15 +555,15 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         if(source.point)if(const auto kept=pointKeeps_.find(displayIdentity);kept!=pointKeeps_.end()&&kept->second.layout!=layoutCount_)keep=&kept->second;
         const float moved=!keep?0:road?std::hypot(middle[0]-keep->px,middle[1]-keep->py):std::hypot(anchorX-keep->px,anchorY-keep->py);
         const bool goesOn=keep&&!slid&&(keep->natural==natural?moved<=12*density:keep->fill==look.fill&&keep->halo==look.halo&&moved<=(source.point?3.f:1.5f)*density);
-        const std::string identity=goesOn?keep->identity:keep&&road?natural+"#"+std::to_string(layoutCount_):natural;
+        const std::string identity=sign?sign->identity+":"+std::to_string(candidate.index-sign->first):goesOn?keep->identity:road?natural+"#"+std::to_string(layoutCount_):natural;
         bool pending=false,drawing=false;
-        if(artwork){const float s=density/artwork->raster;quads.push_back(rect(anchorX-artwork->width*s/2,anchorY-artwork->height*s/2,artwork->width*s,artwork->height*s,artwork,.5f));}
+        if(artwork){const float s=art/artwork->raster;quads.push_back(rect(anchorX-artwork->width*s/2,anchorY-artwork->height*s/2,artwork->width*s,artwork->height*s,artwork,.5f));}
         if(run){const int bucket=glyphBucket(scale*32);const float pixelScale=scale*32/bucket;
             float originX=anchorX-run->advance*scale/2;
             float baselineY=anchorY+(run->baseline-run->lineHeight*.5f)*scale;
-            if(source.isShield){originX+=ready.captionOffset[0]*density;
-                if(ready.captionOffset[1]>0&&artwork){const float half=artwork->height*density/4;
-                    baselineY=anchorY+std::clamp(ready.captionOffset[1]*density-half,-half+run->baseline*scale,half-(run->lineHeight-run->baseline)*scale);}}
+            if(source.isShield){originX+=ready.captionOffset[0]*art;
+                if(ready.captionOffset[1]>0&&artwork){const float half=artwork->height*art/4;
+                    baselineY=anchorY+std::clamp(ready.captionOffset[1]*art-half,-half+run->baseline*scale,half-(run->lineHeight-run->baseline)*scale);}}
             // A station sign with its name beside it and the badges of its lines under the name (iOS TransitNodeLabelFeature). Measured on a
             // simulator picture (evidence-transit simrc-9012): name 3 points from the sign's edge, badges 2 apart, 2.75 under the name; the row
             // starts at the end of the name that is next to the sign, and the name alone is level with the sign.
@@ -563,7 +638,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             if(!letters.empty()){rough={anchorX,anchorY,anchorX,anchorY};const float radius=run->lineHeight*scale/2;
                 for(const auto& l:letters){rough[0]=std::min(rough[0],l.x-radius);rough[1]=std::min(rough[1],l.y-radius);
                     rough[2]=std::max(rough[2],l.x+radius);rough[3]=std::max(rough[3],l.y+radius);}}
-            if(collision.overlaps(roomy(rough,pastHalo)))continue;
+            if(!sign&&collision.overlaps(roomy(rough,pastHalo)))continue;   // the signs of a road have their room already
             const float haloPoints=ready.looks?ready.looks->haloWidth[row]:0;
             const float edge=std::max(1.f/255.f,.5f-(haloPoints*density/pixelScale)/(2*std::max(1,glyphPadding())));
             for(const auto& glyph:run->glyphs){const auto key=glyphKey(*run,glyph,bucket);
@@ -590,9 +665,10 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         if(pending&&drawing&&run&&!letters.empty()){const float radius=run->lineHeight*scale/2;std::array<float,4> box={anchorX,anchorY,anchorX,anchorY};
             for(const auto& l:letters)box={std::min(box[0],l.x-radius),std::min(box[1],l.y-radius),std::max(box[2],l.x+radius),std::max(box[3],l.y+radius)};
             if(collision.admit(roomy(box,room))){const bool stays=keep&&!slid&&moved<=12*density;PlannedUnit wait;wait.identity=stays?keep->identity:identity;wait.hold=true;
-                out.units.push_back(std::move(wait));seen.insert(displayIdentity);++labelsHeld_;
-                if(stays)roadKeeps_[source.text].layout=layoutCount_;}
+                out.units.push_back(std::move(wait));seen.insert(displayIdentity);++labelsHeld_;namePlaces[source.text].push_back(middle);
+                if(stays)roadKeeps_[roadKey(source.text,place)].layout=layoutCount_;}
             continue;}
+        if(pending&&drawing&&sign&&sign->stays){PlannedUnit wait;wait.identity=identity;wait.hold=true;out.units.push_back(std::move(wait));++labelsHeld_;continue;}
         if(pending&&drawing&&goesOn){PlannedUnit wait;wait.identity=identity;wait.hold=true;out.units.push_back(std::move(wait));seen.insert(displayIdentity);++labelsHeld_;
             pointKeeps_[displayIdentity].layout=layoutCount_;continue;}
         if(pending||quads.empty()||plannedQuads+quads.size()>4096)continue;
@@ -607,7 +683,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 const float x=q.x[0]+u*(q.x[1]-q.x[0])+v*(q.x[3]-q.x[0]),y=q.y[0]+u*(q.y[1]-q.y[0])+v*(q.y[3]-q.y[0]);
                 bounds[0]=std::min(bounds[0],x);bounds[1]=std::min(bounds[1],y);bounds[2]=std::max(bounds[2],x);bounds[3]=std::max(bounds[3],y);}}
         if(bounds[0]>bounds[2]||bounds[1]>bounds[3])continue;
-        if(!collision.admit(roomy(bounds,pastHalo)))continue;
+        if(!sign&&!collision.admit(roomy(bounds,pastHalo)))continue;
         if(row!=zoom)++rowsBorrowed_;
         PlannedUnit planned;planned.identity=identity;planned.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
         planned.fill=look.fill;planned.halo=look.halo;planned.family=t.family;planned.revision=t.revision;planned.opacity=t.opacity;
@@ -632,8 +708,9 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                         planned.ends.lat[e]=latOf(w[1]);planned.ends.lon[e]=2*pi*w[0]-pi;globe::project(*t.globe,planned.ends.lat[e],planned.ends.lon[e],planned.h,ex[e],ey[e],on);}
                     planned.ends.set=std::hypot(ex[1]-ex[0],ey[1]-ey[0])>1;planned.ends.angle=std::atan2(ey[1]-ey[0],ex[1]-ex[0]);}}
             // A name that stayed keeps the very same ground point: taking it from the picture again adds a little error at every layout.
-            if(road&&path.size()>1){const auto place=goesOn?std::array<double,3>{keep->x,keep->y,keep->h}:ground(middle[0],middle[1]);
-                roadKeeps_[source.text]={place[0],place[1],planned.identity,natural,source.type,look.fill,look.halo,layoutCount_,middle[0],middle[1],place[2]};}
+            if(road&&path.size()>1){const auto spot=goesOn?std::array<double,3>{keep->x,keep->y,keep->h}:ground(middle[0],middle[1]);
+                roadKeeps_[roadKey(source.text,place)]={spot[0],spot[1],planned.identity,natural,source.type,look.fill,look.halo,layoutCount_,middle[0],middle[1],spot[2]};
+                namePlaces[source.text].push_back(middle);}
         }else if(!source.isShield){const auto p=t.style->labelPoints[source.path.start];const auto w=worldOf(t,p.x,p.y);
             pointKeeps_[displayIdentity]={w[0],w[1],planned.identity,natural,source.type,look.fill,look.halo,layoutCount_,anchorX,anchorY,groundH};}
         if(planned.kind==2||source.place){planned.name=source.text;planned.place=source.place;   // these answer a tap

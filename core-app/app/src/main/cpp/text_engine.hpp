@@ -58,9 +58,13 @@ struct LabelRanks { std::array<std::uint32_t,24> priority{}; std::array<float,24
     std::array<std::uint8_t,24> position{}; std::array<std::uint16_t,24> allowed{};
     // Town dots: the picture on the place itself (PID113, its name in Apple's icon pack; size step PID189) and the points between it and the name
     // (PID230). Null = no dot at that zoom, the name stands on the place.
-    std::array<std::shared_ptr<const Word>,24> dot{}; std::array<float,24> dotGap{}; };
+    // greyDot = the same dot while another place is open (see PreparedLabel::muted).
+    std::array<std::shared_ptr<const Word>,24> dot{},greyDot{}; std::array<float,24> dotGap{}; };
 struct PreparedLabel {
     std::shared_ptr<const TextLooks> looks;
+    // Colours of a town, area or water name while a place of the map is open: client Emphasis (65605) 0, as iOS (owner 2026-12-25 "name
+    // colours at that height"). Null = the name keeps its own colours (streets, businesses).
+    std::shared_ptr<const TextLooks> muted;
     std::shared_ptr<const LabelRanks> ranks;
     std::vector<TextVariant> variants;
     std::shared_ptr<const Word> artwork;

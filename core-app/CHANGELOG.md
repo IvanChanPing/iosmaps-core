@@ -4,6 +4,11 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 12:24 — On high ground (mountains, plateaus) the map now loads the pieces at the edges of a tilted view that it used to miss.
+- 2026-12-25 12:23 — Town, street and place names now appear at the same zoom and in the same size as on the iPhone. They came one step too early, which made the map too full.
+- 2026-12-25 12:23 — While a place is open, the names of towns and areas around it turn grey, like on the iPhone.
+- 2026-12-25 12:23 — Streets keep their name when you zoom in: the name moves to a part of the street you can see, and long streets show it more than once.
+- 2026-12-25 12:23 — Highway signs are a little smaller, and the signs of roads that share one highway stand together in a row instead of all over the map.
 - 2026-12-25 04:55 — Fixed: with "Building lines" on, turning the map covered whole blocks in grey. The outlines now stay on their buildings.
 - 2026-12-25 04:55 — Update files the app downloaded earlier are now deleted in every version of the app once that build is installed.
 - 2026-12-25 04:20 — New switch "Building lines" in Preferences > Map: grey outlines around buildings, everywhere on the flat map. It starts switched off, because the iPhone shows no lines.

@@ -126,7 +126,10 @@ private:
     struct RoadKeep { double x=0,y=0;std::string identity,natural;std::uint32_t type=0,fill=0,halo=0;std::uint64_t layout=0;float px=0,py=0;double h=0; };   // h: metres it is raised in the 3D view
     // While the zoom changes a street name never goes to another place (owner 2026-12-24 "stree nam chang positio"): it stays, or fades out and
     // waits until the zoom has rested for kZoomRest. pointKeeps_: the same continuity for places, so new tiles do not fade a name into itself.
-    std::unordered_map<std::string,RoadKeep> roadKeeps_,pointKeeps_;
+    // roadKeeps_: a street may show its name up to kNamePlaces times (roadKey: the name, then the name + "\x1f1", ...). signKeeps_: the signs of a road.
+    std::unordered_map<std::string,RoadKeep> roadKeeps_,pointKeeps_,signKeeps_;
+    static constexpr int kNamePlaces=3;   // OURS: Apple has no limit, only the distance between two of them
+    static std::string roadKey(const std::string& name,int place){return place?name+"\x1f"+std::to_string(place):name;}
     static constexpr double kZoomRest=.25;   // seconds, OURS
     double layoutZoom_=-1;std::chrono::steady_clock::time_point zoomMoved_{};
     std::uint64_t layoutCount_=0;std::size_t roadsKept_=0,roadsSlid_=0,roadsWaited_=0,labelsHeld_=0,rowsBorrowed_=0;

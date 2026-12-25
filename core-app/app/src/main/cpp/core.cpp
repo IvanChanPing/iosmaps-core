@@ -490,14 +490,14 @@ std::string builtPath(const TileId& id, const apple::Manifest& svc, bool cityGro
     if (id.layer == 0) key += ":base-lines-v1";
     // Source labels are required metadata, so old geometry-only artifacts cannot satisfy these producers.
     // Invocation: both base/road disk identities; detail caches and immutable GPU geometry format stay unchanged.
-    if (id.layer < 2) key += ":labels-v3-shields";
+    if (id.layer < 2) key += id.layer == 1 ? ":labels-v4-joined-signs" : ":labels-v3-shields";
     if (id.layer == 2) key += ":flat-detail-v2";
     if (id.layer == 2 && cityGround) key += ":gm1";   // item 16: DaVinci-area detail matched with GroundMode 1
     // v4 (2026-12-14): zero-height real buildings are kept (buildingSliver), so cached v3 tiles that dropped them rebuild.
     if (id.layer == 3) key += ":buildings-v6-own-colours";   // v6 (2026-12-25): own colour and material slot per corner; v5: LDMK extension (ch147 landmarks)
     if (id.layer == 4) key += ":poi-points-v1";
     if (id.layer == 5) key += ":geolines-v1";
-    if (id.layer == 6) key += ":droads-v2";   // style-66 roads + heights + distance along the line (v2) + labels (kind 6)
+    if (id.layer == 6) key += ":droads-v3";   // style-66 roads + heights + distance along the line (v2) + labels (kind 6), signs joined (v3)
     char name[128];
     std::snprintf(name, sizeof name, "/%s-%d-%u-%u-%016llx.imc", layerName(id.layer), id.key.z, id.key.x, id.key.y,
                   static_cast<unsigned long long>(fnv1a(key)));
@@ -1724,9 +1724,9 @@ Cover tileCoverage(const TileId& id,const CameraState& cam,const std::vector<VkR
 // Purpose: data tiles for the globe. The 512-unit data tile is the parent of each 256-unit selector tile
 // (GLOBE_SPEC 20:45 answer 2); selector order (centre first) is kept and duplicates dropped.
 // Invocation: planned frames in globe mode. Verification: globe_check selection gate + "globe mode" log line.
-std::vector<TileKey> globeDataTiles(const globe::View& view) {
+std::vector<TileKey> globeDataTiles(const globe::View& view, double ground) {
     std::vector<TileKey> out;
-    for (const auto& k : globe::selectTiles(view, 25)) {
+    for (const auto& k : globe::selectTiles(view, 25, ground)) {
         const TileKey p = k.z > 0 ? k.parent() : k;
         if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
     }
@@ -2484,7 +2484,7 @@ void renderLoop() {
             else {std::lock_guard<std::mutex> lock(mutex);if(frameGeneration==surfaceGeneration&&!goneRequested)completeSurfaceRedrawLocked(frameRedrawTicket,"presented");}
             continue;
         }
-        const auto data = globeOn ? globeDataTiles(globeView) : dataTiles(cam);
+        const auto data = globeOn ? globeDataTiles(globeView, camera.groundMetres()) : dataTiles(cam);
         std::shared_ptr<const apple::Manifest> svc;
         std::uint64_t revision;
         { std::lock_guard<std::mutex> l(mutex); svc = service; revision = serviceRevision; }
@@ -2994,12 +2994,12 @@ void renderLoop() {
                         }
                     }
                     if (onGpu) {
-                        const int labelZoom=std::clamp(int(std::floor(cam.zoom + cam.zoomShift)),0,23);
+                        const int textZoom=styleZoom(cam.zoom + cam.zoomShift);
                         const int textLook=targetKey/kLookKeys==kLookTransit?kLookTransit:kLookBrowse;   // navigation keeps the names as they are
                         if (auto owner = renderer->styleOf(id); owner && !owner->labels.empty() &&
-                            (!owner->text||owner->text->look!=textLook||!(owner->text->preparedZooms&(std::uint32_t{1}<<labelZoom))) &&
+                            (!owner->text||owner->text->look!=textLook||!(owner->text->preparedZooms&(std::uint32_t{1}<<textZoom))) &&
                             !owner->textFailed && textPending.insert(owner.get()).second) {
-                            textJobs.push_back({id, Work::Text, labelZoom + textLook * kLookKeys, owner, owner->text});
+                            textJobs.push_back({id, Work::Text, textZoom + textLook * kLookKeys, owner, owner->text});
                             queued = true;
                         }
                         // On screen: only its colours/widths for a new style zoom may be missing - restyle, never rebuild.
@@ -3191,7 +3191,7 @@ void renderLoop() {
                 const double cs = std::cos(cam.bearing), sn = std::sin(cam.bearing);
                 std::size_t white = 0;
                 std::vector<transit::Taken> taken;
-                for (const auto& d : transit::dots(tiles, cam.zoom + cam.zoomShift, targetZoom, cam.pixelsPerWorld(), density, taken)) {
+                for (const auto& d : transit::dots(tiles, labelZoom(cam.zoom + cam.zoomShift), targetZoom, cam.pixelsPerWorld(), density, taken)) {
                     const auto& m = *d.mark;
                     const auto [at, fresh] = dotImages.try_emplace({std::uint32_t(d.size) * 2 + m.white, m.argb, std::uint32_t(std::lround(m.length * 4)), std::uint32_t(std::lround(density * 100))}, dotImage);
                     auto& image = dotSizes[at->second];
@@ -3211,7 +3211,7 @@ void renderLoop() {
                     white += m.white;
                 }
                 const std::size_t dotCount = mapPins.size();
-                for (const auto& b : transit::badges(tiles, cam.zoom + cam.zoomShift, targetZoom, cam.pixelsPerWorld(), density, cam.bearing, std::move(taken))) {
+                for (const auto& b : transit::badges(tiles, labelZoom(cam.zoom + cam.zoomShift), targetZoom, cam.pixelsPerWorld(), density, cam.bearing, std::move(taken))) {
                     const auto [at, fresh] = badgeImages.try_emplace(b.picture, dotImage);
                     if (fresh) renderer->markImage(dotImage++, b.picture->w, b.picture->h, b.picture->rgba);
                     MarkPinState p;
@@ -3238,7 +3238,7 @@ void renderLoop() {
                 std::set<TileId> seen;
                 std::vector<Found> found;
                 const float density = float(cam.density);
-                const double zoom = cam.zoom + cam.zoomShift;
+                const double zoom = labelZoom(cam.zoom + cam.zoomShift);
                 const auto label = std::size_t(std::clamp(int(std::floor(zoom)), 0, 23));
                 for (const auto& item : fallback) if (item.id.layer == kTrafficLayer && seen.insert(item.id).second)
                     if (auto owner = renderer->styleOf(item.id); owner && !owner->incidents.empty()) {

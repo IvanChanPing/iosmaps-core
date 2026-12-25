@@ -25,7 +25,7 @@ TileMesh build(const std::vector<std::uint8_t>& tile, const TileKey& key, std::s
                std::uint64_t selected, const BadgeArt& art, Stats& stats);
 // The batches of a kind-8 mesh at a style zoom: outlines first, then the lines, higher groups (Apple PID 104) on top.
 StyledTile style(const MeshStyle& mesh, int zoom);
-// Dots to show from the tiles in view, `key` with each: `zoom` = the map's own zoom, `styleZoom` = that of the lines, pixelsPerWorld and
+// Dots to show from the tiles in view, `key` with each: `zoom` = the zoom of the labels (camera.hpp labelZoom), `styleZoom` = that of the lines, pixelsPerWorld and
 // density of the camera. In drawing order; a station that would touch one of a better rank is left out (OURS: iOS lets all labels compete).
 struct Dot { const StationMark* mark; int size; };
 // `taken` gets the room every shown station needs (world pixels).

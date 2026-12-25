@@ -66,6 +66,7 @@ public:
     // Metres the picture raises the ground in the middle of the screen (3D view, core.cpp raisedAt), once per frame: a finger holds that ground,
     // not the one at sea level below it, so hills and high streets no longer slip while dragging, pinching or turning.
     void setGroundHeight(double metres);
+    double groundMetres() const { std::lock_guard<std::mutex> l(mutex_); return groundHeight_; }
     // MotionEvent: action = getActionMasked(); the arrays hold the pointers that are DOWN after this event (Java leaves out
     // the pointer lifted by ACTION_POINTER_UP; ACTION_UP / ACTION_CANCEL send none). Returns true when the camera moved.
     bool touch(int action, int count, const int* ids, const float* xs, const float* ys);
@@ -132,6 +133,10 @@ private:
 };
 
 int selectorLevel(double zoom);                      // clamp(ceil(Z - 0.99), 1, 25), bias 0
+// Labels (names, businesses, station dots, incidents) use the same zoom with its fraction: iOS LabelManager::layout 0x1b65083e8 takes the whole
+// part of the camera zoom, and roadMetricsForZ 0x1b6a37994 takes the world as 768 x 2^z points = our zoom z + 1 .. z + 2. Proven on three iPhone
+// pictures of New York (2026-12-25): at our zoom 9.0 and 9.4 no name with first zoom 9, at 10.0 39 of them; text sizes are those of zoom - 1.
+inline double labelZoom(double zoom) { return zoom - 1.0; }
 int styleZoom(double zoom);                          // floor(Z - 1) clamped 0..23 (slice 3a: integer; iOS uses 1/8 steps)
 std::vector<TileKey> dataTiles(const CameraState&);  // level selectorLevel-1, covering the view, centre-first
 // Tile (z,x,y) -> clip transform for map.vert: clip = tilePos * scale + offset (tile y up, clip y down). Doubles inside.

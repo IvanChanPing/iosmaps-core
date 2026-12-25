@@ -100,7 +100,17 @@ int main() {
         require(spot.away < 1 && roadLetters(piece, cuts, 1.2f, next, spot.fraction), "the kept place is not on the new piece");
         const auto& is = next[next.size() / 2];
         require(std::hypot(is.x - was.x, is.y - was.y) < 25, "the name moved when the tiles changed");
-        std::cout << "street names: stay on the street, turn with it, keep their place over a tile change\n";
+        // Close up a street is far longer than the screen: its name must have places all along it, the middle first (Apple's order).
+        std::vector<float> spots;
+        roadSpots(1000, 100, kNameRepeat, kNameEdge, spots);
+        require(spots.size() == 3 && spots[0] == .5f && std::abs(spots[1] - .06f) < 1e-4f && std::abs(spots[2] - .94f) < 1e-4f, "places of a street for two names");
+        roadSpots(3300, 100, kNameRepeat, kNameEdge, spots);
+        require(spots.size() == 9 && spots[0] == .5f && spots[3] == .25f && spots[4] == .75f && spots[5] == .125f && spots[8] == .875f, "places of a long street");
+        roadSpots(200, 100, kNameRepeat, kNameEdge, spots);
+        require(spots == std::vector<float>({.5f}), "places of a short street");
+        for (float length = 800; length < 9000; length += 37) { roadSpots(length, 90, kNameRepeat, kNameEdge, spots); std::sort(spots.begin(), spots.end());
+            float last = 0; for (const float s : spots) { require((s - last) * length < 792, "a stretch of street longer than the screen has no place for its name"); last = s; } }
+        std::cout << "street names: stay on the street, turn with it, keep their place over a tile change, have places all along a long street\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

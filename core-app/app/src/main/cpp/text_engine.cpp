@@ -239,16 +239,19 @@ std::shared_ptr<const Word> signWord(std::uint32_t system,int size){
 // townDot — small black-and-white dot (solid) or ring on a town. town-dots.webp: cells of 30 pixels, 3 per point, picture in the middle: rings of
 // icon size 2..8, then solid dots of size 1..4. Cut from Apple's Default_Icons @3x (SettlementDot-Ring-City 101523, SettlementDot-Solid-City 101524;
 // the CapitalCity pictures are the same ones) by tools-notes/match/dotsheet.py. Size = 4 + the step of PID189, as for the traffic icons.
-std::shared_ptr<const Word> townDot(const std::string& name,std::uint32_t step){
+// grey: the dot while a place is open. Its black part measured on an iPhone picture, (165,164,160).
+std::shared_ptr<const Word> townDot(const std::string& name,std::uint32_t step,bool grey=false){
     const bool ring=name.rfind("SettlementDot-Ring",0)==0;if(!ring&&name.rfind("SettlementDot-Solid",0)!=0)return {};
     constexpr int kSteps[]={-1,2,-2,3,-3,4,5,1,-4},kRing[]={12,15,18,21,24,27,30},kSolid[]={9,12,14,14};
     const int wanted=4+(step>=1&&step<=9?kSteps[step-1]:0),size=ring?std::clamp(wanted,2,8):std::clamp(wanted,1,4);
     const int cell=ring?size-2:6+size,pixels=ring?kRing[size-2]:kSolid[size-1];
-    bool made=false;const auto key="town:"+std::to_string(cell);
+    bool made=false;const auto key=(grey?"town-grey:":"town:")+std::to_string(cell);
     return artworkImages.get(key,[&]()->std::shared_ptr<const Word>{
         auto out=std::make_shared<Word>();out->key=key;out->channels=4;out->raster=3;out->width=out->height=pixels;
         out->advance=out->lineHeight=pixels*2/3.f;
         out->pixels=cropArtwork("town-dots.webp",cell*30+(30-pixels)/2,(30-pixels)/2,pixels,pixels);
+        constexpr int kGrey[]={165,164,160};
+        if(grey)for(std::size_t i=0;i+3<out->pixels.size();i+=4)for(int c=0;c<3;++c)out->pixels[i+c]=std::uint8_t(kGrey[c]+(255-kGrey[c])*out->pixels[i+c]/255);
         ++artworkCount;retainedBytes+=out->pixels.size();return out;},made);
 }
 // A badge under a station name, from its picture (premultiplied) to artwork (straight).
@@ -496,7 +499,7 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
                     if(v.has(225))r->allowed[z]=std::uint16_t(v.integer(225));
                     if(mesh.kind==0)for(const auto& [pid,bytes]:v.raw)if(pid==113&&bytes.size()>1){
                         const std::string icon(bytes.begin(),std::find(bytes.begin(),bytes.end(),std::uint8_t(0)));
-                        r->dot[z]=townDot(icon,v.integer(189));float gap=1.75f;v.number(230,gap);r->dotGap[z]=std::isfinite(gap)?std::clamp(gap,0.f,16.f):1.75f;}}
+                        r->dot[z]=townDot(icon,v.integer(189));r->greyDot[z]=townDot(icon,v.integer(189),true);float gap=1.75f;v.number(230,gap);r->dotGap[z]=std::isfinite(gap)?std::clamp(gap,0.f,16.f):1.75f;}}
                 return r;},made);}
         if(source.isShield){
             const auto recipe=shieldRecipe(e,std::to_string(source.shield)+"\n"+source.text);
@@ -548,6 +551,8 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             for(const auto& [key,value]:textAttrs)observed+=(observed.empty()?"":",")+std::to_string(key)+"="+std::to_string(value);
             diag::log("text style miss tile=%s kind=%u type=%u attrs=%s",tileId.c_str(),unsigned(mesh.kind),source.type,observed.c_str());}
         dest.looks=looks(e,*mesh.sheet,dest.resolvedStyle,textAttrs,source.point?(source.type?source.type:3):0,source.rank,mesh.kind);
+        if(source.point&&mesh.kind==0){auto grey=textAttrs;bool known=false;for(auto& kv:grey)if(kv.first==65605){kv.second=0;known=true;}
+            if(const int s=known?mesh.sheet->match(grey):-1;s>=0)dest.muted=looks(e,*mesh.sheet,s,grey,source.type?source.type:3,source.rank,mesh.kind);}
         // Purpose: demand optical variants by camera row, retaining already visited shapes by shared ownership.
         // Invocation: optional label worker; Contract: no render-thread shaping or speculative future rows.
         // Verification: preparedZooms admission plus existing source appearance/optical contracts.

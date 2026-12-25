@@ -255,8 +255,19 @@ void stitchLabels(TileMesh& m,MeshStyle& st) {
         label.path=found->second;labels.push_back(std::move(label));
     };
     std::map<std::pair<std::string,std::uint32_t>,std::vector<std::size_t>> groups;
+    std::map<std::pair<std::uint32_t,std::uint32_t>,std::vector<std::size_t>> onPath;std::map<std::size_t,std::vector<std::size_t>> signs;
     for(std::size_t i=0;i<st.labels.size();++i){const auto& label=st.labels[i];
-        if(label.point||label.isShield)retain(label,{{label.path.start,label.path.count,false}});else groups[{label.text,label.language}].push_back(i);}
+        if(label.point)retain(label,{{label.path.start,label.path.count,false}});
+        else if(label.isShield)onPath[{label.path.start,label.path.count}].push_back(i);
+        else groups[{label.text,label.language}].push_back(i);}
+    // Road signs: Apple's label of a road carries the signs of ALL its routes (UniLineLabelFeature::newShieldPart 0x1b68ed65c), so pieces are joined
+    // where the whole set is the same, and the signs of one line end up next to each other with one path (label_gpu.cpp SignPlan).
+    for(auto& [path,ids]:onPath){const auto name=[&](std::size_t i){return std::to_string(st.labels[i].shield)+"="+st.labels[i].text;};
+        std::sort(ids.begin(),ids.end(),[&](std::size_t a,std::size_t b){return name(a)<name(b);});
+        ids.erase(std::unique(ids.begin(),ids.end(),[&](std::size_t a,std::size_t b){return name(a)==name(b);}),ids.end());
+        const auto& first=st.labels[ids.front()];
+        std::string key="\x01"+std::to_string(first.attrs)+":"+std::to_string(first.minZoom);for(const auto i:ids)key+="\n"+name(i);
+        groups[{key,0}].push_back(ids.front());signs[ids.front()]=ids;}
     for(const auto& group:groups){const auto& ids=group.second;const auto n=ids.size();
         std::vector<int> links(n*2,-1),cluster(n*2);std::vector<LabelPoint> ends;
         auto endpoint=[&](std::size_t e){const auto r=st.labels[ids[e/2]].path;return old[r.start+((e&1)?r.count-1:0)];};
@@ -276,7 +287,8 @@ void stitchLabels(TileMesh& m,MeshStyle& st) {
             if(end<0)continue;Descriptor descriptor;const auto owner=ids[std::size_t(end)/2];
             for(unsigned walked=0;end>=0&&!used[std::size_t(end)/2]&&walked<1000;++walked){const auto piece=std::size_t(end)/2;const bool reverse=(end&1)!=0;used[piece]=true;
                 const auto r=st.labels[ids[piece]].path;descriptor.emplace_back(r.start,r.count,reverse);end=links[piece*2+(reverse?0:1)];}
-            retain(st.labels[owner],descriptor);
+            if(const auto all=signs.find(owner);all!=signs.end())for(const auto i:all->second)retain(st.labels[i],descriptor);
+            else retain(st.labels[owner],descriptor);
         }
     }
     st.labels=std::move(labels);

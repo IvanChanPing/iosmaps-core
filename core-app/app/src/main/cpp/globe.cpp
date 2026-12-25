@@ -74,7 +74,7 @@ struct Frame {
     }
     V world(V q) const { return origin + axes[0]*q[0] + axes[1]*q[1] + axes[2]*q[2]; }
 
-    Frame(const TileKey& tile, double top) {
+    Frame(const TileKey& tile, double top, double bottom = 0) {
         n = std::ldexp(1.0, tile.z);
         west = tile.x/n;
         south = (n-1-tile.y)/n;
@@ -87,13 +87,13 @@ struct Frame {
             const double phi = latitude(south+0.5*j/n);
             for (int i = 0; i < 3; ++i) {
                 const double lambda = longitude(west+0.5*i/n);
-                for (double h : {0.0, top}) {
+                for (double h : {bottom, top}) {
                     const V p = local(ecef(phi, lambda, h));
                     for (int k = 0; k < 3; ++k) {
                         lo[k] = std::min(lo[k], p[k]);
                         hi[k] = std::max(hi[k], p[k]);
                     }
-                    if (top == 0) break; // duplicate sample
+                    if (top == bottom) break; // duplicate sample
                 }
             }
         }
@@ -401,7 +401,7 @@ void upClip(const TileKey& tile, const View& v, double out[4]) {
     for (int row = 0; row < 4; ++row) out[row] = rowDot(v.viewProj, row, f.axes[2]);
 }
 
-std::vector<TileKey> selectTiles(const View& v, int maxLevel) {
+std::vector<TileKey> selectTiles(const View& v, int maxLevel, double ground) {
     std::vector<TileKey> tiles;
     if (!(v.distanceM > 0 && v.heightPx > 0 && v.density > 0)) return tiles;
     const V target = read3(v.target);
@@ -424,7 +424,9 @@ std::vector<TileKey> selectTiles(const View& v, int maxLevel) {
     enqueue(std::uint32_t(x*n), std::uint32_t(y*n));
     for (std::size_t next = 0; next < queue.size(); ++next) {
         const TileKey tile = queue[next];
-        if (!Frame(tile, 300).admitted(v, z)) continue;
+        // iOS GlobeTileSelector 0x1b660665c: from the ground under the middle of the screen to 300 m above it. OURS: from sea level when that is
+        // lower, because iOS then takes the known heights of the tile itself (elevationBoundsForTile 0x1b6b83af0), which are not known here.
+        if (!Frame(tile, std::max(ground, 0.0) + 300, std::min(ground, 0.0)).admitted(v, z)) continue;
         tiles.push_back(tile);
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx)
