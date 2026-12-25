@@ -42,6 +42,7 @@ struct Sky {
     bool atmosphere = false, stars = false;
     float atmosphereMvp[16]{}, starsMvp[16]{};
     float outerRadius = 0, horizonDistance = 1, innerRadius = 6356752.5f, colorMidPoint = 1, starFade = 0;
+    float ringFromWorld[9]{};   // rows: turns an Earth direction into the frame of the ring (x, y in its plane), for the sun
 };
 Sky sky(const View&);
 // GlobeStars vertices from VectorKit's sky/stars.bin (N x {angle A, angle B, magnitude} float32, radians): xyz on a

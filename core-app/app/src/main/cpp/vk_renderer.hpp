@@ -23,6 +23,7 @@
 #include <android/native_window.h>
 #include <volk.h>
 #include <chrono>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <set>
@@ -89,6 +90,8 @@ public:
     bool uploadSatellite(const TileKey& key, const satellite::Image& image, std::string& error) {
         return satellite_ && satellite_->upload(key, image.width, image.height, image.rgba.data(), frameNumber_, error);
     }
+    // Camera height above the ground in metres on the globe, as of the last picture (below zero = no globe picture yet).
+    double globeAltitude() const { return std::sqrt(globeView_.eye[0] * globeView_.eye[0] + globeView_.eye[1] * globeView_.eye[1] + globeView_.eye[2] * globeView_.eye[2]) - 6378137.0; }
     std::size_t satelliteTiles() const { return satellite_ ? satellite_->count() : 0; }
     // App pins / route lines (marks_gpu.hpp, map API for the REA screens): core sets the frame's marks (map-surface pixels,
     // projected with the same camera) before drawTiles; a fade-only frame keeps the last ones (same camera).
@@ -329,6 +332,7 @@ private:
     std::vector<FlyDraw> flyDraws_;
     int flyPending_ = 0, flySorts_ = 0;                // last frame: splat tiles waiting for a re-sort / re-sorts done
     SatFades<SatPlan> satellitePlan_;
+    bool nightShown_ = false;   // last logged state of the night side
     bool satelliteOn_ = false;
     std::vector<VkLandmarks::Key> landmarkMissing_;   // keys placed this frame without a resident model
     std::vector<std::pair<std::uint64_t, std::uint64_t>> treeKeys_;   // step 5: (model, map) groups of one tile, reused

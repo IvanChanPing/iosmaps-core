@@ -11,6 +11,7 @@ namespace iosmaps::core {
 template<class Plan> class SatFades {   // Plan has geom (the square) and tex (the photo in it)
 public:
     static constexpr float kSeconds = .5f;
+    static constexpr int kFirstPole = 64;      // keys from here on are pole photos (ground::kPoleKeyBase + face), not map squares
     static constexpr std::size_t kMost = 64;   // old photos kept during a fast zoom; the oldest go first
     struct Old { Plan plan; float alpha = 1; };
     void set(std::vector<Plan> plan, std::vector<TileKey> holes) {
@@ -40,7 +41,9 @@ public:
         for (auto o = old_.rbegin(); o != old_.rend(); ++o) f(o->plan, o->alpha);
     }
 private:
-    static bool meet(const TileKey& a, const TileKey& b) { return tileContains(a, b) || tileContains(b, a); }
+    static bool meet(const TileKey& a, const TileKey& b) {
+        return a.z >= kFirstPole || b.z >= kFirstPole ? a == b : tileContains(a, b) || tileContains(b, a);
+    }
     static bool covers(const std::vector<TileKey>& holes, const TileKey& k) {
         return std::any_of(holes.begin(), holes.end(), [&](const TileKey& h) { return meet(h, k); });
     }

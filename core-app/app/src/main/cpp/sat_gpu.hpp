@@ -13,7 +13,8 @@
 namespace iosmaps::core {
 class VkSatellite {
 public:
-    struct Draw { TileKey tex; float crop[4]; float transform[4]; std::uint32_t record = 0; bool globe = false; float alpha = 1; };
+    struct Draw { TileKey tex; float crop[4]; float transform[4]; std::uint32_t record = 0; bool globe = false; float alpha = 1; int face = 0;   // face 2 / 5 = pole photo
+                  float dark = 0, sun[3] = {}; TileKey night{}; bool lights = false; };   // dark = strength of the night side, sun = direction to it in the axes of the record; night = its city light photo, if there
     VkSatellite(VkDevice device, VkPhysicalDevice physical, VkQueue queue, std::uint32_t queueFamily);
     ~VkSatellite();
     VkSatellite(const VkSatellite&) = delete;
@@ -45,7 +46,7 @@ private:
     VkCommandPool uploadPool_ = VK_NULL_HANDLE;
     VkFence uploadFence_ = VK_NULL_HANDLE;
     VkBuffer mesh_ = VK_NULL_HANDLE; VkDeviceMemory meshMemory_ = VK_NULL_HANDLE; VkDeviceSize indexOffset_ = 0; std::uint32_t indexCount_ = 0;
-    static constexpr std::uint32_t kMaxTiles = 96;   // OURS: descriptor sets in the pool (evict keeps fewer)
+    static constexpr std::uint32_t kMaxTiles = 160;   // OURS: descriptor sets in the pool (evict keeps fewer)
     std::map<TileKey, Tile> tiles_;
     std::vector<Tile> retired_;
     std::size_t bytes_ = 0;

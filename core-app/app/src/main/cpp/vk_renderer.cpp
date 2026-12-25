@@ -2,6 +2,7 @@
 #include "vk_renderer.hpp"
 #include "fade_pass.hpp"
 #include "diag.hpp"
+#include "night.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1396,6 +1397,15 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // Items 11/12: below the atmosphere height (150 km, globe::sky inside) a tilted camera sees the sky above the horizon;
     // OURS: plain style horizon colour there (iOS's sky band, md::GlobeSkyRenderLayer inside branch, is not drawn yet).
     if (globeOn_) { bg[0] = bg[1] = bg[2] = 0.f; bg[3] = 1.f; if (!globe::sky(globeView_).atmosphere) colorOf(skyHorizonArgb_, bg); }
+    // Satellite from far away: the real sun and how much of the night side shows (navcam/src/sun.rs).
+    double sun[3]{};
+    const float night = satelliteOn_ && globeOn_ ? float(satellite_night_strength(globeAltitude())) : 0.f;
+    if (night > 0) satellite_sun_direction(std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(), sun);
+    if ((night > 0) != nightShown_) {
+        nightShown_ = night > 0;
+        diag::log("satellite night %s altitude=%.0f km sun above %.1f N %.1f E", nightShown_ ? "on" : "off", globeAltitude() / 1000,
+                  std::asin(sun[2]) * 57.29577951, std::atan2(sun[1], sun[0]) * 57.29577951);
+    }
     std::memcpy(clears[0].color.float32, bg, sizeof bg);
     clears[1].depthStencil = {1.f, 0};
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -1432,8 +1442,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 SkyAtmoPush ap{};
                 std::copy(skyNow.atmosphereMvp, skyNow.atmosphereMvp + 16, ap.mvp);
                 ap.radii[0] = skyNow.outerRadius; ap.radii[1] = skyNow.horizonDistance;
-                ap.radii[2] = skyNow.innerRadius; ap.radii[3] = skyNow.colorMidPoint;
+                ap.radii[2] = night; ap.radii[3] = skyNow.colorMidPoint;
                 colorOf(skyHorizonArgb_, ap.horizon); colorOf(skyMidArgb_, ap.mid);
+                const auto inRing = [&](int row) { const float* m = skyNow.ringFromWorld + 3 * row; return float(m[0] * sun[0] + m[1] * sun[1] + m[2] * sun[2]); };
+                ap.horizon[3] = inRing(0); ap.mid[3] = inRing(1);
                 std::copy(push.rotation, push.rotation + 4, ap.rotation);
                 vkCmdSetScissor(f.cmd, 0, 1, &full);
                 vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyAtmoPipe_);
@@ -1577,6 +1589,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // of the map draws; on the globe / perspective camera each tile bends with its own record (after map + ground ones).
         if (satelliteOn_ && satellite_) {
             std::vector<VkSatellite::Draw> sd;
+            static_assert(SatFades<SatPlan>::kFirstPole == ground::kPoleKeyBase);
             satellitePlan_.each([&](const SatPlan& p, float alpha) {
                 if (!satellite_->has(p.tex)) return;
                 VkSatellite::Draw d{};
@@ -1585,10 +1598,24 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if (globeOn_) {
                     const std::size_t index = live.size() + groundDraw_.size() + sd.size();
                     if (index >= kGlobeRecords) return;
-                    const globe::TileRecord record = globe::tileRecord(p.geom, globeView_);
+                    // Pole photo (style 91): cube cell on the whole ellipsoid (sat.vert face branch), so its record is Earth's own box.
+                    const int face = p.geom.z >= ground::kPoleKeyBase ? p.geom.z - ground::kPoleKeyBase : 0;
+                    constexpr double kCentre[3] = {0, 0, 0}, kEarth[3] = {6378137.0, 6378137.0, 6356752.314245179};
+                    const globe::TileRecord record = face ? globe::boxRecord(kCentre, kEarth, globeView_) : globe::tileRecord(p.geom, globeView_);
                     std::memcpy(globeBytes + kGlobeHeaderBytes + index * sizeof record, &record, sizeof record);
-                    d.record = static_cast<std::uint32_t>(index); d.globe = true;
-                } else tileTransform(camera_, p.geom, d.transform);
+                    d.record = static_cast<std::uint32_t>(index); d.globe = true; d.face = face;
+                    if (face) {   // cell -> cube-face coordinate: st = position * xy + zw, 16 cells a side at zoom 4
+                        d.transform[0] = d.transform[1] = 1.f / 16.f;
+                        d.transform[2] = float(p.geom.x) / 16.f; d.transform[3] = float(p.geom.y) / 16.f;
+                    }
+                } else if (p.geom.z >= ground::kPoleKeyBase) return;   // never planned flat
+                else tileTransform(camera_, p.geom, d.transform);
+                if (d.globe) {
+                    d.night = {satellite::kNightKeyBase + p.tex.z, p.tex.x, p.tex.y};
+                    d.lights = !d.face && satellite_->has(d.night);
+                    if (d.face) for (int i = 0; i < 3; ++i) d.sun[i] = float(sun[i]); else globe::lightInTile(p.geom, sun, d.sun);
+                    d.dark = night;   // OURS: dark at once, the lights when they arrive, so turning the Earth never flashes a day square on the night side
+                }
                 sd.push_back(d);
             });
             vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, satellite_->layout(), 0, 1, &globeFrames_[frame_].set, 0, nullptr);

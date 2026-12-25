@@ -269,7 +269,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
     m.stylesheetUrl = check.endpoint;
 
     bool haveBase = false, haveRoads = false, haveDetail = false, haveBuildings = false, havePois = false, havePoisV1 = false;
-    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false, haveSatellite = false, haveCoverage = false, haveSkeleton = false, haveTraffic = false, haveTransit = false;
+    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false, haveSatellite = false, haveCoverage = false, haveSkeleton = false, haveTraffic = false, haveTransit = false, haveSatPoles = false, haveSatNight = false;
     m.token = token;
     Tileset poisV1;
     for (const Field& field : records) {
@@ -296,6 +296,8 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
         else if (!haveSkeleton && rec.style == 22) { m.skeleton = tilesetFrom(rec, 22, token); haveSkeleton = true; }
         else if (!haveTraffic && rec.style == 12) { m.traffic = tilesetFrom(rec, 12, token); haveTraffic = true; }
         else if (!haveTransit && rec.style == 37) { m.transit = tilesetFrom(rec, 37, token); haveTransit = true; }
+        else if (!haveSatPoles && rec.style == 91) { m.satellitePoles = tilesetFrom(rec, 91, token); haveSatPoles = true; }
+        else if (!haveSatNight && rec.style == 33) { m.satelliteNight = tilesetFrom(rec, 33, token); haveSatNight = true; }
     }
     if (!havePois && havePoisV1) m.pois = poisV1;
     if (!haveBase) throw ServiceError("manifest: no style-1 base tileset");
@@ -371,10 +373,8 @@ static Request signedAssetRequest(const Tileset& set, const std::string& token, 
 Request materialRequest(const Manifest& m, std::uint64_t id) { return signedAssetRequest(m.materials, m.token, 60, id); }
 Request modelRequest(const Manifest& m, std::uint64_t id) { return signedAssetRequest(m.models, m.token, 59, id); }
 
-Request satelliteRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_t y) {
-    if (m.satellite.endpoint.empty() || m.satellite.version.empty() || m.token.empty()) throw ServiceError("manifest: no style-7 satellite tileset");
-    const std::string url = m.satellite.endpoint + "?style=7&size=2&scale=1&v=" + m.satellite.version + "&z=" + std::to_string(z) +
-                            "&x=" + std::to_string(x) + "&y=" + std::to_string(y);
+// The photo address with its CDN accessKey (styles 7, 33 and 91).
+static Request signedPhotoRequest(const Manifest& m, const std::string& url) {
     const auto scheme = url.find("://");
     const auto slash = scheme == std::string::npos ? std::string::npos : url.find('/', scheme + 3);
     if (slash == std::string::npos) throw ServiceError("manifest: satellite URL without path");
@@ -410,6 +410,24 @@ Request satelliteRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_
     Request r;
     r.url = url + "&accessKey=" + encoded;
     return r;
+}
+
+Request satelliteRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_t y) {
+    if (m.satellite.endpoint.empty() || m.satellite.version.empty() || m.token.empty()) throw ServiceError("manifest: no style-7 satellite tileset");
+    return signedPhotoRequest(m, m.satellite.endpoint + "?style=7&size=2&scale=1&v=" + m.satellite.version + "&z=" + std::to_string(z) +
+                                 "&x=" + std::to_string(x) + "&y=" + std::to_string(y));
+}
+
+Request satellitePoleRequest(const Manifest& m, int face, int z, std::uint32_t x, std::uint32_t y) {
+    if (m.satellitePoles.endpoint.empty() || m.satellitePoles.version.empty() || m.token.empty()) throw ServiceError("manifest: no style-91 pole photos");
+    return signedPhotoRequest(m, m.satellitePoles.endpoint + "?style=91&size=2&scale=0&v=" + m.satellitePoles.version + "&z=" + std::to_string(z) +
+                                 "&x=" + std::to_string(x) + "&y=" + std::to_string(y) + "&f=" + std::to_string(face));
+}
+
+Request satelliteNightRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_t y) {
+    if (m.satelliteNight.endpoint.empty() || m.satelliteNight.version.empty() || m.token.empty()) throw ServiceError("manifest: no style-33 city lights");
+    return signedPhotoRequest(m, m.satelliteNight.endpoint + "?style=33&size=2&scale=0&v=" + m.satelliteNight.version + "&z=" + std::to_string(z) +
+                                 "&x=" + std::to_string(x) + "&y=" + std::to_string(y));
 }
 
 // Same steps as TiledGEOResourceFetcher::resourceTileForTile (JOURNAL "SLICE 3 FACTS"): min/max level = over all entries;

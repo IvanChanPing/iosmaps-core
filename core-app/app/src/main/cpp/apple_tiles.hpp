@@ -59,6 +59,11 @@ struct Manifest {
     // Optional style 7 (Satellite imagery, scale 1, size 2: gspe11 /tile, JPEG 512 x 512 or 4-byte EMPTY), signed with the
     // CDN accessKey in the URL (old test app NativeTileClient.fetchSatellite + AppleFlyoverSource.Cdn.sign, phone-confirmed).
     Tileset satellite;
+    // Optional style 91 (RASTER_SATELLITE_POLAR, scale 0, size 2, zoom 1-4): satellite photos of the poles beyond the Mercator
+    // edge, cube cells of face 2 (north) / 5 (south) like style 79; iOS PolarFlyoverLayerDataSource (map-layers/LAYERS.md).
+    Tileset satellitePoles;
+    // Optional style 33 (RASTER_SATELLITE_NIGHT, scale 0, size 2, zoom 1-7, 512 x 512): city lights, only the red part is used (sat.frag).
+    Tileset satelliteNight;
     // Optional style 61 (DVem regional detail coverage, zoom 7 only, detail_coverage.hpp): bit1 decides DaVinci (3D city)
     // mode like iOS (item 4, 2026-12-21). Absent = the older tile-presence rule in core.cpp daVinciRoads.
     Tileset detailCoverage;
@@ -88,6 +93,10 @@ Request modelRequest(const Manifest& m, std::uint64_t id);   // style-59 DVas mo
 // <base>?style=7&size=2&scale=1&v=<ver>&z=&x=&y=&accessKey=<expiry>_<nonce>_<b64(AES-256-CBC(SHA256(salt+token+nonce), iv 0,
 // path?query + expiry + nonce))>, no Maps-* headers. Throws when style 7 is absent.
 Request satelliteRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_t y);
+// One style-91 pole photo: satelliteRequest's signed form with "&f=<face>" (2 north, 5 south; other faces answer HTTP 400).
+Request satellitePoleRequest(const Manifest& m, int face, int z, std::uint32_t x, std::uint32_t y);
+// One style-33 city light photo, satelliteRequest's signed form.
+Request satelliteNightRequest(const Manifest& m, int z, std::uint32_t x, std::uint32_t y);
 // One style-79 cap cell: tileRequest's form with "&f=<face>" appended to Maps-Tile-Style, z = 3.
 Request poleRequest(const Tileset& set, int face, int x, int y);
 }  // namespace iosmaps::core::apple
