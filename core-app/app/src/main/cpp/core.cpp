@@ -418,7 +418,7 @@ bool sameContent(const apple::Manifest& a, const apple::Manifest& b) {
     const auto same = [](const apple::Tileset& x, const apple::Tileset& y) {
         return x.style == y.style && x.version == y.version && x.endpoint == y.endpoint && x.query == y.query;
     };
-    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && same(a.skeleton,b.skeleton) && same(a.satellite,b.satellite) && same(a.satellitePoles,b.satellitePoles) && a.stylesheetSha1 == b.stylesheetSha1;
+    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && same(a.skeleton,b.skeleton) && same(a.satellite,b.satellite) && same(a.satellitePoles,b.satellitePoles) && same(a.satelliteNight,b.satelliteNight) && a.stylesheetSha1 == b.stylesheetSha1;
 }
 
 // Fetches the manifest (and the stylesheet when its digest changed) and publishes them; load thread only.
@@ -526,7 +526,7 @@ void dropReplacedFiles() {
         if (!svc || std::strtoull(svc->base.version.c_str(), nullptr, 10) < newestStreet) return;
     }
     const std::map<std::string, std::string> versions{
-        {"sat", svc->satellite.version}, {"satp", svc->satellitePoles.version}, {"ground", svc->detail.version}, {"pole", svc->poles.version},
+        {"sat", svc->satellite.version}, {"satp", svc->satellitePoles.version}, {"satn", svc->satelliteNight.version}, {"ground", svc->detail.version}, {"pole", svc->poles.version},
         {"dvmt", svc->materials.version}, {"lmodel", svc->models.version}, {"dvem", svc->detailCoverage.version}};
     const auto isCurrentBuilt = [&](const std::string& layer, int z, std::uint32_t x, std::uint32_t y, const std::string& name) {
         for (std::uint8_t i = 0; i < kMeshLayers; ++i) {
@@ -2129,16 +2129,19 @@ void satelliteWorker() {
             std::lock_guard<std::mutex> l(mutex);
             return std::find(satWanted.begin(), satWanted.end(), key) != satWanted.end();
         };
-        const int face = key.z >= ground::kPoleKeyBase ? key.z - ground::kPoleKeyBase : 0;   // 2 / 5 = a pole photo, 0 = style 7
+        const bool night = key.z >= satellite::kNightKeyBase;   // city lights (style 33) of the map square key.z - kNightKeyBase
+        const int face = !night && key.z >= ground::kPoleKeyBase ? key.z - ground::kPoleKeyBase : 0;   // 2 / 5 = a pole photo, 0 = style 7
         try {
             char name[160];
             if (face) std::snprintf(name, sizeof name, "/satp-%s-%d-%u-%u.bin", svc->satellitePoles.version.c_str(), face, key.x, key.y);
+            else if (night) std::snprintf(name, sizeof name, "/satn-%s-%d-%u-%u.bin", svc->satelliteNight.version.c_str(), key.z - satellite::kNightKeyBase, key.x, key.y);
             else std::snprintf(name, sizeof name, "/sat-%s-%d-%u-%u.bin", svc->satellite.version.c_str(), key.z, key.x, key.y);
             const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
             std::vector<std::uint8_t> raw = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
             const bool fromDisk = !raw.empty();
             if (raw.empty()) {
                 const auto request = face ? apple::satellitePoleRequest(*svc, face, kSatPoleZoom, key.x, key.y)
+                                   : night ? apple::satelliteNightRequest(*svc, key.z - satellite::kNightKeyBase, key.x, key.y)
                                           : apple::satelliteRequest(*svc, key.z, key.x, key.y);
                 char what[64]; std::snprintf(what, sizeof what, "satellite %d/%u/%u", key.z, key.x, key.y);
                 auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, [&] { return !wanted(); });
@@ -2674,6 +2677,15 @@ void renderLoop() {
                         }
                 }
                 plan.insert(plan.begin(), poles.begin(), poles.end());
+            }
+            // City lights for the night side: the same squares as the day photos, asked last and a little before night comes in (7,000 km).
+            if (sat && globeOn && svc && !svc->satelliteNight.endpoint.empty() && renderer->globeAltitude() > 6e6) {
+                std::set<TileKey> asked;
+                for (const auto& p : plan) {
+                    if (p.tex.z > satellite::kNightMaxZoom) continue;   // also skips the pole photos: iOS has only black there (style 95)
+                    const TileKey lights{satellite::kNightKeyBase + p.tex.z, p.tex.x, p.tex.y};
+                    if (!emptyNow.count(lights) && !renderer->hasSatellite(lights) && asked.insert(lights).second) missing.push_back(lights);
+                }
             }
             // Receipt: how much imagery this frame draws (own image or ancestor stand-in) and what is still on its way.
             static std::size_t lastPlan = SIZE_MAX, lastMissing = SIZE_MAX;

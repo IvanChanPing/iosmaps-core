@@ -13,6 +13,8 @@
 #include <vector>
 
 namespace iosmaps::core::satellite {
+// City light photos (style 33) share the satellite containers under TileKey{kNightKeyBase + z, x, y}; map squares stay < 64, poles are 66 / 69.
+constexpr int kNightKeyBase = 128, kNightMaxZoom = 7;
 struct Image { int width = 0, height = 0; std::vector<std::uint8_t> rgba; bool empty = false; };
 // JPEG (any image AImageDecoder reads) -> RGBA8 rows top to bottom; a 4-byte body -> empty = true. Throws on failure.
 // keepAlpha: the picture's own see-through part instead of 255 (road_decal.hpp).

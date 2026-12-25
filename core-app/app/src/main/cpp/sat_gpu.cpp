@@ -6,8 +6,8 @@
 
 namespace iosmaps::core {
 namespace {
-struct SatPush { float transform[4], rotation[4], crop[4], view[4]; };
-static_assert(sizeof(SatPush) == 64, "satellite push block");
+struct SatPush { float transform[4], rotation[4], crop[4], view[4], sun[4]; };
+static_assert(sizeof(SatPush) == 80, "satellite push block");
 std::string vkFail(const char* what, VkResult r) { return std::string(what) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")"; }
 constexpr int kGrid = 17;   // vertices per side
 }  // namespace
@@ -46,10 +46,10 @@ bool VkSatellite::init(VkRenderPass renderPass, VkDescriptorSetLayout records, c
     VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; si.bindingCount = 1; si.pBindings = &b;
     if ((r = vkCreateDescriptorSetLayout(device_, &si, nullptr, &texLayout_)) != VK_SUCCESS) { error = vkFail("sat set layout", r); return false; }
-    const VkDescriptorSetLayout sets[2] = {records, texLayout_};
+    const VkDescriptorSetLayout sets[3] = {records, texLayout_, texLayout_};   // records, the photo, its city lights
     VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SatPush)};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    li.setLayoutCount = 2; li.pSetLayouts = sets; li.pushConstantRangeCount = 1; li.pPushConstantRanges = &range;
+    li.setLayoutCount = 3; li.pSetLayouts = sets; li.pushConstantRangeCount = 1; li.pPushConstantRanges = &range;
     if ((r = vkCreatePipelineLayout(device_, &li, nullptr, &layout_)) != VK_SUCCESS) { error = vkFail("sat pipeline layout", r); return false; }
     struct Modules { VkDevice d; VkShaderModule m[2]{}; ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(d, x, nullptr); } } modules{device_};
     const std::uint32_t* code[2] = {vs, fs}; const std::size_t sizes[2] = {vsBytes, fsBytes};
@@ -219,12 +219,18 @@ std::size_t VkSatellite::draw(VkCommandBuffer cmd, const std::vector<Draw>& draw
             vkCmdBindIndexBuffer(cmd, mesh_, indexOffset_, VK_INDEX_TYPE_UINT16);
             bound = pipe;
         }
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1, &it->second.set, 0, nullptr);
+        const auto night = d.lights ? tiles_.find(d.night) : tiles_.end();
+        const bool lights = night != tiles_.end();
+        if (lights) night->second.lastFrame = frame;
+        const VkDescriptorSet photos[2] = {it->second.set, lights ? night->second.set : it->second.set};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 2, photos, 0, nullptr);
         SatPush p{};
         std::copy(d.transform, d.transform + 4, p.transform);
         std::copy(rotation, rotation + 4, p.rotation);
         std::copy(d.crop, d.crop + 4, p.crop);
-        p.view[0] = float(d.record); p.view[1] = d.face ? float(d.face) : d.globe ? 1.f : 0.f; p.view[2] = obliqueCos; p.view[3] = d.alpha;
+        p.view[0] = float(d.record); p.view[1] = d.face ? float(d.face) : d.globe ? 1.f : 0.f; p.view[2] = d.globe ? (lights ? 1.f : 0.f) : obliqueCos; p.view[3] = d.alpha;
+        std::copy(d.sun, d.sun + 3, p.sun);
+        p.sun[3] = d.dark;
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDrawIndexed(cmd, indexCount_, 1, 0, 0, 0);
         it->second.lastFrame = frame;
