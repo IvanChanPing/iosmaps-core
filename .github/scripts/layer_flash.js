@@ -6,6 +6,8 @@ let rows = new Map();
 let copies = 0;
 let pushes = 0;
 let unmaps = 0;
+let renderStyle = null;
+let updates = [];
 const attached = new Set();
 function ours(address) {
     // Every hook filters the original caller to this app's loaded core module.
@@ -27,10 +29,11 @@ function hook(name, address) {
             if (rows.size >= 128) return;
             const p = args[5];
             const values = [32, 36, 40, 44, 56, 60, 112, 116].map(n => p.add(n).readFloat());
-            const k = values.join(',');
+            const layout = args[1].toString(), caller = this.returnAddress.sub(core.base).toString();
+            const k = layout + ':' + caller + ':' + values.join(',');
             const prior = rows.get(k);
             if (prior) prior.count++;
-            else rows.set(k, {rgba: values.slice(0, 4), halfWidth: values[4], opacity: values[5], extra: values.slice(6), count: 1});
+            else rows.set(k, {layout, caller, rgba: values.slice(0, 4), halfWidth: values[4], opacity: values[5], extra: values.slice(6), count: 1});
         }});
     } else if (name === 'vkCmdCopyBuffer') {
         Interceptor.attach(address, {onEnter() {if (ours(this.returnAddress)) copies++;}});
@@ -41,8 +44,8 @@ function hook(name, address) {
             onEnter() {this.coreFrame = ours(this.returnAddress);},
             onLeave(result) {
                 if (!this.coreFrame) return;
-                send({event: 'present', time: Date.now(), frame: frame++, result: result.toInt32(), copies, unmaps, pushes, rows: Array.from(rows.values())});
-                rows = new Map(); copies = 0; pushes = 0; unmaps = 0;
+                send({event: 'present', time: Date.now(), frame: frame++, result: result.toInt32(), renderStyle, updates, copies, unmaps, pushes, rows: Array.from(rows.values())});
+                rows = new Map(); copies = 0; pushes = 0; unmaps = 0; updates = [];
             }
         });
     } else if (name === 'vkGetDeviceProcAddr' || name === 'vkGetInstanceProcAddr') {
@@ -76,6 +79,23 @@ const observer = Process.attachModuleObserver({onAdded(module) {
         core = module;
         send({event: 'core', name: module.name, base: module.base.toString(), size: module.size});
         Interceptor.attach(module.getExportByName('volkLoadDevice'), {onLeave() {bindDevice();}});
+        // Actual build186 exported C++ methods: reference/pointer arguments keep
+        // their platform ABI. drawTiles(this, items&, int styleZoom, ...), and
+        // TileId begins with uint8_t layer. No object offsets or return rewriting.
+        // Retain original call-site/layout identities to distinguish other 128B
+        // shader blocks from the map's Push structure during frame inspection.
+        for (const entry of module.enumerateExports()) {
+            if (entry.name.startsWith('_ZN7iosmaps4core10VkRenderer9drawTiles')) {
+                Interceptor.attach(entry.address, {onEnter(args) {renderStyle = args[2].toInt32();}});
+                send({event: 'native-bound', method: 'drawTiles'});
+            }
+            if (entry.name.startsWith('_ZN7iosmaps4core10VkRenderer10uploadTile')) {
+                Interceptor.attach(entry.address, {onEnter(args) {
+                    if (updates.length < 64) updates.push({event: 'upload-enter', layer: args[1].readU8(), time: Date.now()});
+                }});
+                send({event: 'native-bound', method: 'uploadTile'});
+            }
+        }
     }
     if (module.name === 'libvulkan.so') {
         for (const name of ['vkCmdPushConstants', 'vkCmdCopyBuffer', 'vkQueuePresentKHR', 'vkGetDeviceProcAddr', 'vkGetInstanceProcAddr']) {
