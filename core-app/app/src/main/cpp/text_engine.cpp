@@ -190,9 +190,22 @@ std::vector<std::uint8_t> cropArtwork(const std::string& file,int x,int y,int w,
 }
 std::uint32_t bits(float f){std::uint32_t v;std::memcpy(&v,&f,4);return v;}
 // Case and optical point bucket belong to the run key; only its worker producer enters Kotlin.
-std::shared_ptr<const Word> word(JNIEnv* e,int font,float stretch,const std::string& text,int kind,bool& made,bool uppercase,int pointBucket,int wrap=0,float expansion=0,float lineFactor=0){
+std::shared_ptr<const Word> word(JNIEnv* e,int font,float stretch,const std::string& text,int kind,bool& made,bool uppercase,int pointBucket,int wrap,float expansion,float lineFactor,
+                                 const PreparedLabel* previous, std::size_t& reused){
     std::string key=std::to_string(kind)+":"+std::to_string(font)+":"+std::to_string(bits(stretch))+":"+std::to_string(pointBucket)+":w"+std::to_string(wrap)+":"+(uppercase?"upper:":"source:")+text;
     if(expansion!=0||lineFactor!=0)key+=":x"+std::to_string(bits(expansion))+":l"+std::to_string(bits(lineFactor));
+    // Neighbouring zoom rows can share optical variants. Reuse an immutable run only
+    // on an exact cache-key match. Artwork and misses keep their existing paths.
+    // Check priorRunHits and glyph positions on the same zoom in both directions.
+    if (kind == 0 && previous) {
+        for (const auto& variant : previous->variants) {
+            if (variant.word && variant.word->key == key) {
+                made = false;
+                ++reused;
+                return variant.word;
+            }
+        }
+    }
     if(kind==0)return shapeRun(e,key,font,stretch,text,uppercase,pointBucket,wrap,made,expansion,lineFactor);
     return artworkImages.get(key,[&]()->std::shared_ptr<const Word>{
         // Item 9: Kotlin only names the sheet rectangle and metrics ("file x y w h advance left top"); pixels come from
@@ -459,7 +472,10 @@ struct GlyphWorker {
     struct Job { std::shared_ptr<GlyphCell> cell;float stretch;PositionedGlyph glyph;int bucket; };
     std::mutex mutex;std::condition_variable wake;std::deque<Job> jobs;
     SdfScratch sdf; // reused by every glyph on this one thread, as VectorKit keeps its SDF buffers on the renderer
-    GlyphWorker(){std::thread([this]{auto* e=workerEnv();
+    GlyphWorker(){std::thread([this]{
+        // Name the raster worker before ART attachment so threads cpu reports it separately.
+        if (pthread_setname_np(pthread_self(), "core-glyph") != 0) diag::log("glyph thread naming failed");
+        auto* e=workerEnv();
         for(;;){Job job;{std::unique_lock<std::mutex> guard(mutex);wake.wait(guard,[&]{return !jobs.empty();});job=std::move(jobs.front());jobs.pop_front();}
             if(e->PushLocalFrame(16)!=JNI_OK){if(e->ExceptionCheck())e->ExceptionClear();job.cell->state.store(2,std::memory_order_release);textRasterReady();continue;}
             try{rasterGlyph(e,job.stretch,job.glyph,job.bucket,job.cell->image,sdf);job.cell->state.store(1,std::memory_order_release);}
@@ -495,7 +511,7 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
     ready->preparedZooms=std::uint32_t{1}<<zoom;
     if(e->PushLocalFrame(64)!=JNI_OK){checked(e,"tile text local frame");throw std::runtime_error("tile text local frame");}
     struct Locals { JNIEnv* env;~Locals(){env->PopLocalFrame(nullptr);} } locals{e};
-    std::set<const Word*> distinct;std::size_t shaped=0,bytes=0,styleMisses=0;
+    std::set<const Word*> distinct;std::size_t shaped=0,bytes=0,styleMisses=0,reused=0;
     for(std::size_t i=0;i<mesh.labels.size();++i){const auto& source=mesh.labels[i];auto& dest=ready->labels[i];
         if(source.attrs>=mesh.attrs.size())throw std::runtime_error("label attrs range");
         // Transit: the feature's style with that look's attributes; a label that has a style only outside Transit is not shown.
@@ -505,7 +521,8 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
         const auto& attrs=own&&!trail?mesh.attrs[source.attrs]:changed.second;
         const int sourceStyle=own&&!trail?source.style:changed.first;
         if(sourceStyle<0&&source.style>=0){dest.minZoom=252;continue;}
-        auto retain=[&](int font,float stretch,const std::string& text,int kind,bool uppercase=false,int pointBucket=12,int wrap=0,float expansion=0,float lineFactor=0){bool made=false;auto w=word(e,font,stretch,text,kind,made,uppercase,pointBucket,wrap,expansion,lineFactor);
+        auto retain=[&](int font,float stretch,const std::string& text,int kind,bool uppercase=false,int pointBucket=12,int wrap=0,float expansion=0,float lineFactor=0){bool made=false;
+            auto w=word(e,font,stretch,text,kind,made,uppercase,pointBucket,wrap,expansion,lineFactor,previous ? &previous->labels[i] : nullptr,reused);
             if(w){if(kind==0)distinct.insert(w.get());if(made){if(kind==0)++shaped;bytes+=w->pixels.size();}}return w;};
         // iOS rank knobs (see LabelRanks): the label style's text query (LabelStyle::styleQueryForComponent boundary, as looks),
         // falling back to the feature style; one resolve per zoom per distinct (style, attrs), shared across tiles.
@@ -605,8 +622,8 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
     }
     for(const auto& label:ready->labels)for(const auto& variant:label.variants)if(variant.word)distinct.insert(variant.word.get());
     ready->distinctWords=distinct.size();ready->shaped=shaped;ready->nativeBytes=bytes;
-    diag::log("text tile id=%s kind=%u labels=%zu words=%zu shaped=%zu rasterised=%zu nativeBytes=%zu shapeRunsTotal=%zu cacheLooks=%zu cacheBytes=%zu cacheArtwork=%zu styleMisses=%zu iconInkRows=%zu",
-        tileId.c_str(),unsigned(mesh.kind),mesh.labels.size(),distinct.size(),shaped,std::size_t(0),bytes,wordCount.load(),lookCount.load(),retainedBytes.load(),artworkCount.load(),styleMisses,iconInkRows.load());
+    diag::log("text tile id=%s kind=%u labels=%zu words=%zu shaped=%zu rasterised=%zu nativeBytes=%zu shapeRunsTotal=%zu cacheLooks=%zu cacheBytes=%zu cacheArtwork=%zu styleMisses=%zu iconInkRows=%zu priorRunHits=%zu",
+        tileId.c_str(),unsigned(mesh.kind),mesh.labels.size(),distinct.size(),shaped,std::size_t(0),bytes,wordCount.load(),lookCount.load(),retainedBytes.load(),artworkCount.load(),styleMisses,iconInkRows.load(),reused);
     return ready;
 }
 // Purpose: Android onTrimMemory (memory list item 2, 2026-12-14). Invocation: core render thread on a trim signal.

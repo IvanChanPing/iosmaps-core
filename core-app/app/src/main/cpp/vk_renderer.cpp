@@ -996,9 +996,16 @@ void VkRenderer::destroyRetired(bool all) {
     retired_.resize(kept);
 }
 
-bool VkRenderer::hasStyle(const TileId& id, int styleZoom) const {
+// One tile lookup under the queue lock. Preserve the target, displayed row and
+// neighbouring row order. Check road style consistency on zoom reversals.
+int VkRenderer::missingStyle(const TileId& id, int targetKey) const {
     const auto it = tiles_.find(id);
-    return it != tiles_.end() && it->second.styled.count(styleZoom) != 0;
+    if (it == tiles_.end()) return -1;
+    for (const int z : {targetKey, frameStyleZoom(), targetKey + 1, targetKey - 1}) {
+        if (z < 0 || z % kLookKeys > 23 || z / kLookKeys != targetKey / kLookKeys) continue;
+        if (!it->second.styled.count(z)) return z;
+    }
+    return -1;
 }
 
 std::shared_ptr<const MeshStyle> VkRenderer::styleOf(const TileId& id) const {
@@ -1374,6 +1381,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // Verification: interval-order/source parse checks; actual timings require the next phone build.
     std::array<double, 4> recordParts{};
     std::size_t mapRecords = 0;
+    std::size_t cellQueries = 0, cellBuilds = 0;
     auto recordPartAt = stageAt;
     const auto finishRecordPart = [&](std::size_t part) {
         const auto now = std::chrono::steady_clock::now();
@@ -1803,7 +1811,18 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         const Live* boundTile = nullptr;   // whose buffers are bound: a tile with nothing on screen never binds its own (submitBatch)
         struct Cut { std::uint32_t first, count; std::int32_t vertexOffset; };
         static thread_local std::vector<Cut> cuts;   // the stretches of the batch being drawn
-        const Live* cellsOf = nullptr; float cellsLift[4] = {}; std::uint64_t cells = ~0ull;   // what the camera sees of the current tile (view_cells.rs)
+        // A draw can revisit a tile in many passes. A record fixes its camera and tile
+        // level for this frame only. Match all remaining view_cells inputs on each hit.
+        // Compare cellBuilds/cellQueries and matched pixels on the tilted map replay.
+        struct CellMask {
+            float lift[4]{};
+            float low = 0, high = 0;
+            std::uint64_t bits = 0;
+            bool valid = false;
+        };
+        static thread_local std::vector<CellMask> masks;
+        masks.clear();
+        masks.resize(mapRecords);
         double viewReachX, viewReachY; viewReach(camera_, viewReachX, viewReachY);   // for PieceBlocks::view
         float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
         float globeTileEastPx = 1.f;   // globe: pixels per tile-x unit there (dash period along tile x)
@@ -1983,12 +2002,20 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Tilted or turned: only what the camera really sees, also where the ground is raised. A street is drawn lift * height from its place, on a
             // map seen from straight above (extra.x = 2) at its place (map_globe.vert).
             bool some = false;
+            std::uint64_t cells = ~0ull;
             if (globeOn_ && !blocks.boxes.empty()) {
                 const float none[4] = {}, *lift = push.extra[0] > 1.5f ? none : push.lift;
-                if (cellsOf != current || !std::equal(lift, lift + 4, cellsLift)) {
-                    cellsOf = current; std::copy(lift, lift + 4, cellsLift);
-                    cells = view_cells(current->item->id.key.z, reinterpret_cast<const float*>(&records[current->globeRecord]), lift, blocks.low, blocks.high);
+                auto& mask = masks[current->globeRecord];
+                ++cellQueries;
+                if (!mask.valid || mask.low != blocks.low || mask.high != blocks.high || !std::equal(lift, lift + 4, mask.lift)) {
+                    ++cellBuilds;
+                    std::copy(lift, lift + 4, mask.lift);
+                    mask.low = blocks.low;
+                    mask.high = blocks.high;
+                    mask.bits = view_cells(current->item->id.key.z, reinterpret_cast<const float*>(&records[current->globeRecord]), lift, blocks.low, blocks.high);
+                    mask.valid = true;
                 }
+                cells = mask.bits;
                 some = cells != ~0ull;
             }
             const PieceBlocks::Seen seen(cells, current->tile->quant, widened, widened);   // on the globe `widened` is in tile units
@@ -2645,8 +2672,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         newTileSincePresent_ = false;
         lastPresentLog_ = now;
         justPresentedScene_ = true;
-        diag::log("frame presented with scene vertices=%zu batches=%zu tiles=%zu extent=%ux%u mapRecords=%zu", stats.vertices, stats.batches,
-                  stats.tiles, extent_.width, extent_.height, mapRecords);
+        diag::log("frame presented with scene vertices=%zu batches=%zu tiles=%zu extent=%ux%u mapRecords=%zu cellBuilds=%zu cellQueries=%zu",
+                  stats.vertices, stats.batches, stats.tiles, extent_.width, extent_.height, mapRecords, cellBuilds, cellQueries);
     }
     return Result::Presented;
 }

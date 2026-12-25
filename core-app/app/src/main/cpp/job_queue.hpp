@@ -17,9 +17,20 @@ namespace iosmaps::core {
 template <class Job, class Drop, class Rank>
 std::optional<Job> takeBestJob(std::vector<Job>& jobs, Drop drop, Rank rank) {
     jobs.erase(std::remove_if(jobs.begin(), jobs.end(), drop), jobs.end());
-    const auto best = std::min_element(jobs.begin(), jobs.end(),
-                                       [&rank](const Job& a, const Job& b) { return rank(a) < rank(b); });
-    if (best == jobs.end()) return std::nullopt;
+    if (jobs.empty()) return std::nullopt;
+    // The queue mutex keeps ranks stable. Read each tile's rank once, retaining the
+    // first minimum on ties as checked by job_queue_check.cpp.
+    auto best = jobs.begin();
+    if (jobs.size() > 1) {
+        auto bestRank = rank(*best);
+        for (auto it = jobs.begin() + 1; it != jobs.end(); ++it) {
+            const auto candidate = rank(*it);
+            if (candidate < bestRank) {
+                best = it;
+                bestRank = candidate;
+            }
+        }
+    }
     Job job = *best;
     jobs.erase(best);
     return job;

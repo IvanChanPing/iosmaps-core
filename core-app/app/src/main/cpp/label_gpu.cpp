@@ -1,6 +1,7 @@
 #include "label_gpu.hpp"
 #include "label_layout.hpp"
 #include "caption_policy.hpp"
+#include <pthread.h>
 #include "diag.hpp"
 #include <algorithm>
 #include <cmath>
@@ -845,6 +846,8 @@ bool VkLabels::commit(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,Layo
 }
 // Item 7: one worker; the newest job replaces a queued one; results of a trimmed/older generation are dropped.
 void VkLabels::layoutLoop(){
+    // Keep layout CPU separate from its parent in the existing threads cpu report.
+    if (pthread_setname_np(pthread_self(), "core-layout") != 0) diag::log("label layout thread naming failed");
     for(;;){std::unique_ptr<LayoutJob> job;
         {std::unique_lock<std::mutex> lock(layoutMutex_);layoutWake_.wait(lock,[&]{return layoutStop_||nextJob_!=nullptr;});
             if(layoutStop_)return;job=std::move(nextJob_);layoutBusy_=true;}

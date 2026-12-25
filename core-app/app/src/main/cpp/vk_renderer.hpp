@@ -182,7 +182,8 @@ public:
     bool uploadTile(const TileId& id, std::shared_ptr<TileMesh> mesh, int styleZoom, std::vector<DrawBatch> batches,
                     const char* source, std::string& error);
     bool hasTile(const TileId& id) const { return tiles_.count(id) != 0; }
-    bool hasStyle(const TileId& id, int styleZoom) const;   // batches for exactly this style zoom exist
+    // Admission looks up all requested styles together. -1 means no restyle is needed.
+    int missingStyle(const TileId& id, int targetKey) const;
     std::uint64_t labelLayouts() const { return labels_ ? labels_->layouts() : 0; }
     std::vector<LabelTap> labelTaps() const { return labels_ ? labels_->taps() : std::vector<LabelTap>{}; }   // render thread
     int frameStyleZoom() const { return lastFrameZoom_; }   // style zoom the last frame drew all tiles with (-1 = none yet)
@@ -239,6 +240,9 @@ public:
     // Each tile draws with its batches for `styleZoom`, or the nearest style zoom it has until the restyle arrives.
     Result drawTiles(const std::vector<DrawItem>& items, int styleZoom, std::uint32_t background, std::string& error,
                      double& cpuMs, FrameStats& stats,bool sceneChanged=true);
+    // Both render paths sample this only after Presented, before any post-frame work.
+    // Compare gaps with vk hitch timestamps. This is queue presentation, not display scanout.
+    std::chrono::steady_clock::time_point lastPresentAt() const { return lastPresentAt_; }
 
 private:
     bool createSwapchain(std::string& error);

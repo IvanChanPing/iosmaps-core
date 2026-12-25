@@ -11,3 +11,5 @@
 
 - 2026-12-25 16:17 UTC — Source-only small22-source-20261225 administrative finalization supersedes the earlier helper blocker; preserves isolated feature branch and all22 audited fixes.
 - 2026-12-25 17:15 — Keep outgoing tile styles stable while replacements fade in, preventing dark road-edge flashes during zoom transitions; native capture checks preserve the final map appearance.
+
+- 2026-12-25 19:50 UTC — lag30-test-2 builds on 85e73fa (2026-12-25 19:08 UTC) to reuse model data, tile visibility and prepared text, trim queue and camera work, and count fade presentations in gesture timing.

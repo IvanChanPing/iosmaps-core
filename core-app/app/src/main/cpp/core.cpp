@@ -241,10 +241,14 @@ struct Counters {
     unsigned long long fetchStarted = 0, fetchShared = 0, fetched = 0, fetchBytes = 0, fetchFailed = 0;
     unsigned long long diskHits = 0, diskMisses = 0, diskBad = 0, diskWrites = 0, diskWriteBytes = 0, diskWriteFails = 0;
     unsigned long long builds = 0, duplicateBuilds = 0, loads = 0, restyles = 0, staleDropped = 0;
+    unsigned long long redundantText = 0;
     double fetchMsMax = 0, buildMsMax = 0, loadMsMax = 0, restyleMsMax = 0;
 } counters;
 unsigned long long diskWritesTotal = 0;   // guarded by mutex; trims the disk cache every 64 writes
 std::atomic<bool> touching{false};        // a finger is on the map (frame-gap measurement)
+// A new DOWN starts a distinct interval even when no frame was drawn between gestures.
+// Compare the two successful presents against the same monotonic start in renderLoop.
+std::atomic<Clock::duration::rep> gestureStartTicks{0};
 // Map API (core.hpp project/unproject/mapCamera): the camera of the last presented frame, guarded by `mutex`.
 // streets/lift: the street tiles' ground heights and how far the picture raised them (terrainG; 0 = flat), so that the map API finds what lies
 // under a finger on raised ground (height audit: tap-hit-test, iOS MapDataAccess::heightAtCoordinate).
@@ -1315,12 +1319,14 @@ void localWorker(bool textOnly) {
             job = *next;
             svc = service; styles = sheet; raw = store[job.id].raw;
         }
-        const int key = job.work == Work::Restyle ? job.zoom : [&]{ const CameraState s = camera.snapshot(); return lookKey(styleZoom(s.zoom + s.zoomShift)); }();
+        // Text already owns the requested row. Avoid an unused camera snapshot on every
+        // text job, retaining the density read below. Compare shape counts during zoom.
+        const int key = job.work == Work::Restyle || job.work == Work::Text ? job.zoom : [&]{ const CameraState s = camera.snapshot(); return lookKey(styleZoom(s.zoom + s.zoomShift)); }();
         const int zoom = key % kLookKeys, look = key / kLookKeys;
         const auto t0 = Clock::now();
         try {
             if (job.work == Work::Text) {
-                auto data = prepareLabels(*job.style, svc->stylesheetSha1, tileName(job.id), job.zoom % kLookKeys, job.text, job.zoom / kLookKeys, float(camera.snapshot().density));
+                auto data = prepareLabels(*job.style, svc->stylesheetSha1, tileName(job.id), zoom, job.text, look, float(camera.snapshot().density));
                 {
                     std::lock_guard<std::mutex> l(mutex);
                     readyText.push_back({job.id, job.style, std::move(data), {}});
@@ -2505,6 +2511,7 @@ void renderLoop() {
     bool haveLastCam = false;
     Clock::time_point lastPresent{};
     double gapMax = 0;
+    double beforeLoopMs = 0, beforeDrawMs = 0, drawWallMs = 0;
     int hitches = 0, dropLogs = 0, slowLogs = 0;
     std::size_t secUploads = 0, secRestyled = 0, secEvicted = 0, secDrops = 0, secDropsStill = 0, secShown = 0, secBlankMax = 0;
     std::size_t secEvictFar = 0, secEvictBytes = 0;   // memory list item 1: far-tile vs budget drops, bytes freed
@@ -2520,7 +2527,30 @@ void renderLoop() {
     std::vector<Rect> previousRects[kMeshLayers];
     double coveragePct[kMeshLayers] = {}, lostPixels = 0;
     std::size_t lastPending = 0;
-    bool wasActive = false;
+    std::uint64_t lastPresentSurface = 0;
+    std::size_t fadePresents = 0;
+    // Count successful queue presentations on both paths. Full-scene CPU/loop samples
+    // stay separate. Compare presented totals with Vulkan's record breakdown on a fade tour.
+    const auto notePresent = [&](std::uint64_t generation, bool fadeOnly, Clock::time_point loopStart, double drawMs) {
+        constexpr double kHitchMs = 50;  // Same gap threshold as the Vulkan hitch report.
+        const auto now = renderer->lastPresentAt();
+        const auto down = gestureStartTicks.load();
+        if (down && generation == lastPresentSurface && lastPresent.time_since_epoch().count() >= down) {
+            const double gap = std::chrono::duration<double, std::milli>(now - lastPresent).count();
+            // Report the same worst gap on both paths. The first interval includes
+            // prior frame cleanup and waiting for demand. Check that the three parts sum to gapMax.
+            if (gap > gapMax) {
+                gapMax = gap;
+                beforeLoopMs = std::chrono::duration<double, std::milli>(loopStart - lastPresent).count();
+                drawWallMs = drawMs;
+                beforeDrawMs = gap - beforeLoopMs - drawWallMs;
+            }
+            if (gap > kHitchMs) ++hitches;
+        }
+        lastPresent = now;
+        lastPresentSurface = generation;
+        if (fadeOnly) ++fadePresents;
+    };
     int lastMarkingsPresented = -1;
     Thermal thermal;
     double lastCpuSeconds = processCpuSeconds();
@@ -2789,6 +2819,7 @@ void renderLoop() {
         if(!sceneChanged&&!marksFading&&!sinking&&pendingUploads.empty()&&renderer->fading()){
             std::string error;double cpu=0;VkRenderer::FrameStats stats;
             const auto result=renderer->drawTiles(satelliteMode?kNoItems:frameItems,targetKey,satelliteMode?0xFF7F7F7Fu:0xFFF9F5EDu,error,cpu,stats,false);
+            if (result == VkRenderer::Result::Presented) notePresent(frameGeneration, true, loopStart, cpu);
             publishLabelTaps(*renderer);
             redraw=renderer->fading()||stats.labels.retry;
             if(result==VkRenderer::Result::Failed){fail("fade draw: "+error);renderer.reset();releaseResults(pendingUploads);}
@@ -3400,6 +3431,10 @@ void renderLoop() {
                 if (std::none_of(transitGround.begin(), transitGround.end(), [&](const auto& g) { return g.key == key; }))
                     if (const auto owner = renderer->styleOf({2, key, revision}); owner && owner->elevation) transitGround.push_back({key, owner->elevation});
             if (transitGround.size() > 256) transitGround.erase(transitGround.begin(), transitGround.end() - 192);
+            // All label requests in this frame use the same camera row. Keep navigation
+            // on browse labels and preserve the transit look during the zoom replay.
+            const int textLook = targetKey / kLookKeys == kLookTransit ? kLookTransit : kLookBrowse;
+            const int textKey = targetZoom + textLook * kLookKeys;
             for (std::uint8_t layer = 0; layer < kMeshLayers; ++layer) {
                 std::vector<TileKey> demand = cov.blankRegions ? coarse[layer] : wanted[layer];
                 const auto& tail = cov.blankRegions ? wanted[layer] : coarse[layer];
@@ -3438,28 +3473,25 @@ void renderLoop() {
                         }
                     }
                     if (onGpu) {
-                        const int textZoom=styleZoom(cam.zoom + cam.zoomShift);
-                        const int textLook=targetKey/kLookKeys==kLookTransit?kLookTransit:kLookBrowse;   // navigation keeps the names as they are
-                        if (auto owner = renderer->styleOf(id); owner && !owner->labels.empty() &&
-                            (!owner->text||owner->text->look!=textLook||!(owner->text->preparedZooms&(std::uint32_t{1}<<textZoom))) &&
+                        auto owner = renderer->styleOf(id);
+                        if (owner && !owner->labels.empty() &&
+                            (!owner->text||owner->text->look!=textLook||!(owner->text->preparedZooms&(std::uint32_t{1}<<targetZoom))) &&
                             !owner->textFailed && textPending.insert(owner.get()).second) {
-                            textJobs.push_back({id, Work::Text, textZoom + textLook * kLookKeys, owner, owner->text});
+                            textJobs.push_back({id, Work::Text, textKey, owner, owner->text});
                             queued = true;
                         }
                         // On screen: only its colours/widths for a new style zoom may be missing - restyle, never rebuild.
                         // Also the style zoom the renderer is drawing all tiles with (a freshly loaded tile catches up to the
                         // others), then the zooms on either side, so a zoom step finds every on-screen tile already styled and
                         // the renderer switches all of them in the same frame (vk_renderer drawTiles frameZoom, owner 2026-12-18).
-                        if (e.work == Work::None)
-                            for (const int z : {targetKey, renderer->frameStyleZoom(), targetKey + 1, targetKey - 1}) {
-                                if (z < 0 || z % kLookKeys > 23 || z / kLookKeys != targetKey / kLookKeys || renderer->hasStyle(id, z)) continue;
-                                if (auto st = renderer->styleOf(id)) {
-                                    e.work = Work::Restyle;
-                                    localJobs.push_back({id, Work::Restyle, z, std::move(st)});
-                                    queued = true;
-                                }
-                                break;
+                        if (owner && e.work == Work::None) {
+                            const int z = renderer->missingStyle(id, targetKey);
+                            if (z >= 0) {
+                                e.work = Work::Restyle;
+                                localJobs.push_back({id, Work::Restyle, z, std::move(owner)});
+                                queued = true;
                             }
+                        }
                     } else if (layer != kTrafficLayer && layer != kTransitLayer && layer != kNumberLayer && e.work == Work::None && !e.failed) {
                         if (e.raw) { e.work = Work::Build; localJobs.push_back({id, Work::Build, -1, nullptr}); }
                         else if (!e.diskMiss && !cacheDir.empty()) { e.work = Work::Load; localJobs.push_back({id, Work::Load, -1, nullptr}); }
@@ -3472,7 +3504,19 @@ void renderLoop() {
                 }
             }
             // Release stale queued label owners promptly even while another label tile is being prepared.
-            textJobs.erase(std::remove_if(textJobs.begin(),textJobs.end(),dropTextJob),textJobs.end());
+            // On a zoom reversal, an unstarted job can replace an already-correct row
+            // with an obsolete one. Keep the resident payload and release only that
+            // queued claim. In-flight work is untouched. Check redundantText on reversal.
+            textJobs.erase(std::remove_if(textJobs.begin(), textJobs.end(), [&](const Job& job) {
+                if (dropTextJob(job)) return true;
+                if (job.zoom == textKey || !job.text || job.text->look != textLook ||
+                    !(job.text->preparedZooms & (std::uint32_t{1} << targetZoom))) return false;
+                if (store.at(job.id).lastWanted != renderFrame || renderer->styleOf(job.id) != job.style ||
+                    job.style->text != job.text) return false;
+                textPending.erase(job.style.get());
+                ++counters.redundantText;
+                return true;
+            }), textJobs.end());
             // Store bound: drop the least recently wanted entries that no frame needs and that have no job.
             if (store.size() > kRawStoreLimit) {
                 std::vector<std::pair<std::uint64_t, TileId>> idle;
@@ -3829,6 +3873,7 @@ void renderLoop() {
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetKey,
                                                 satelliteMode ? 0xFF7F7F7Fu : 0xFFF9F5EDu, error, cpuMs, stats);
+        if (result == VkRenderer::Result::Presented) notePresent(frameGeneration, false, loopStart, cpuMs);
         publishLabelTaps(*renderer);
         // Upload backlog draws another frame; all other arrivals and touches wake the condition variable.
         redraw = !pendingUploads.empty() || stats.labels.retry || renderer->fading() || flyoverNeedsFrame || reliefMoving || renderer->streetZeroMoving() || marksFading || sinking; // bounded atlas transfer/retirement backlog; rasters wake by event; Flyover fades/uploads/sorts
@@ -3896,13 +3941,6 @@ void renderLoop() {
         ++frames;
         const auto presentedAt = Clock::now();
         const bool active = touching.load();
-        if (lastPresent != Clock::time_point{} && active && wasActive) {
-            const double gap = std::chrono::duration<double, std::milli>(presentedAt - lastPresent).count();
-            gapMax = std::max(gapMax, gap);
-            if (gap > 50) ++hitches;
-        }
-        lastPresent = presentedAt;
-        wasActive = active;
         secondCpu.push_back(cpuMs);
         for (std::size_t i = 0; i < secondVkStages.size(); ++i)
             secondVkStages[i] = std::max(secondVkStages[i], stats.wallStages[i]);
@@ -3934,10 +3972,12 @@ void renderLoop() {
             diag::log("footprints draw parts=%zu",stats.footprints);
             diag::log("buildings presented oblique=%d triangles=%zu",cam.oblique?1:0,stats.solidTriangles);
             diag::log("frames n=%zu cpu ms p50=%.2f max=%.2f zoom=%.2f data z=%d wanted base=%zu roads=%zu drawn=%zu fallback=%zu "
-                      "gpu tiles=%zu pending=%zu loop ms p50=%.2f max=%.2f gap max ms=%.0f hitches=%d", secondCpu.size(),
+                      "gpu tiles=%zu pending=%zu loop ms p50=%.2f max=%.2f presented=%zu fadeOnly=%zu gap max ms=%.0f hitches=%d "
+                      "beforeLoopMs=%.2f beforeDrawMs=%.2f drawWallMs=%.2f", secondCpu.size(),
                       secondCpu[secondCpu.size() / 2], secondCpu.back(), cam.zoom, data.empty() ? -1 : data[0].z, wanted[0].size(),
                       wanted[1].size(), stats.tiles, secondFallbackMax, renderer->tileCount(), pending,
-                      secondLoop[secondLoop.size() / 2], secondLoop.back(), gapMax, hitches);
+                      secondLoop[secondLoop.size() / 2], secondLoop.back(), secondCpu.size() + fadePresents, fadePresents, gapMax, hitches,
+                      beforeLoopMs, beforeDrawMs, drawWallMs);
             diag::log("pipeline uploads=%zu upload ms=%.1f waiting=%zu restyled=%zu evicted=%zu gpu MB base=%.2f roads=%.2f "
                       "cover exact=%zu below=%zu above=%zu blank=%zu blank max=%zu drops=%zu still=%zu shown=%zu wait max ms=%.0f detail MB=%.2f buildings MB=%.2f text MB=%.2f",
                       secUploads, secUploadMs, pendingUploads.size(), secRestyled, secEvicted, renderer->layerBytes(0) / 1048576.0,
@@ -3969,10 +4009,10 @@ void renderLoop() {
             }
             diag::log("loading net queue=%zu local queue=%zu fetch started=%llu shared=%llu done=%llu KB=%.0f failed=%llu ms max=%.0f disk hit=%llu "
                       "miss=%llu bad=%llu write=%llu KB=%.0f fail=%llu builds=%llu duplicate=%llu ms max=%.0f loads=%llu ms max=%.0f "
-                      "restyles=%llu ms max=%.1f stale dropped=%llu text pending=%zu", netQ, localQ, c.fetchStarted, c.fetchShared, c.fetched, c.fetchBytes / 1024.0,
+                      "restyles=%llu ms max=%.1f stale dropped=%llu text pending=%zu redundantText=%llu", netQ, localQ, c.fetchStarted, c.fetchShared, c.fetched, c.fetchBytes / 1024.0,
                       c.fetchFailed, c.fetchMsMax, c.diskHits, c.diskMisses, c.diskBad, c.diskWrites, c.diskWriteBytes / 1024.0,
                       c.diskWriteFails, c.builds, c.duplicateBuilds, c.buildMsMax, c.loads, c.loadMsMax, c.restyles, c.restyleMsMax,
-                      c.staleDropped, textQ);
+                      c.staleDropped, textQ, c.redundantText);
             const double cpuNow = processCpuSeconds();
             const double cpuPct = (cpuNow - lastCpuSeconds) / std::max(1e-3, std::chrono::duration<double>(Clock::now() - lastCpuAt).count()) * 100.0;
             diag::log("process rss MB=%.0f cpu %%=%.0f thermal=%d headroom=%.2f log dropped=%llu log posts failed=%llu", rssMb(), cpuPct,
@@ -3995,6 +4035,8 @@ void renderLoop() {
             secondDetailDraws.fill(0);
             secondLoop.clear();
             secondFallbackMax = 0;
+            fadePresents = 0;
+            beforeLoopMs = beforeDrawMs = drawWallMs = 0;
             gapMax = 0; hitches = 0; dropLogs = 0; slowLogs = 0;
             secUploads = secRestyled = secEvicted = secDrops = secDropsStill = secShown = secBlankMax = 0;
             secEvictFar = secEvictBytes = 0;
@@ -4155,6 +4197,8 @@ void setResumed(bool value) {
     {
         std::lock_guard<std::mutex> l(mutex);
         resumed = value;
+        // A paused surface may never receive CANCEL. Exclude its idle time from touch gaps on resume.
+        if (!value) gestureStartTicks.store(0);
         if(!value)for(auto& [id,e]:store)e.waiting=false;
         if (value) dirty = true;   // wake a retained surface after an indefinite background wait
         seq = ++traceSeq;   // same lock as admit(): the log order of lifecycle vs admissions is exact
@@ -4197,6 +4241,9 @@ void touch(int action, int count, const int* ids, const float* xs, const float* 
     static int events = 0;
     static int maxPointers = 0;
     const bool moved = camera.touch(action, count, ids, xs, ys);
+    // Gap diagnostics only. A complete down/up pair between two presents must not join them.
+    if (action == 0) gestureStartTicks.store(Clock::now().time_since_epoch().count());
+    else if (action == 1 || action == 3) gestureStartTicks.store(0);
     touching.store(action != 1 && action != 3);   // ACTION_UP / ACTION_CANCEL end the gesture
     if (action == 0) { events = 0; maxPointers = 0; diag::log("gesture start"); }
     ++events;
@@ -4520,22 +4567,30 @@ bool selectTransitLine(std::uint64_t muid) {
 }
 
 std::vector<double> mapCamera() {
-    const PresentedView v = presentedCopy();
-    const CameraState& c = v.cam;
+    // Vsync listeners need the camera and frame id, never a copy of every street.
+    // Snapshot together, then perform the same coverage lookup outside the lock.
+    // Check all ten JNI fields and 3D button availability on the map tour.
+    CameraState c;
+    std::uint64_t frameId;
+    std::shared_ptr<const apple::Manifest> svc;
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        c = presentedView.cam;
+        frameId = presentedView.id;
+        svc = service;
+    }
     double lat = 0, lon = 0;
     latLonFromWorld(c.cx, c.cy, lat, lon);
     // [9] daVinciHere (item 4, owner 2026-12-21 "Do what iOS does"): iOS shows its 3D button only where the style-61 DVem
     // bit1 ("regional detailed streets") is set at the view (sim: Rehoboth bit1 0 -> no 3D button at any zoom; NYC 1).
     // Non-blocking (detailCoverageBit starts the loader; not loaded yet = 0). Manifest without style 61 = 1 (old behaviour).
     double daVinciHere = 1;
-    std::shared_ptr<const apple::Manifest> svc;
-    { std::lock_guard<std::mutex> l(mutex); svc = service; }
     if (svc && !svc->detailCoverage.endpoint.empty()) {
         const int z = 16;
         const double n = std::ldexp(1.0, z), wx = c.cx - std::floor(c.cx), wy = std::clamp(c.cy, 0.0, 1.0 - 1e-12);
         daVinciHere = detailCoverageBit(*svc, TileKey{z, std::uint32_t(wx * n), std::uint32_t(wy * n)}) == 1 ? 1 : 0;
     }
-    return {double(v.id), lat, lon, c.zoom, c.bearing * 180 / kMapPi, c.pitch * 180 / kMapPi, c.widthPx, c.heightPx, c.density,
+    return {double(frameId), lat, lon, c.zoom, c.bearing * 180 / kMapPi, c.pitch * 180 / kMapPi, c.widthPx, c.heightPx, c.density,
             daVinciHere};
 }
 
