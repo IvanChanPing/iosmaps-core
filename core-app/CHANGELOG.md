@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 12:49 — The map update file now has a format number: an older app skips a file it cannot read and keeps the map it has.
 - 2026-12-25 12:41 — House numbers: zoomed in close, buildings show their number. They come from Apple's own address lookup and are saved, so each area is asked only once.
 - 2026-12-25 12:34 — New map data now comes from the releases page of its own update repo; the app looks at the newest release each time you open it.
 - 2026-12-25 12:24 — On high ground (mountains, plateaus) the map now loads the pieces at the edges of a tilted view that it used to miss.

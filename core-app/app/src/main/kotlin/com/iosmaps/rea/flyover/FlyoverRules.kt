@@ -13,7 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Invocation: refreshOnce at app startup; onOpen every time the app comes to the front.
  * Contract: one background fetch with 4 s timeouts, validated cache and built-in fallback.
  * GitHub serves only this small file; map tiles are always fetched directly from Apple.
- * "tiles" = newest version per Apple style (1 streets, 7 satellite, 98/100 Flyover), "stylesheet" = the map's style file.
+ * "format" = how the file is written: a number above FORMAT means this app is too old for it, so the whole file is skipped
+ * and what is loaded stays (owner 2026-12-25). "tiles" = newest version per Apple style (1 streets, 7 satellite, 98/100 Flyover), "stylesheet" = the map's style file.
  * The JSON supplies georeference markers, version pins/fallbacks and numeric tuning values.
  * Verification: public JSON parsed before publication; GitHub compilation checks the app integration.
  */
@@ -51,6 +52,9 @@ object FlyoverRules {
             "TESTAPP_AO_U" to -1.0, "TESTAPP_AO_Q" to -1.0, "TESTAPP_AO_C" to -1.0,
         ),
     )
+
+    /** Newest "format" this app can read; a file without the number counts as 1. */
+    const val FORMAT = 1
 
     const val URL_RULES = "https://github.com/IvanChanPing/iosmaps-updates/releases/latest/download/map-update.json"
 
@@ -123,6 +127,8 @@ object FlyoverRules {
     /** Strict parse; throws on anything malformed so a bad file never replaces good rules. */
     fun parse(text: String, source: String): Rules {
         val o = org.json.JSONObject(text)
+        val format = o.optInt("format", 1)
+        require(format <= FORMAT) { "format $format is newer than this app reads ($FORMAT), skipped" }
         val ver = o.getInt("rulesVersion")
         val ma = o.getJSONArray("georefMarkers")
         val markers = (0 until ma.length()).map { hex(ma.getString(it)) }
