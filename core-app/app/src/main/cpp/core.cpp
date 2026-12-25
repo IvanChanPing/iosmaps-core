@@ -418,7 +418,7 @@ bool sameContent(const apple::Manifest& a, const apple::Manifest& b) {
     const auto same = [](const apple::Tileset& x, const apple::Tileset& y) {
         return x.style == y.style && x.version == y.version && x.endpoint == y.endpoint && x.query == y.query;
     };
-    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && same(a.skeleton,b.skeleton) && same(a.satellite,b.satellite) && a.stylesheetSha1 == b.stylesheetSha1;
+    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && same(a.skeleton,b.skeleton) && same(a.satellite,b.satellite) && same(a.satellitePoles,b.satellitePoles) && a.stylesheetSha1 == b.stylesheetSha1;
 }
 
 // Fetches the manifest (and the stylesheet when its digest changed) and publishes them; load thread only.
@@ -526,7 +526,7 @@ void dropReplacedFiles() {
         if (!svc || std::strtoull(svc->base.version.c_str(), nullptr, 10) < newestStreet) return;
     }
     const std::map<std::string, std::string> versions{
-        {"sat", svc->satellite.version}, {"ground", svc->detail.version}, {"pole", svc->poles.version},
+        {"sat", svc->satellite.version}, {"satp", svc->satellitePoles.version}, {"ground", svc->detail.version}, {"pole", svc->poles.version},
         {"dvmt", svc->materials.version}, {"lmodel", svc->models.version}, {"dvem", svc->detailCoverage.version}};
     const auto isCurrentBuilt = [&](const std::string& layer, int z, std::uint32_t x, std::uint32_t y, const std::string& name) {
         for (std::uint8_t i = 0; i < kMeshLayers; ++i) {
@@ -1834,6 +1834,9 @@ template <class K, class V> bool arriving(const std::vector<std::pair<K, V>>& bu
 // Verification: auto-uploaded "ground built/upload" log lines; colours checked on the host (hostcheck/ground_check.cpp).
 // Satellite mode (setSatellite): style-7 imagery workers (satelliteWorker), guarded by `mutex` like the ground containers.
 std::atomic<bool> satelliteMode{false};
+// Pole photos (style 91) share these containers and VkSatellite under TileKey{ground::kPoleKeyBase + face, x, y}: always the zoom-4
+// cube cells x, y in {7, 8}, which exactly hold the photographed cap (style 7 levels stay < 64).
+constexpr int kSatPoleZoom = 4;
 std::vector<TileKey> satWanted;
 std::set<TileKey> satBusy, satFailed, satEmpty;
 std::vector<std::pair<TileKey, std::shared_ptr<const satellite::Image>>> satBuilt;
@@ -2126,14 +2129,17 @@ void satelliteWorker() {
             std::lock_guard<std::mutex> l(mutex);
             return std::find(satWanted.begin(), satWanted.end(), key) != satWanted.end();
         };
+        const int face = key.z >= ground::kPoleKeyBase ? key.z - ground::kPoleKeyBase : 0;   // 2 / 5 = a pole photo, 0 = style 7
         try {
             char name[160];
-            std::snprintf(name, sizeof name, "/sat-%s-%d-%u-%u.bin", svc->satellite.version.c_str(), key.z, key.x, key.y);
+            if (face) std::snprintf(name, sizeof name, "/satp-%s-%d-%u-%u.bin", svc->satellitePoles.version.c_str(), face, key.x, key.y);
+            else std::snprintf(name, sizeof name, "/sat-%s-%d-%u-%u.bin", svc->satellite.version.c_str(), key.z, key.x, key.y);
             const std::string path = cacheDir.empty() ? std::string() : cacheDir + name;
             std::vector<std::uint8_t> raw = path.empty() ? std::vector<std::uint8_t>() : readWholeFile(path);
             const bool fromDisk = !raw.empty();
             if (raw.empty()) {
-                const auto request = apple::satelliteRequest(*svc, key.z, key.x, key.y);
+                const auto request = face ? apple::satellitePoleRequest(*svc, face, kSatPoleZoom, key.x, key.y)
+                                          : apple::satelliteRequest(*svc, key.z, key.x, key.y);
                 char what[64]; std::snprintf(what, sizeof what, "satellite %d/%u/%u", key.z, key.x, key.y);
                 auto r = getWithRetry(request.url, request.headers, what, kTileRefusalsBeforeNewManifest, [&] { return !wanted(); });
                 if (r.cancelled) { std::lock_guard<std::mutex> l(mutex); satBusy.erase(key); continue; }
@@ -2650,6 +2656,24 @@ void renderLoop() {
                     }
                     if (plan.size() == before) holes.push_back(s);
                 }
+            }
+            // Pole photos on the globe, drawn first so the Mercator photos cover their outer ring (iOS clips them at |z| > 0.9954 of the
+            // unit globe instead). A pole is wanted while the view reaches the first / last tile row or its centre lies beyond it.
+            if (sat && globeOn && svc && !svc->satellitePoles.endpoint.empty()) {
+                bool north = cam.cy < 0.01, south = cam.cy > 0.99;
+                for (const auto& k : data) { north |= k.y == 0; south |= k.y + 1 == (1u << k.z); }
+                std::vector<VkRenderer::SatPlan> poles;
+                for (const int face : {2, 5}) {
+                    if (!(face == 2 ? north : south)) continue;
+                    for (const std::uint32_t cx : {7u, 8u})
+                        for (const std::uint32_t cy : {7u, 8u}) {
+                            const TileKey s{ground::kPoleKeyBase + face, cx, cy};
+                            if (emptyNow.count(s)) continue;
+                            if (renderer->hasSatellite(s)) poles.push_back({s, s, {0.f, 0.f, 1.f, 1.f}});
+                            else missing.push_back(s);
+                        }
+                }
+                plan.insert(plan.begin(), poles.begin(), poles.end());
             }
             // Receipt: how much imagery this frame draws (own image or ancestor stand-in) and what is still on its way.
             static std::size_t lastPlan = SIZE_MAX, lastMissing = SIZE_MAX;

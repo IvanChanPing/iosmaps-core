@@ -224,7 +224,7 @@ std::size_t VkSatellite::draw(VkCommandBuffer cmd, const std::vector<Draw>& draw
         std::copy(d.transform, d.transform + 4, p.transform);
         std::copy(rotation, rotation + 4, p.rotation);
         std::copy(d.crop, d.crop + 4, p.crop);
-        p.view[0] = float(d.record); p.view[1] = d.globe ? 1.f : 0.f; p.view[2] = obliqueCos; p.view[3] = d.alpha;
+        p.view[0] = float(d.record); p.view[1] = d.face ? float(d.face) : d.globe ? 1.f : 0.f; p.view[2] = obliqueCos; p.view[3] = d.alpha;
         vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p);
         vkCmdDrawIndexed(cmd, indexCount_, 1, 0, 0, 0);
         it->second.lastFrame = frame;

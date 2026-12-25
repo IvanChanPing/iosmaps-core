@@ -34,5 +34,13 @@ int main() {
     f.set({{{5, 2, 2}, {5, 2, 2}}}, {}); want(!f.leaving(), "photos that left the screen are dropped");
     for (int i = 0; i < 300; ++i) f.set(i % 2 ? four : five, {}); want(f.leaving() <= SatFades<P>::kMost, "never more than 64 old photos");
     f.clear(); want(!f.active() && at(f, spot) == -1000, "off is off");
+    // Pole photos (keys 66 / 69) are no map squares: a square without a photo in the corner must not hold one, and one out of view goes at once.
+    const TileKey corner{5, 0, 0}, pole{66, 7, 7};
+    SatFades<P> g;
+    g.set({{corner, corner}, {pole, pole}}, {}); g.set({{{6, 0, 0}, {6, 0, 0}}, {pole, pole}}, {{6, 1, 0}});
+    want(g.leaving() == 1, "a pole photo that stays is not doubled");
+    g.set({{{6, 0, 0}, {6, 0, 0}}}, {corner});
+    bool poleLeft = false; g.each([&](const P& p, float) { poleLeft |= p.geom.z >= SatFades<P>::kFirstPole; });
+    want(!poleLeft, "a pole photo out of view goes at once");
     std::printf(bad ? "sat_fade_check FAILED\n" : "sat_fade_check PASS\n"); return bad != 0;
 }

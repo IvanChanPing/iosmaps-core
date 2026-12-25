@@ -13,7 +13,7 @@
 namespace iosmaps::core {
 class VkSatellite {
 public:
-    struct Draw { TileKey tex; float crop[4]; float transform[4]; std::uint32_t record = 0; bool globe = false; float alpha = 1; };
+    struct Draw { TileKey tex; float crop[4]; float transform[4]; std::uint32_t record = 0; bool globe = false; float alpha = 1; int face = 0; };   // face 2 / 5 = pole photo
     VkSatellite(VkDevice device, VkPhysicalDevice physical, VkQueue queue, std::uint32_t queueFamily);
     ~VkSatellite();
     VkSatellite(const VkSatellite&) = delete;

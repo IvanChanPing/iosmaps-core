@@ -1576,6 +1576,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // of the map draws; on the globe / perspective camera each tile bends with its own record (after map + ground ones).
         if (satelliteOn_ && satellite_) {
             std::vector<VkSatellite::Draw> sd;
+            static_assert(SatFades<SatPlan>::kFirstPole == ground::kPoleKeyBase);
             satellitePlan_.each([&](const SatPlan& p, float alpha) {
                 if (!satellite_->has(p.tex)) return;
                 VkSatellite::Draw d{};
@@ -1584,10 +1585,18 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if (globeOn_) {
                     const std::size_t index = live.size() + groundDraw_.size() + sd.size();
                     if (index >= kGlobeRecords) return;
-                    const globe::TileRecord record = globe::tileRecord(p.geom, globeView_);
+                    // Pole photo (style 91): cube cell on the whole ellipsoid (sat.vert face branch), so its record is Earth's own box.
+                    const int face = p.geom.z >= ground::kPoleKeyBase ? p.geom.z - ground::kPoleKeyBase : 0;
+                    constexpr double kCentre[3] = {0, 0, 0}, kEarth[3] = {6378137.0, 6378137.0, 6356752.314245179};
+                    const globe::TileRecord record = face ? globe::boxRecord(kCentre, kEarth, globeView_) : globe::tileRecord(p.geom, globeView_);
                     std::memcpy(globeBytes + kGlobeHeaderBytes + index * sizeof record, &record, sizeof record);
-                    d.record = static_cast<std::uint32_t>(index); d.globe = true;
-                } else tileTransform(camera_, p.geom, d.transform);
+                    d.record = static_cast<std::uint32_t>(index); d.globe = true; d.face = face;
+                    if (face) {   // cell -> cube-face coordinate: st = position * xy + zw, 16 cells a side at zoom 4
+                        d.transform[0] = d.transform[1] = 1.f / 16.f;
+                        d.transform[2] = float(p.geom.x) / 16.f; d.transform[3] = float(p.geom.y) / 16.f;
+                    }
+                } else if (p.geom.z >= ground::kPoleKeyBase) return;   // never planned flat
+                else tileTransform(camera_, p.geom, d.transform);
                 sd.push_back(d);
             });
             vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, satellite_->layout(), 0, 1, &globeFrames_[frame_].set, 0, nullptr);

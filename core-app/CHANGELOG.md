@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 13:35 — Satellite: the North and South Pole now show Apple's real photos (blue Arctic sea, white Antarctica) instead of a plain grey cap.
 - 2026-12-25 13:21 — Satellite: when you zoom, the old photos fade into the new ones instead of jumping to other colours.
 - 2026-12-25 13:21 — Streets no longer flash when the detailed streets appear or disappear as a whole; the earlier fix missed that moment.
 - 2026-12-25 12:51 — Streets no longer flash lighter for a moment each time a new piece of the map fades in while zooming.

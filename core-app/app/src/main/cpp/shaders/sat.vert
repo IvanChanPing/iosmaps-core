@@ -8,7 +8,7 @@ layout(push_constant) uniform Push {
     vec4 transform;   // flat: clip = pos * xy + zw (tile -> clip, y flipped)
     vec4 rotation;    // 2x2 Android surface pre-rotation
     vec4 crop;        // texture sub-rectangle u0, v0 (from the image top), du, dv
-    vec4 view;        // x = record index, y = 1 globe / 0 flat, z = oblique cos (flat), w = opacity (sat.frag)
+    vec4 view;        // x = record index, y = 0 flat / 1 globe / 2 or 5 the cube face of a pole photo, z = oblique cos (flat), w = opacity (sat.frag)
 } pc;
 struct TileRecord {
     mat4 mvp;
@@ -30,7 +30,17 @@ vec4 bernstein(float t) {
 void main() {
     uv = pc.crop.xy + vec2(position.x, 1.0 - position.y) * pc.crop.zw;
     vec4 clip;
-    if (pc.view.y > 0.5) {
+    if (pc.view.y > 1.5) {
+        // Pole photo (style 91), iOS DaVinci::globe_texture_vertex: st in the cube face -> quadratic UV -> point on the unit globe;
+        // the record is the ellipsoid's box. The picture's rows run along +t (checked against style 7 in the ring both cover,
+        // 2026-12-25: correlation 0.87 north; every flipped or turned reading is below 0.41).
+        vec2 st = position * pc.transform.xy + pc.transform.zw - 0.5;
+        vec2 q = 4.0 / 3.0 * st * (abs(st) + 1.0);
+        vec3 P = normalize(pc.view.y < 3.0 ? vec3(-q.x, -q.y, 1.0) : vec3(q.y, q.x, -1.0));
+        uv = position;
+        clip = records[int(pc.view.x)].mvp * vec4(P, 1.0);
+        clip.z = clip.w - dot(horizon, clip);
+    } else if (pc.view.y > 0.5) {
         TileRecord r = records[int(pc.view.x)];
         float y = position.y;
         float v = dot(r.latCoeffs, vec4(1.0, y, y * y, y * y * y));
