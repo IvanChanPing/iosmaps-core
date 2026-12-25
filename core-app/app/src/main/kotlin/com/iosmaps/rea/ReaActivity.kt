@@ -223,7 +223,17 @@ abstract class ReaActivity : ComponentActivity() {
 
     // Apple Maps links (MapLinks.kt; owner 2026-12-25). A link that starts the app waits here until the map is ready.
     private var pendingLink: MapLinks.Link? = null
+    private var pendingLinkText: String? = null
     private var linkSeq = 0
+    /** Save only an unconsumed incoming URL. Recreation reparses it before the map-ready dispatch. */
+    override fun onSaveInstanceState(outState: android.os.Bundle) {
+        outState.putString("pending-map-link", pendingLinkText)
+        super.onSaveInstanceState(outState)
+    }
+    protected fun restoreMapLink(saved: android.os.Bundle?, incoming: Intent?) {
+        if (saved == null) openMapLink(incoming)
+        else saved.getString("pending-map-link")?.let { openMapLink(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(it))) }
+    }
     /** A tapped maps.apple.com / maps.apple / maps: link, or text with such a link shared to the app. Other intents are ignored. */
     protected fun openMapLink(intent: Intent?) {
         val shared = intent?.action == Intent.ACTION_SEND
@@ -233,6 +243,8 @@ abstract class ReaActivity : ComponentActivity() {
             else -> null
         }
         if (text == null) { if (shared) linkNote("There is no Apple Maps link in that text"); return }
+        pendingLinkText = text; pendingLink = null
+        Directions.cancelLinked()
         val seq = ++linkSeq
         Thread({
             val short = MapLinks.isShort(text)
@@ -240,14 +252,14 @@ abstract class ReaActivity : ComponentActivity() {
             mainHandler.post {
                 if (seq != linkSeq || isDestroyed) return@post
                 DiagLog.post("map link shared=$shared short=$short kind=${link?.action?.javaClass?.simpleName} map=${link?.map}")   // never what is in it
-                if (link == null) linkNote("Couldn't open this link") else { pendingLink = link; runMapLink() }
+                if (link == null) { pendingLinkText = null; linkNote("Couldn't open this link") } else { pendingLink = link; runMapLink() }
             }
         }, "map-link").start()
     }
     private fun linkNote(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
     private fun runMapLink() {
         val map = googleMap ?: return; val link = pendingLink ?: return
-        pendingLink = null
+        pendingLink = null; pendingLinkText = null
         if (navigating) { linkNote("End the route first to open a link"); return }
         if (Directions.place != null) Directions.close()
         centreOnNextFix = false; cancelPlaceFlight("link")
@@ -276,7 +288,8 @@ abstract class ReaActivity : ComponentActivity() {
         val fits = listOfNotNull(latSpan?.let { log2(high * kotlin.math.cos(Math.toRadians(at.latitude)) * 360 / (256 * it)) }, lonSpan?.let { log2(wide * 360 / (256 * it)) })
         val z = zoom?.minus(1) ?: fits.minOrNull() ?: if (center != null) 14.0 else now.zoom.toDouble()   // the iPhone's z=N is our N-1 (measured 2026-12-21)
         locationState = LocationState.Off; MapChromeState.showRecenter = true
-        map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(at, z.toFloat().coerceIn(2f, 20f), pitch?.toFloat()?.coerceIn(0f, 60f) ?: 0f, heading?.toFloat() ?: 0f)))
+        val orientation = com.iosmaps.core.SmallIssues.orientation(heading, pitch, now.bearing, now.tilt)
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition(at, z.toFloat().coerceIn(2f, 20f), orientation[1].toFloat(), orientation[0].toFloat())))
     }
 
     /** The REA home screen over the map (REA setContent minus the Navigation SDK parts). */
@@ -290,6 +303,24 @@ abstract class ReaActivity : ComponentActivity() {
                 // Live trip (Directions GO): the nav screen replaces the browse chrome until End Route.
                 val trip = com.iosmaps.core.nav.NavTrip.state.collectAsState().value
                 val navigating = isGuiding(trip)
+                // Recovery uses the existing dialog and GO permission path, after explicit user acceptance.
+                // An existing navigation service owns an active trip across Activity recreation.
+                var resume by remember { mutableStateOf(if (com.iosmaps.core.nav.NavService.running || pendingLinkText != null) null else com.iosmaps.core.nav.NavTrip.savedTrip(this@ReaActivity)) }
+                if (!navigating) resume?.let { saved ->
+                    CollectionDialog("Resume Route to ${saved.name}", { resume = null }) {
+                        CollectionAction("Resume Route") {
+                            val mode = when (saved.transport) { 1 -> TravelMode.Walk; 2 -> TravelMode.Cycle; else -> TravelMode.Drive }
+                            val settings = getSharedPreferences(com.iosmaps.core.nav.NavTrip.SETTINGS, MODE_PRIVATE)
+                            startTrip(NavigationRequest.forGo(null, saved.name, saved.lat to saved.lng, mode, null,
+                                emptyList(), emptyList(), emptyList(), emptyList(),
+                                settings.getBoolean(com.iosmaps.core.nav.NavTrip.KEY_AVOID_TOLLS, false),
+                                settings.getBoolean(com.iosmaps.core.nav.NavTrip.KEY_AVOID_HIGHWAYS, false)), saved.stepsOnly)
+                            if (hasLocationPermission()) resume = null
+                        }
+                        CollectionAction("Discard Route") { com.iosmaps.core.nav.NavTrip.clearSavedTrip(this@ReaActivity); resume = null }
+                        CollectionAction("Later") { resume = null }
+                    }
+                }
                 // Preview strokes and ETA bubbles must yield to the depth-tested navigation layer.
                 androidx.compose.runtime.LaunchedEffect(navigating) {
                     userDot.hidden = navigating   // turn-by-turn draws its own car
@@ -842,7 +873,7 @@ abstract class ReaActivity : ComponentActivity() {
     /** GO (Directions): the live trip runs in C++ (com.iosmaps.core.nav.NavTrip -> nav_session.cpp) and NavScreen shows over the
      * map (ReaContent). Driving, walking and cycling; needs location, asked here if missing.
      * The tapped row's index is kept so the same alternative is driven when Apple returns it again from the first GPS fix. */
-    private fun startTrip(request: NavigationRequest) {
+    private fun startTrip(request: NavigationRequest, stepsOnly: Boolean = false) {
         DiagLog.post("nav go mode=${request.mode?.name} route=${request.routeIndex} coords=${request.hasCoordinates}")
         val transport = when (request.mode) { TravelMode.Drive -> 0; TravelMode.Walk -> 1; TravelMode.Cycle -> 2; else -> -1 }
         if (transport < 0) {
@@ -855,7 +886,8 @@ abstract class ReaActivity : ComponentActivity() {
         }
         if (android.os.Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        com.iosmaps.core.nav.NavTrip.start(this, request.lat, request.lon, request.name, preferRoute = request.routeIndex, transport = transport)
+        com.iosmaps.core.nav.NavTrip.start(this, request.lat, request.lon, request.name, stepsOnly = stepsOnly, preferRoute = request.routeIndex, transport = transport,
+            avoidTolls = request.avoidTolls, avoidHighways = request.avoidHighways)
     }
 
     private fun hasLocationPermission() =

@@ -1,5 +1,7 @@
 package com.iosmaps.rea
 
+import androidx.lifecycle.repeatOnLifecycle
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -138,10 +140,19 @@ private fun LiveIcon(color: Color, sizeDp: Float) {
     }
 }
 
-/** transitDeparturesSection — "Departures" title, one white box per line, provider credit; rows open the line sheet. */
+/** transitDeparturesSection — "Departures" title, one white box per line, provider credit; rows open the line sheet.
+ * While the selected card is STARTED, the existing store refetches expired departures without replacing its photos.
+ * Rust TTL and Kotlin syntax checked; actual feed renewal and line-sheet rendering need Android runtime checks. */
 @Composable
-internal fun TransitDeparturesSection(t: TransitDetails, station: Pair<Double, Double>) {
+internal fun TransitDeparturesSection(t: TransitDetails, station: Pair<Double, Double>, place: PlaceResult) {
     val now = rememberNow()
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    // The existing countdown is a view clock, not a feed refresh. Stop polling when this card leaves composition.
+    LaunchedEffect(place.id, owner) {
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) { PlaceDetailsStore.refreshTransit(place); delay(30_000) }
+        }
+    }
     var openLine by remember(t) { mutableStateOf<Pair<TransitGroup, TransitDirection>?>(null) }
     LaunchedEffect(t) { DiagLog.post("transit card groups=${t.groups.size} dirs=${t.groups.sumOf { it.directions.size }} incidents=${t.incidents.size} window=${t.windowSec}") }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LiveTune.transitBoxGap.dp)) {

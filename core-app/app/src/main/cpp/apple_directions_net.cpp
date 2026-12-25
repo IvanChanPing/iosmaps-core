@@ -14,6 +14,8 @@
 #include <thread>
 #include <stdexcept>
 
+extern "C" std::uint32_t ui_route_avoids(std::uint32_t transport);
+
 namespace iosmaps::core::directions {
 namespace {
 std::vector<std::uint8_t> fetch(const std::vector<std::uint8_t>& request) {
@@ -59,8 +61,12 @@ void heights(const Json& result) {
 
 Json directions(const Request& request) {
     const auto t0 = std::chrono::steady_clock::now();
-    auto written = start(request, false);
-    auto phonetic = start(request, true);
+    // Snapshot Rust's persisted preference values once, before either parallel request is launched.
+    // Preview, reroute and live-trip callers therefore use identical options; defaults preserve golden requests.
+    Request configured = request;
+    configured.pedestrianAvoids = ui_route_avoids(request.mode == "walk" ? 2 : request.mode == "cycle" ? 3 : 0);
+    auto written = start(configured, false);
+    auto phonetic = start(configured, true);
     const auto wr = written.get();   // throws the written failure
     std::vector<std::uint8_t> ph;
     bool havePhonetic = false;

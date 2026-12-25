@@ -77,8 +77,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
 
 /**
  * Directions — the iOS Directions sheet (user template screenshot 2026-11-30): "Directions" title + X circle,
@@ -233,8 +231,10 @@ object Directions {
      * Verification: source guard reviewed; rapid reopen acceptance pending. */
     fun releaseClosedPresentation() { if (place == null) closedPresentation = null }
 
-    /** with / by: the stops and the way to travel that a link names; else from here, in the preferred way. */
+    /** with / by: the stops and the way to travel that a link names; else from here, in the preferred way.
+     * Opening owns the lookup generation so an older link cannot replace these rows. Source/PSI checked. */
     fun open(p: PlaceResult, with: List<Stop>? = null, by: TravelMode? = null) {
+        linkGen++ // Ordinary navigation supersedes any linked-stop lookup still resolving.
         closedPresentation = null
         // Starting mode + Driving avoids come from Profile > Preferences (RoutePrefs, iOS sim 2026-12-05); was always Drive.
         mode = by ?: RoutePrefs.defaultMode; DiagLog.post("dir open mode=${mode.name}"); place = p
@@ -242,6 +242,8 @@ object Directions {
         stops.clear(); stops.addAll(with ?: listOf(Stop("Your Location", null), Stop(p.name, p.id, lat = p.lat, lon = p.lon))); endAddStop(); fetch()
     }
     private var linkGen = 0
+    /** An incoming non-trip link also supersedes any linked-stop lookup, before its sheet has opened. */
+    internal fun cancelLinked() { ++linkGen }
     /** The trip of an Apple Maps link: every stop is found first (route requests need points), then the sheet opens as for a place. */
     internal fun openLinked(spots: List<MapLinks.Spot>, wanted: String?, notFound: () -> Unit) {
         val g = ++linkGen; val vp = PlaceSearch.viewport()
@@ -254,7 +256,7 @@ object Directions {
                 p to p?.let { Stop(it.name, it.id, lat = it.lat, lon = it.lon) }
             }
             main.post {
-                if (g != linkGen) return@post
+                if (!com.iosmaps.core.SmallIssues.current(g, linkGen)) return@post
                 val end = found.lastOrNull()?.first; val all = found.mapNotNull { it.second }
                 DiagLog.post("map link trip stops=${spots.size} found=${all.size} mode=$wanted")
                 if (end == null || all.size != spots.size) { notFound(); return@post }
@@ -267,6 +269,7 @@ object Directions {
      * Visual: route rows/status/stops remain during the existing slide-out, without delaying cancellation.
      * Verification: source ordering reviewed; rendered exit pending. */
     fun close() {
+        linkGen++ // Closing also cancels a link that has not opened its sheet yet.
         closedPresentation = presentation()
         DiagLog.post("dir close"); gen++; place = null; departAtMs = 0L; hideStaleRoutes = false; routes.clear(); status = DirectionsStatus.Idle; endAddStop(); onRoutesChanged()
     }
@@ -599,7 +602,8 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
                     val destinationStops = presentation.stops.drop(1)
                     val last = destinationStops.lastOrNull() ?: return@RouteRow
                     if (Directions.stops.first().placeId != null) Toast.makeText(context, "Navigation starts from your location", Toast.LENGTH_SHORT).show()
-                    val lastCoordinates = if (last.placeId == null) r.userPosition else if (last.placeId == place.id) place.lat to place.lon else null
+                    val lastCoordinates = com.iosmaps.core.SmallIssues.destination(last.lat, last.lon, last.placeId == null,
+                        r.userPosition, last.placeId == place.id, place.lat, place.lon)
                     val multi = destinationStops.size > 1
                     Directions.onStartNavigation(NavigationRequest.forGo(last.placeId?.takeUnless(::isCoordinateId), last.name, lastCoordinates, presentation.mode, r.routeToken,
                         if (multi) destinationStops.map { it.placeId?.takeUnless(::isCoordinateId).orEmpty() } else emptyList(),
@@ -769,7 +773,9 @@ private fun StopRow(
 @Composable
 private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit, onGo: () -> Unit) {
     val fill by animateColorAsState(if (selected) dirGroup else Color.Transparent, tween(200), label = "routeSelection")
-    val eta = LocalTime.now().plusSeconds(r.seconds).format(DateTimeFormatter.ofPattern("h:mm a"))
+    // Rust computes from the selected departure; Android supplies the existing time presentation.
+    val eta = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date(
+        com.iosmaps.core.SmallIssues.eta(System.currentTimeMillis(), Directions.departAtMs, r.seconds)))
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(fill)
             .clickable(onClick = onSelect).padding(horizontal = 14.dp, vertical = 12.dp),
@@ -838,13 +844,16 @@ private fun PillDialog(open: Boolean, onDismiss: () -> Unit, content: @Composabl
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun NowPill(interactive: Boolean) {
+    // Reopening retains the selected departure via Rust; Calendar/TimePicker only present and edit its local time.
     var open by remember { mutableStateOf(false) }
     val at = Directions.departAtMs
     val label = if (at == 0L) "Now" else "Depart " + java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date(at))
     DirPill(label, interactive) { open = true }
     PillDialog(open, { open = false }) {
-        val now = remember { java.util.Calendar.getInstance() }
-        val state = androidx.compose.material3.rememberTimePickerState(now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE), false)
+        val now = remember(at, open) { java.util.Calendar.getInstance().apply {
+            timeInMillis = com.iosmaps.core.SmallIssues.departure(at, System.currentTimeMillis()) } }
+        val state = androidx.compose.runtime.key(at, open) {
+            androidx.compose.material3.rememberTimePickerState(now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE), false) }
         Column(Modifier.clip(RoundedCornerShape(20.dp)).background(MapsAppearance.panel).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             BasicText("Depart at", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = MapsAppearance.foreground))
             Spacer(Modifier.height(14.dp))

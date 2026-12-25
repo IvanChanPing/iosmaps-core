@@ -1,4 +1,12 @@
 # Changelog
 
+## small22-source-20261225 — 2026-12-25 15:53 UTC — source-only / unreleased
+
+- Implements all22 audited small issues using Rust policies and existing Android/JNI/C++ wiring: destination and route preference handoff, bounded voice levels, scheduled ETA, picker selection and saved-trip resume; link restoration, query generation recovery and Look Around retry; transit refresh and Apple place ETA; wrapped map bounds; photo pan bounds and identity; updater retry deadlines, complete release notes, validated canonical artifacts and callback ownership.
+- Host checks: Rust81/81; native golden126500 assertions/0failures, including walking/cycling preference fields in both request variants; Kotlin2.5 PSI17 files/0syntaxerrors; git diff --check passed. Android compilation, APK and UI acceptance have not run. Native map regressions remain outside this isolated source change.
+- Commit/finalize deferred: the existing finalizer writes root-filesystem task state/logs and enables automatic local merge, conflicting with current storage restrictions and worktree isolation. No commit, merge or push is claimed.
+
 - Satellite: real mountains. Tilt the map and the ground rises to its true height from Apple's own height tiles; nearer ridges hide what is behind them, and the camera, pins, routes and 3D city models stand on the same ground.
 - Adds a transit tile reader (navcam::transit) and a transit_dump example; transit lines are read but not drawn yet.
+
+- 2026-12-25 16:17 UTC — Source-only small22-source-20261225 administrative finalization supersedes the earlier helper blocker; preserves isolated feature branch and all22 audited fixes.
