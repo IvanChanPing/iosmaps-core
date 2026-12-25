@@ -80,7 +80,14 @@ public:
     }
     bool hasGround(const TileKey& key) const { return ground_ && ground_->has(key); }
     // Item 13 landmarks: models the last perspective frame placed but could not draw (not on the GPU), and their upload.
-    std::vector<VkLandmarks::Key> landmarkMissing() const { return landmarkMissing_; }
+    std::vector<VkLandmarks::Key> landmarkMissing() const {
+        // The last frame's list predates this iteration's uploads. Retry only actual misses.
+        // Check the next worker batch against successful uploads from the same render loop.
+        std::vector<VkLandmarks::Key> missing;
+        for (const auto& key : landmarkMissing_)
+            if (!landmarks_ || !landmarks_->has(key)) missing.push_back(key);
+        return missing;
+    }
     bool uploadLandmark(const VkLandmarks::Key& key, const landmark::Model& model, std::string& error) {
         return landmarks_ && landmarks_->upload(key, model, frameNumber_, error);
     }

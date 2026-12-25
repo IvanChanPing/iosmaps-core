@@ -41,6 +41,9 @@ public:
     bool drawFlat(VkCommandBuffer cmd, const Key& key, const float mvp[16], const float light[4], const float rotation[4], float opacity,
                   VkViewport viewport, std::uint64_t frame);
     void evict(std::size_t keep, std::size_t budget, std::uint64_t frame);
+    // Leave half the descriptor pool for incoming models while retired sets await their fence.
+    // Post-present eviction still applies the byte limit. Check resident and MB in upload logs.
+    static constexpr std::size_t residentLimit() { return kMaxModels / 2; }
     void trim();
     void destroyRetired(std::uint64_t frame, bool all);
     std::size_t bytes() const { return bytes_; }

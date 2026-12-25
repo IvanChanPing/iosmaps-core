@@ -186,7 +186,8 @@ void colorOf(std::uint32_t argb, float out[4]) {
 }  // namespace
 
 struct VkRenderer::Live { GpuTile* tile;const DrawItem* item;VkRect2D scissor;const std::vector<DrawBatch>* batches;const DrawCullingGrid* visibility;float step,part;
-    std::shared_ptr<const PreparedBatches> prepared;int styleKey,fadeStyleKey;double styleAt;bool held; };   // step, part: scene.hpp lookAt
+    std::shared_ptr<const PreparedBatches> prepared;int styleKey,fadeStyleKey;double styleAt;bool held;
+    std::size_t globeRecord; };   // Index shared by the vertex shaders and view_cells, independent of piece order.
 VkRenderer::VkRenderer(ANativeWindow*window,FadeTotals& fades):window_(window),fades_(fades){}
 
 // Purpose: retire the render session. Invocation: render-owner destruction.
@@ -1159,6 +1160,9 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
             // over-budget eviction still takes them sooner (WebRender bug 1676909 / MapLibre out-of-view LRU).
             order.push_back({(d > kFarHalfScreens || levelFar(id)) && t.lastUsed + kFarIdleSeconds <= clock_.now, d, id});
         }
+    // Model pressure is independent of whether any map tiles are eligible for eviction.
+    // Check repeated keys on a dense zoom tour, including frames with all map tiles pinned.
+    if (landmarks_) landmarks_->evict(VkLandmarks::residentLimit(), 96u << 20, frameNumber_);
     if (order.empty()) return out;
     std::sort(order.begin(), order.end(), [](const Candidate& a, const Candidate& b) {
         return a.far != b.far ? a.far : a.distance > b.distance;   // far tiles first, then farthest first
@@ -1176,7 +1180,6 @@ std::vector<VkRenderer::Evicted> VkRenderer::evict(std::size_t keep, const std::
         tiles_.erase(it);
     }
     if (ground_) ground_->evict(kGroundKeep, kGroundBudget, frameNumber_);
-    if (landmarks_) landmarks_->evict(24, 96u << 20, frameNumber_);   // OURS: 24 models / 96 MB
     if (satellite_) satellite_->evict(80, frameNumber_);              // OURS: 80 images: photos of 1 MB, height tiles of 0.25 MB
     return out;
 }
@@ -1370,6 +1373,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // includes scheduling and driver waits, so it is not CPU sample attribution or GPU execution time.
     // Verification: interval-order/source parse checks; actual timings require the next phone build.
     std::array<double, 4> recordParts{};
+    std::size_t mapRecords = 0;
     auto recordPartAt = stageAt;
     const auto finishRecordPart = [&](std::size_t part) {
         const auto now = std::chrono::steady_clock::now();
@@ -1606,9 +1610,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         bool lookMissing = false; std::size_t mixedCount = 0;
         if (lookFrom_ >= 0 && mixed_.size() < paintItems_.size()) mixed_.resize(paintItems_.size());   // before any pointer into it
         if (lookFrom_ < 0 && !mixed_.empty()) std::vector<std::vector<DrawBatch>>().swap(mixed_);
-        // Globe (slice S1): each drawn tile gets one record (bending data, globe.cpp tileRecord) in this frame's storage
-        // buffer, after a 16-byte header holding the horizon plane (globeHorizon). Record index = index in `live`.
-        // OURS: detail streets (layer 2) and buildings (layer 3) stay off the globe; no flat screen-rectangle clip.
+        // Share the transform across pieces and layers of a source tile for this frame only.
+        // Height correction changes the matrix. Clips, styles and fades remain per draw.
+        // Compare mapRecords with tiles on a tilted zoom and check for skipped globe records.
+        std::map<std::pair<TileKey, bool>, std::size_t> recordByTile;
         auto* globeBytes = static_cast<unsigned char*>(globeFrames_[frame_].mapped);
         if (globeOn_) { float horizon[4]; globeHorizon(globeView_, horizon); std::memcpy(globeBytes, horizon, sizeof horizon); }
         const bool globeNearDraw = globeOn_ && !globe::splined(globeView_);
@@ -1622,19 +1627,28 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (it == tiles_.end() || !it->second.buffer || it->second.styled.empty()) continue;
             VkRect2D sc = full;
             if (!globeOn_ && item.clip && !physicalScissor(item.rect, sc)) continue;
+            std::size_t recordIndex = 0;
             if (globeOn_) {
-                if (live.size() >= kGlobeRecords) {
+                const bool raised = streetZero_ != 0 && terrainG_ > 0 && (it->second.heightMetres > 0 || item.id.layer == 3);
+                const auto key = std::make_pair(item.id.key, raised);
+                const auto found = recordByTile.find(key);
+                if (found != recordByTile.end()) {
+                    recordIndex = found->second;
+                } else if (records.size() >= kGlobeRecords) {
                     if (globeOverflowLogged_ < 8) { ++globeOverflowLogged_;
-                        diag::log("vk globe records full: %zu tiles, tile z=%d x=%u y=%u skipped", live.size(), item.id.key.z, item.id.key.x, item.id.key.y); }
+                        diag::log("vk globe records full: %zu tiles, tile z=%d x=%u y=%u skipped", records.size(), item.id.key.z, item.id.key.x, item.id.key.y); }
                     continue;
+                } else {
+                    globe::TileRecord record = globe::tileRecord(item.id.key, globeView_);
+                    if (raised) {
+                        double up[4]; globe::upClip(item.id.key, globeView_, up);
+                        for (int i = 0; i < 4; ++i) record.mvp[12 + i] -= static_cast<float>(up[i] * streetZero_ * terrainG_);
+                    }
+                    recordIndex = records.size();
+                    recordByTile.emplace(key, recordIndex);
+                    records.push_back(record);
+                    std::memcpy(globeBytes + kGlobeHeaderBytes + recordIndex * sizeof record, &record, sizeof record);
                 }
-                globe::TileRecord record = globe::tileRecord(item.id.key, globeView_);
-                if (streetZero_ != 0 && terrainG_ > 0 && (it->second.heightMetres > 0 || item.id.layer == 3)) {   // raised streets, roads and buildings
-                    double up[4]; globe::upClip(item.id.key, globeView_, up);
-                    for (int i = 0; i < 4; ++i) record.mvp[12 + i] -= static_cast<float>(up[i] * streetZero_ * terrainG_);
-                }
-                std::memcpy(globeBytes + kGlobeHeaderBytes + live.size() * sizeof record, &record, sizeof record);
-                records.resize(live.size()); records.push_back(record);
             }
             const auto& styled = it->second.styled;
             const auto nearest = [&](int key) {
@@ -1680,9 +1694,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             }
             const int listZoom = pickedKey % kLookKeys;
             live.push_back({&it->second, &item, sc, batches, &prepared->visibility, float(std::clamp(itemStyleAt - listZoom, -1.0, 1.0)), float(std::clamp(exactZoom - listZoom, 0.0, 1.0)),
-                            prepared, pickedKey, coordinated ? frameZoom : -1, itemStyleAt, held});
+                            prepared, pickedKey, coordinated ? frameZoom : -1, itemStyleAt, held, recordIndex});
             ++stats.tiles;
         }
+        mapRecords = records.size();
         lookReady_ = !lookMissing;
         ++styleFrames_; if (__builtin_popcount(frameStyles) > 1) ++styleMixedFrames_;
         lastFrameZoom_ = frameZoom;
@@ -1693,7 +1708,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if (landmarks_) landmarks_->beginFrame(frame_);   // step 5: this frame's tree instance arena
         if (globeOn_ && ground_) for (const auto& k : groundKeys_) {
             if (!ground_->has(k)) continue;
-            const std::size_t index = live.size() + groundDraw_.size();
+            const std::size_t index = mapRecords + groundDraw_.size();
             if (index >= kGlobeRecords) break;
             double boxCentre[3], boxHalf[3];   // style-79 cap tiles carry an ECEF box instead of a Mercator key (item 5c)
             const globe::TileRecord record = ground_->box(k, boxCentre, boxHalf) ? globe::boxRecord(boxCentre, boxHalf, globeView_)
@@ -1717,7 +1732,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 d.alpha = alpha;
                 d.tex = p.tex; std::copy(p.crop, p.crop + 4, d.crop);
                 if (globeOn_) {
-                    const std::size_t index = live.size() + groundDraw_.size() + sd.size();
+                    const std::size_t index = mapRecords + groundDraw_.size() + sd.size();
                     if (index >= kGlobeRecords) return;
                     // Pole photo (style 91): cube cell on the whole ellipsoid (sat.vert face branch), so its record is Earth's own box.
                     const int face = p.geom.z >= ground::kPoleKeyBase ? p.geom.z - ground::kPoleKeyBase : 0;
@@ -1837,7 +1852,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             const float* q = l.tile->quant;
             if (globeOn_) {   // map_globe.vert: tile = q * transform.xy + transform.zw, record = view.x
                 std::copy(q, q + 4, push.transform);
-                push.view[0] = static_cast<float>(&l - live.data());
+                push.view[0] = static_cast<float>(l.globeRecord);
                 // Map each fallback patch to its own half-open child square. XYZ rows
                 // grow south, mesh y grows north. Reset the scale on whole tiles too.
                 const auto& region = l.item->region;
@@ -1972,7 +1987,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 const float none[4] = {}, *lift = push.extra[0] > 1.5f ? none : push.lift;
                 if (cellsOf != current || !std::equal(lift, lift + 4, cellsLift)) {
                     cellsOf = current; std::copy(lift, lift + 4, cellsLift);
-                    cells = view_cells(current->item->id.key.z, reinterpret_cast<const float*>(&records[std::size_t(current - live.data())]), lift, blocks.low, blocks.high);
+                    cells = view_cells(current->item->id.key.z, reinterpret_cast<const float*>(&records[current->globeRecord]), lift, blocks.low, blocks.high);
                 }
                 some = cells != ~0ull;
             }
@@ -2391,7 +2406,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // landmark models (owner 2026-12-18: "3D buildings stay on even when I turn them off").
             // Owner 2026-12-18 ("u never fixed the 3d buildin always on prob"): a tilt with the 3D switch OFF raised them too;
             // now they stand only while the 3D switch is on (buildings3d_) AND the camera is really tilted.
-            // Each building tile already has its record (live index, written above); walls rise along the tile's geodetic up (globe::upClip) by heightScale metres.
+            // use(l) selects the shared record. Walls rise along the tile's geodetic up by heightScale metres.
             // iOS navigation (submitRenderItems 0x1b7228e6c, layoutMaterialRenderables 0x1b75106a4): depth of all buildings first, then their colour
             // blended (nav colours, alpha 0.8): roads show through a building, other buildings never do.
             const bool seeThrough=navBuildings_>0&&solidGlobeDepthPipe_;
@@ -2630,8 +2645,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         newTileSincePresent_ = false;
         lastPresentLog_ = now;
         justPresentedScene_ = true;
-        diag::log("frame presented with scene vertices=%zu batches=%zu tiles=%zu extent=%ux%u", stats.vertices, stats.batches,
-                  stats.tiles, extent_.width, extent_.height);
+        diag::log("frame presented with scene vertices=%zu batches=%zu tiles=%zu extent=%ux%u mapRecords=%zu", stats.vertices, stats.batches,
+                  stats.tiles, extent_.width, extent_.height, mapRecords);
     }
     return Result::Presented;
 }

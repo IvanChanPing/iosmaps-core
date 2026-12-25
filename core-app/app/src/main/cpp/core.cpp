@@ -3004,7 +3004,17 @@ void renderLoop() {
         // draw become the worker's wanted list (most recent first, as placed).
         {
             std::vector<std::pair<std::pair<std::uint64_t, std::uint64_t>, std::shared_ptr<const landmark::Model>>> arrived;
-            { std::lock_guard<std::mutex> l(mutex); arrived.swap(landmarkBuilt); }
+            {
+                std::lock_guard<std::mutex> l(mutex);
+                // Once the batch leaves landmarkBuilt, arriving() no longer protects it.
+                // Take those requests off the worker queue before unlocking for GPU upload.
+                // In a warm zoom replay, compare landmark built/upload keys before any eviction.
+                if (!landmarkBuilt.empty()) {
+                    landmarkWanted.erase(std::remove_if(landmarkWanted.begin(), landmarkWanted.end(),
+                        [&](const auto& k) { return arriving(landmarkBuilt, k); }), landmarkWanted.end());
+                    arrived.swap(landmarkBuilt);
+                }
+            }
             for (const auto& [k, model] : arrived) {
                 std::string why;
                 const bool ok = renderer->uploadLandmark(k, *model, why);
