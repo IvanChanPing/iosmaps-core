@@ -44,18 +44,26 @@ def message(value, data):
             observed_pushes += value['payload'].get('pushes', 0)
 
 
-def tap_label(label, prefix=False, optional=False, dismiss=False):
+def tap_label(label, prefix=False, optional=False, dismiss=False, dialog_title=None):
     """Use actual accessibility bounds for mode controls, never fixed UI positions.
 
     capture invokes this for real layer switches. Every dump is retained; missing
     required controls fail the scenario rather than fabricating a mode change.
     dismiss uses Android Back only after the actual update title is found;
     UpdateDialog documents Back as dismissing the offer without installing it.
+    dialog_title gates the system Close app action on the observed launcher
+    title, Android package and aerr_close ID; target-app ANRs remain failures.
     """
     adb('shell', 'uiautomator', 'dump', '/sdcard/flash-ui.xml')
     xml = adb('shell', 'cat', '/sdcard/flash-ui.xml')
     OUT.joinpath('ui-' + str(len(list(OUT.glob('ui-*.xml')))) + '.xml').write_text(xml)
-    for node in ET.fromstring(xml).iter('node'):
+    tree = ET.fromstring(xml)
+    if dialog_title and not any(node.get('package') == 'android' and node.get('text') == dialog_title
+                                for node in tree.iter('node')):
+        return False
+    for node in tree.iter('node'):
+        if dialog_title and (node.get('package') != 'android' or node.get('resource-id') != 'android:id/aerr_close'):
+            continue
         labels = [node.get('text', ''), node.get('content-desc', '')]
         if any(s.startswith(label) if prefix else s == label for s in labels):
             if dismiss:
@@ -64,6 +72,8 @@ def tap_label(label, prefix=False, optional=False, dismiss=False):
                 return True
             x1, y1, x2, y2 = map(int, re.findall(r'\d+', node.attrib['bounds']))
             adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+            if dialog_title:
+                event('dismiss-launcher-anr')
             return True
     if not optional:
         raise RuntimeError('Required actual UI control missing: ' + label)
@@ -94,6 +104,7 @@ def capture(name):
             ('buildings', '40.75974059207392,-73.9764404296875', '39', ('17.5', '17.1', '16.5', '16.1', '17.1', '17.5')),
         )
         for step, centre, pitch, zooms in cases:
+            tap_label('Close app', optional=True, dialog_title="Pixel Launcher isn't responding")
             tap_label('Build ', prefix=True, optional=True, dismiss=True)
             if step == 'buildings':
                 tap_label('3D mode')
