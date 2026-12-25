@@ -20,12 +20,13 @@ constexpr int kDown = 0, kUp = 1, kMove = 2, kCancel = 3, kPointerDown = 5, kPoi
 constexpr double kDecelerationRate = 0.998;
 constexpr double kFlingThresholdPt = 0.1;
 constexpr double kFlingMinPtPerS = 100;
-// Zoom fling: MapLibre Android MapGestureDetector.java (BSD-2-Clause) onScaleEnd: at most 2.5 levels, lasting (ln(levels + 1/e^2) + 2) * 0.15 s,
-// DecelerateInterpolator 1 - (1 - t)^2, begun when the last finger lifts, within 0.15 s. OURS: how far. MapLibre takes the pixel speed of one
-// finger; here the levels are those whose curve starts at the speed the pinch had, so nothing jumps. Under 1.8 levels a second there are none.
-constexpr double kZoomFlingMax = 2.5, kZoomFlingS = 0.15, kLiftGapS = 0.15;
-constexpr double kSpeedS = 0.1, kStoppedS = 0.04;   // speed over the last 0.1 s; fingers still for 0.04 s have none (Android VelocityTracker)
-double zoomFlingTime(double levels) { return (std::log(levels + std::exp(-2.0)) + 2) * kZoomFlingS; }
+// Zoom fling (owner 2026-12-25 "Fling shoul have easin like iOS an googl maps"): the slow-down of Google Maps' slide, read from libgoogle3.so 26.47
+// (frame update 0x12eebc4, projects/gmaps-camera-engine pan_dynamics.cpp): speed * e^(-5 t), so it goes on for speed / 5; a finger that rests loses
+// its speed with e^(-30 t). OURS: that the zoom uses it (no zoom value of Google's own was found), at most 2.5 levels (MapLibre Android), none under
+// 0.7 levels a second (what 200 pt from the middle moves at Google's lowest slide, 100 pt/s), and the end, 0.0005 levels = 0.07 pt there.
+// Before: MapLibre's 1 - (1 - t)^2, over after 0.3 to 0.4 s, and 6 of 10 pinches of the owner had none (phone log of build 199).
+constexpr double kZoomFlingMax = 2.5, kZoomDecay = 5, kRestDecay = 30, kZoomFlingMin = 0.7, kZoomFlingEnd = 0.0005;
+constexpr double kSpeedS = 0.1, kEventS = 0.02;   // speed over the last 0.1 s; up to 0.02 s between two events is no rest
 // Items 11/12. iOS VKMapGestureCameraController updatePitch:translation: 0x1b7003354 (VectorKit 24B156, JOURNAL 23:45Z):
 // newPitch = beganPitch - translation; past the limit a rubber band 1/(((max - p) 0.55)/4deg - 1) + 1 of a 4 deg band
 // (0x0.0698131701 rad), result clamped to [0, max + 4 deg]. The points -> radians scale lives in MapKit (forbidden):
@@ -150,9 +151,11 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
     bool moved = false;
     // Two-finger gesture state (items 11/12): a new pair starts Undecided; any other finger count ends it.
     if (!sameSet) {
-        if (action == kPointerUp && two_ == Two::PinchRotate && spreads_.size() > 1 && nowS - spreads_.back().at < kStoppedS) {
+        if (action == kPointerUp && two_ == Two::PinchRotate && spreads_.size() > 1) {
             const double time = spreads_.back().at - spreads_.front().at;
-            pinchSpeed_ = time > 0.01 ? (spreads_.back().levels - spreads_.front().levels) / time : 0; pinchEnd_ = nowS;
+            pinchRest_ = nowS - spreads_.back().at;
+            pinchSpeed_ = time > 0.01 ? (spreads_.back().levels - spreads_.front().levels) / time * std::exp(-kRestDecay * std::max(0.0, pinchRest_ - kEventS)) : 0;
+            pinchEnd_ = nowS;
         }
         spreads_.clear();
         if (now.size() == 2) {
@@ -270,19 +273,17 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
     }
     // Any change of the pointer set (down, pointer down/up, up, cancel) re-anchors: no jump when a finger is added/lifted.
     previous_ = (action == kUp || action == kCancel) ? std::vector<Pointer>{} : now;
-    if (action == kUp) startZoomFling(nowS);
+    if (action == kUp) { lift_ = {pinchSpeed_, pinchRest_, nowS - pinchEnd_}; startZoomFling(nowS); }
     if (action == kUp || action == kCancel) pinchSpeed_ = 0;
     return moved;
 }
 
 void Camera::startZoomFling(double nowS) {
-    const double speed = std::abs(pinchSpeed_);
-    if (!(speed > 0) || !(nowS - pinchEnd_ <= kLiftGapS)) return;
-    double low = 0, high = kZoomFlingMax;   // 2 * levels / time = the speed at the start; it grows with the levels
-    for (int i = 0; i < 40; ++i) { const double m = (low + high) / 2; (2 * m / zoomFlingTime(m) < speed ? low : high) = m; }
-    if (low < 0.01) return;
-    zoomLeft_ = zoomWay_ = std::copysign(low, pinchSpeed_);
-    zoomStart_ = nowS; zoomTime_ = zoomFlingTime(low);
+    // It slows down from the first finger that lifts, also while the other one still rests on the screen.
+    const double speed = std::abs(pinchSpeed_) * std::exp(-kZoomDecay * (nowS - pinchEnd_));
+    if (!(speed >= kZoomFlingMin)) return;
+    zoomLeft_ = zoomWay_ = std::copysign(std::min(speed / kZoomDecay, kZoomFlingMax), pinchSpeed_);
+    zoomStart_ = nowS;
 }
 
 // Zoom with the ground under the screen point (x, y) staying there, as touch() does for two fingers.
@@ -361,7 +362,8 @@ bool Camera::step(double nowS) {
         moved = true;
     }
     if (zoomLeft_ != 0) {
-        const double t = std::clamp((nowS - zoomStart_) / zoomTime_, 0.0, 1.0), left = zoomWay_ * (1 - t) * (1 - t);
+        double left = zoomWay_ * std::exp(-kZoomDecay * std::max(0.0, nowS - zoomStart_));
+        if (std::abs(left) < kZoomFlingEnd) left = 0;
         zoomAbout(zoomLeft_ - left, pinchX_, pinchY_);
         zoomLeft_ = left;
         if ((zoomWay_ > 0 && state_.zoom >= kMaxZoom) || (zoomWay_ < 0 && state_.zoom <= minZoomHere())) zoomLeft_ = 0;   // at the end of the zoom range

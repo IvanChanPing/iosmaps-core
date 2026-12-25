@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 20:05 — Zooming on after a pinch now eases out softly, with the slow-down of Google Maps, instead of ending after a third of a second. Gentle pinches and fingers lifted one after the other go on too.
 - 2026-12-25 21:00 — Trips run lighter: while you drive, each piece of the map is prepared once per picture instead of up to four times
 - 2026-12-25 19:09 — Pinch with a flick: the map keeps zooming in or out for a moment and slows down, as in Google Maps. A slow pinch stops where you let go, and a touch stops it.
 - 2026-12-25 20:30 — Trips: tapping GO again after ending a trip, for example when you come back to the app, finds your position again instead of staying on "Locating"

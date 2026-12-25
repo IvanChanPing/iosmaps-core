@@ -59,22 +59,24 @@ int main(){try{
      std::cout<<"fling 1000 pt/s: moved "<<movedPt<<" pt in "<<t<<" s, flinging="<<f.flinging()<<"\n";
      if(f.flinging()||movedPt<499.4||movedPt>499.5+1e-9||std::abs(t-4.25)>0.02)throw std::runtime_error("fling does not match the published model");}
     // Zoom fling: a pinch let go while it moves goes on at its speed, keeps the place in its middle, slows down and stops; a slow, stopped or caught one does not.
-    {struct End{double levels,first,slip,time;};
+    {struct End{double levels,first,slip,time,half;};
      const auto pinch=[](double perS,double pause,double gap,double pitch,bool caught){Camera z(0.3015,0.3758,18);z.setViewport(1080,2376,3);
        if(pitch>0){z.animateTo(0.3015,0.3758,18,0.4,pitch,0,0,true);z.step(0);}
        const int id[2]={1,2};float x[2]={300,500},y[2]={900,1100};const double mx=400,my=1000;double t=1;z.touch(0,1,id,x,y,t);z.touch(5,2,id,x,y,t);
        for(int i=1;i<=24;++i){t+=1.0/120;const double h=100*std::exp2(perS*i/120);x[0]=float(mx-h);x[1]=float(mx+h);y[0]=float(my-h);y[1]=float(my+h);z.touch(2,2,id,x,y,t);z.step(t);}
        const auto ground=[&](double& gx,double& gy){const auto s=z.snapshot();if(!globe::groundPoint(globe::makeView(s.cx,s.cy,s.zoom,s.widthPx,s.heightPx,s.density,s.bearing,s.pitch),float(mx),float(my),gx,gy))throw std::runtime_error("no ground under the pinch");};
        double ax,ay,bx,by;ground(ax,ay);const double from=z.snapshot().zoom;t+=pause;z.touch(6,1,id+1,x+1,y+1,t);t+=gap;z.touch(1,0,id,x,y,t);
-       const double start=t;End e{};double last=from;bool first=true;
+       const double start=t;End e{};double last=from,step=1;bool first=true;
        while(z.flinging()&&t<start+5){t+=1.0/120;z.step(t);const double now=z.snapshot().zoom;if((now-last)*perS<-1e-9)throw std::runtime_error("a zoom fling turns back");
+        if(std::abs(now-last)>step+0.0005)throw std::runtime_error("a zoom fling gets faster");step=std::abs(now-last);if(t-start<0.1387)e.half=step*120;
         if(first){e.first=(now-last)*120;first=false;if(caught)z.touch(0,1,id,x,y,t);}last=now;}
        ground(bx,by);e.levels=last-from;e.time=t-start;e.slip=std::hypot(ax-bx,ay-by)*z.snapshot().pixelsPerWorld();return e;};
      for(const double pitch:{0.0,0.6})for(const double v:{6.0,-6.0}){const End e=pinch(v,0.005,0.02,pitch,false);
        std::cout<<"zoom fling "<<v<<" levels/s, tilt "<<pitch<<": "<<e.levels<<" levels in "<<e.time<<" s, starts at "<<e.first<<", place slips "<<e.slip<<" px\n";
-       if(e.levels*v<=0||std::abs(e.levels)<0.5||std::abs(e.levels)>2.5||e.time>0.5||std::abs(e.first/v-1)>0.1||e.slip>2)throw std::runtime_error("zoom fling");}
+       if(e.levels*v<=0||std::abs(e.levels)<0.5||std::abs(e.levels)>2.5||e.time<1||e.time>1.8||std::abs(e.first/v-1)>0.15||std::abs(e.half/std::abs(e.first)-0.5)>0.05||e.slip>2)throw std::runtime_error("zoom fling");}
      if(std::abs(pinch(-20,0.005,0.02,0,false).levels+2.5)>0.01)throw std::runtime_error("a hard pinch must go on 2.5 levels");
-     if(pinch(1,0.005,0.02,0,false).levels!=0||pinch(6,0.1,0.02,0,false).levels!=0||pinch(6,0.005,0.3,0,false).levels!=0)throw std::runtime_error("a slow or stopped pinch must not go on");
+     if(pinch(2,0.005,0.02,0,false).levels<0.3||pinch(6,0.005,0.2,0,false).levels<0.3)throw std::runtime_error("a gentle pinch and fingers lifted one after the other must go on too");
+     if(pinch(0.5,0.005,0.02,0,false).levels!=0||pinch(6,0.1,0.02,0,false).levels!=0||pinch(6,0.005,0.5,0,false).levels!=0)throw std::runtime_error("a slow or stopped pinch must not go on");
      if(pinch(6,0.005,0.02,0,true).levels>0.1)throw std::runtime_error("a finger must catch the zoom fling");}
     // Directions: a glide of 1 s per position. Parked = a few pictures a second, driving = every frame, and it always ends on its target.
     {const auto pictures=[](double movePx){Camera n(0.5,0.5,17.8);n.setViewport(1080,2376,3);const double to=0.5+movePx/n.snapshot().pixelsPerWorld();

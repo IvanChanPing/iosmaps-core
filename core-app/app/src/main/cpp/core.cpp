@@ -4201,7 +4201,8 @@ void touch(int action, int count, const int* ids, const float* xs, const float* 
         const CameraState c = camera.snapshot();
         diag::log("gesture end events=%d pointers max=%d camera zoom=%.3f centre=%.7f,%.7f data z=%d", events, maxPointers, c.zoom,
                   c.cx, c.cy, selectorLevel(c.zoom) - 1);
-        if (const double levels = camera.zoomFling(); levels != 0) diag::log("zoom fling levels=%+.2f", levels);
+        if (const Camera::Lift lift = camera.lift(); action == 1 && maxPointers == 2)
+            diag::log("zoom fling levels=%+.2f speed=%+.2f restMs=%.0f gapMs=%.0f", camera.zoomFling(), lift.speed, lift.speed != 0 ? lift.rest * 1000 : 0, lift.speed != 0 ? lift.gap * 1000 : 0);
     }
 }
 
