@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 16:35 — Hiking map from Apple's own data: height lines with their heights (brown on rock, green in the woods), shaded mountains and trails. It comes up by itself while a place in one of Apple's hiking areas is open, such as Yosemite, as on the iPhone. To keep it on: Profile > Preferences > Map > Hiking map.
+- 2026-12-25 16:35 — Trails now look as on the iPhone: a thin white line with a soft dark edge and a grey name.
 - 2026-12-25 16:15 — Search shows a place at the right size: about a kilometre around a shop or restaurant, a whole park, a whole city, instead of always zooming in to a few houses
 - 2026-12-25 16:15 — On a turned or tilted map the place you open is in the middle above its card, not pushed to the side
 - 2026-12-25 16:15 — The pin of a place you open waits with its pop-up and swing until its spot is on the screen

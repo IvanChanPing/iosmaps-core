@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace iosmaps::core {
-constexpr std::size_t coverageLayers = 11;   // = kMeshLayers (mesh.hpp)
+constexpr std::size_t coverageLayers = 12;   // = kMeshLayers (mesh.hpp)
 using CoverageMask = std::bitset<coverageLayers>;
 struct CoverageSource {
     std::uint8_t layer;

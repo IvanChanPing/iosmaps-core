@@ -21,14 +21,14 @@ const STEP: [u16; 256] = [
     1561, 1540, 1518, 1495, 1471, 1447, 1422, 1396, 1369, 1341, 1312, 1282, 1251, 1219, 1186, 1151, 1114, 1077, 1037, 995, 952, 906, 857, 805,
     750, 690, 625, 553, 471, 376, 255,
 ];
-const HALF: u16 = 0x8000;
+pub(crate) const HALF: u16 = 0x8000;
 /// Starting size of the Exp-Golomb numbers (settled on real tiles 2026-12-25: with 6 the lowest number is always 0 and Everest, Manhattan and Yosemite have their real heights).
-const START_K: u32 = 6;
+pub(crate) const START_K: u32 = 6;
 
-struct Coder<'a> { data: &'a [u8], at: usize, range: u32, code: u32, left: u32 }
+pub(crate) struct Coder<'a> { data: &'a [u8], pub(crate) at: usize, range: u32, code: u32, left: u32 }
 
 impl<'a> Coder<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
         let byte = |i: usize| data.get(i).copied().unwrap_or(0xff) as u32;
         Coder { data, at: 3, range: 0xffff_0000, code: byte(0) << 24 | byte(1) << 16 | byte(2) << 8 | byte(3), left: 16 }
     }
@@ -50,15 +50,15 @@ impl<'a> Coder<'a> {
         if one { self.code -= low; self.range -= low; } else { self.range = low; }
         one
     }
-    fn bit(&mut self, p: &mut u16) -> bool {
+    pub(crate) fn bit(&mut self, p: &mut u16) -> bool {
         self.fill();
         let one = self.split((self.range >> 16) * *p as u32 & 0xffff_0000);
         let i = (*p >> 8) as usize;
         *p = if one { *p - STEP[i] } else { *p + STEP[255 - i] };
         one
     }
-    fn even_bit(&mut self) -> bool { self.fill(); self.split(self.range >> 1 & 0x7fff_0000) }
-    fn exp_golomb(&mut self, mut k: u32, p: &mut u16) -> u32 {
+    pub(crate) fn even_bit(&mut self) -> bool { self.fill(); self.split(self.range >> 1 & 0x7fff_0000) }
+    pub(crate) fn exp_golomb(&mut self, mut k: u32, p: &mut u16) -> u32 {
         let mut high = 0u32;
         while self.bit(p) && k < 31 { high |= 1 << k; k += 1; }
         let mut low = 0u32;

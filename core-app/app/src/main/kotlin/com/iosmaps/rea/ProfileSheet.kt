@@ -296,6 +296,9 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         // indoorMapsRow — green switch: floor plans of airports, malls and stations with the floor button.
         SwitchRow("Indoor maps", MapDisplay.indoor) { MapDisplay.setIndoor(ctx, it) }
         RowDivider()
+        // hikingMapRow — green switch: brown, green and grey height lines with their heights, in mountains.
+        SwitchRow("Hiking map", MapDisplay.hiking) { MapDisplay.setHiking(ctx, it) }
+        RowDivider()
         // newLandPositionRow — green switch: off puts the land of the far zoomed-out globe back where it was before.
         SwitchRow("New land position", MapDisplay.exactGlobe) { MapDisplay.setExactGlobe(ctx, it) }
         RowDivider()

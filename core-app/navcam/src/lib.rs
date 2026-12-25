@@ -16,12 +16,15 @@
 //! Apple's route reply, valid while the car is inside them; turns close to each other count as one group (0x1005b7180, 0x1005b6d08).
 #![allow(clippy::too_many_arguments)]
 pub mod alerts;
+pub mod contours;
 mod drape;
 pub mod heights;
 pub mod house_numbers;
 pub mod outline;
 mod table;
+pub mod packed;
 pub mod puck;
+pub mod regions;
 pub mod route_match;
 pub mod route_tiles;
 pub mod sun;

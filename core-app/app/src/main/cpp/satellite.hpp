@@ -19,7 +19,9 @@ namespace iosmaps::core::satellite {
 constexpr int kNightKeyBase = 128, kNightMaxZoom = 7;
 // Height tiles (style 92, sat_heights.hpp) likewise under TileKey{kHeightKeyBase + z, x, y}; such an Image has `heights` instead of a picture.
 constexpr int kHeightKeyBase = 192, kHeightMinZoom = 7;
-struct Image { int width = 0, height = 0; std::vector<std::uint8_t> rgba; bool empty = false; std::shared_ptr<const HeightRaster> heights{}; };
+// Shaded ground of the hiking map (style 83, hiking.hpp) under TileKey{kShadeKeyBase + z, x, y}; then `block` = 8 and rgba holds packed ASTC 8x8 blocks.
+constexpr int kShadeKeyBase = 256;
+struct Image { int width = 0, height = 0, block = 0; std::vector<std::uint8_t> rgba; bool empty = false; std::shared_ptr<const HeightRaster> heights{}; };
 // JPEG (any image AImageDecoder reads) -> RGBA8 rows top to bottom; a 4-byte body -> empty = true. Throws on failure.
 // keepAlpha: the picture's own see-through part instead of 255 (road_decal.hpp).
 Image decode(const std::uint8_t* data, std::size_t size, bool keepAlpha = false);

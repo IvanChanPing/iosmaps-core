@@ -4,6 +4,7 @@
 #include "apple_tiles.hpp"
 #include "camera.hpp"
 #include "coverage_plan.hpp"
+#include "hiking.hpp"
 #include "indoor.hpp"
 #include "detail_coverage.hpp"
 #include "diag.hpp"
@@ -86,7 +87,7 @@ constexpr std::size_t kRawStoreLimit = 512;
 constexpr int kLocalThreads = 2;
 constexpr std::uint64_t kDiskBudget = 256ull << 20;
 constexpr double kUploadBudgetMs = 6.0;
-constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20, 4u << 20, 40u << 20, 12u << 20, 24u << 20, 2u << 20, 16u << 20}; // base,roads,detail,buildings,points,geolines (OURS: 4 MB),droads (= roads),traffic (OURS),transit (OURS),numbers (OURS, almost empty); shared artwork lives in text budget
+constexpr std::size_t kGpuBudget[kMeshLayers] = {60u << 20, 40u << 20, 60u << 20, 40u << 20, 8u << 20, 4u << 20, 40u << 20, 12u << 20, 24u << 20, 2u << 20, 16u << 20, 12u << 20}; // base,roads,detail,buildings,points,geolines (OURS: 4 MB),droads (= roads),traffic (OURS),transit (OURS),numbers (OURS, almost empty),indoor (OURS),heights (OURS); shared artwork lives in text budget
 
 using Clock = std::chrono::steady_clock;
 double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -199,7 +200,8 @@ int transitShownZoom = 0;                                  // under mutex: their
 // Style key of a tile's batches in the renderer: the style zoom + kLookKeys x look (mesh.hpp kLook...). The looks stay in the
 // renderer's small per-tile list, so a switch restyles tiles and never rebuilds them.
 constexpr int kLookKeys = VkRenderer::kLookKeys;
-int currentLook() { return transitOn.load() ? kLookTransit : navLook.load() && navColours.load() ? kLookNav : kLookBrowse; }
+bool hikingOn();
+int currentLook() { return transitOn.load() ? kLookTransit : navLook.load() && navColours.load() ? kLookNav : hikingOn() ? kLookHiking : kLookBrowse; }
 int lookKey(int zoom) { return zoom + kLookKeys * currentLook(); }
 void numbersWorker();              // house numbers (layer 9), defined after transitWorker; started by load(), idle until zoomed in
 constexpr std::uint8_t kNumberLayer = 9;
@@ -210,6 +212,14 @@ bool numbersOn(const CameraState& cam) { return labelZoom(cam.zoom + cam.zoomShi
 // Indoor maps (layer 10, indoor.hpp). indoorShown is set once per frame (updateIndoor); the rest is under mutex.
 constexpr std::uint8_t kIndoorLayer = 10;
 std::atomic<bool> indoorWanted{true}, indoorShown{false};   // the switch in Preferences > Map / floor plans in this view
+// Height lines of the hiking map (layer 11, hiking.hpp). heightsShown is set once per frame like indoorShown.
+constexpr std::uint8_t kHeightLayer = 11;
+std::atomic<bool> hikingWanted{false}, hikingFeet{false}, heightsShown{false};
+// Like the iPhone (Maps.app sub_100880128): the open place lies in one of Apple's hiking areas, so the hiking map shows until it is closed. The number
+// counts the places asked about; an answer for an older one is dropped.
+std::atomic<bool> hikingPlace{false};
+std::atomic<std::uint64_t> hikingPlaceTurn{0};
+constexpr bool keepsAppleTile(std::uint8_t layer) { return layer == kIndoorLayer || layer == kHeightLayer; }   // on disk; built again in a few ms
 ShownFloors floorChoice;                                    // the floors chosen with the button; kept until the app ends, like on the iPhone
 indoor::Button indoorButton;                                // of the last frame, for indoorFloors()
 struct TransitJob { Job job; std::vector<transit::Ground> ground; std::uint64_t line; };
@@ -412,7 +422,7 @@ const char* layerName(std::uint8_t layer) { return kMeshLayerNames[layer]; }
 // has empty coverage when absent. Verification: Actions requests, per-layer disk reuse and detail tour counters.
 const apple::Tileset& tilesetFor(const apple::Manifest& svc, std::uint8_t layer) {
     return layer == 0 ? svc.base : layer == 1 ? svc.roads : layer == 2 ? svc.detail : layer == 3 || layer == kNumberLayer ? svc.buildings :
-           layer == 4 ? svc.pois : layer == kTrafficLayer ? svc.skeleton : layer == kTransitLayer ? svc.transit : layer == kIndoorLayer ? svc.indoor : svc.geolines;
+           layer == 4 ? svc.pois : layer == kTrafficLayer ? svc.skeleton : layer == kTransitLayer ? svc.transit : layer == kIndoorLayer ? svc.indoor : layer == kHeightLayer ? svc.heights : svc.geolines;
 }
 std::string tileName(const TileId& id) {
     char t[64];
@@ -518,7 +528,7 @@ std::string builtPath(const TileId& id, const apple::Manifest& svc, bool cityGro
     if (id.layer == 4) key += ":poi-points-v1";
     if (id.layer == 5) key += ":geolines-v1";
     if (id.layer == kNumberLayer) key += ":numbers-v1";
-    if (id.layer == kIndoorLayer) key += ":indoor-tile-v1";   // Apple's tile as it came
+    if (keepsAppleTile(id.layer)) key += ":indoor-tile-v1";   // Apple's tile as it came
     if (id.layer == 6) key += ":droads-v3";   // style-66 roads + heights + distance along the line (v2) + labels (kind 6), signs joined (v3)
     char name[128];
     std::snprintf(name, sizeof name, "/%s-%d-%u-%u-%016llx.imc", layerName(id.layer), id.key.z, id.key.x, id.key.y,
@@ -645,6 +655,13 @@ std::shared_ptr<TileMesh> buildMesh(const TileId& id, const std::vector<std::uin
         // Most tiles have no indoor map at all: one line for those that do. unmatched = shapes Apple's stylesheet has no look for.
         if (raw.size() > 64) diag::log("indoor [%s] raw bytes=%zu floors=%zu parts=%u unmatched=%u draws=%zu names=%zu gpu bytes=%zu ms=%.1f", name.c_str(), raw.size(), mesh->style->floors.size(),
                                        mesh->featuresIn, mesh->unmatched, styled.batches.size(), mesh->style->labels.size(), mesh->gpuBytes(), ms);
+        return mesh;
+    }
+    if (id.layer == kHeightLayer) {
+        auto mesh = std::make_shared<TileMesh>(hiking::build(raw, styles, id.key.z, hikingFeet.load()));
+        styled = styleMesh(*mesh->style, zoom); ms = msSince(d0);
+        if (raw.size() > 64) diag::log("height lines [%s] raw bytes=%zu looks=%u unmatched=%u draws=%zu numbers=%zu gpu bytes=%zu ms=%.1f", name.c_str(), raw.size(), mesh->featuresIn, mesh->unmatched,
+                                       styled.batches.size(), mesh->style->labels.size(), mesh->gpuBytes(), ms);
         return mesh;
     }
     if (id.layer == 2) {
@@ -1267,7 +1284,7 @@ void localWorker(bool textOnly) {
                 std::string why;
                 StyledTile plan;   // indoor maps are built from Apple's saved tile every time (a few ms)
                 const auto load = [&] {
-                    if (job.id.layer != kIndoorLayer) return readMesh(path, diskKind(job.id.layer), styles, *mesh, why);
+                    if (!keepsAppleTile(job.id.layer)) return readMesh(path, diskKind(job.id.layer), styles, *mesh, why);
                     const auto file = readWholeFile(path);
                     why = "missing";
                     double ms = 0;
@@ -1319,7 +1336,7 @@ void localWorker(bool textOnly) {
             const std::string path = meshPath(job.id, *svc);
             if (!path.empty()) {
                 std::string why;
-                if (job.id.layer == kIndoorLayer) { if (!raw->empty()) writeWholeFile(path, *raw); saved = true; }
+                if (keepsAppleTile(job.id.layer)) { if (!raw->empty()) writeWholeFile(path, *raw); saved = true; }
                 else saved = writeMesh(path, *mesh, why);
                 if (!saved) diag::log("disk cache write failed %s: %s", tileName(job.id).c_str(), why.c_str());
             }
@@ -1847,7 +1864,7 @@ void addPlaceItems(const TileKey& key,const CameraState& cam,const VkRenderer& r
     const auto planWith=[&](bool dv){
         for(std::uint8_t layer=0;layer<kMeshLayers;++layer){
             wanted[layer].clear();
-            if((layer!=5||sphere)&&(layer!=kTrafficLayer||trafficOn.load())&&(layer!=kTransitLayer||transitOn.load())&&(layer!=kNumberLayer||numbersOn(cam))&&(layer!=kIndoorLayer||indoorShown.load())&&(layer==1?!dv:layer==6?dv:true))
+            if((layer!=5||sphere)&&(layer!=kTrafficLayer||trafficOn.load())&&(layer!=kTransitLayer||transitOn.load())&&(layer!=kNumberLayer||numbersOn(cam))&&(layer!=kIndoorLayer||indoorShown.load())&&(layer!=kHeightLayer||heightsShown.load())&&(layer==1?!dv:layer==6?dv:true))
                 wanted[layer]=sourceKeys(tilesetFor(svc,layer),layer,key,cam);
         }
         CoverageMask required;required.set(0);required.set(dv?6:1);
@@ -1930,6 +1947,7 @@ template <class K, class V> bool arriving(const std::vector<std::pair<K, V>>& bu
 // Verification: auto-uploaded "ground built/upload" log lines; colours checked on the host (hostcheck/ground_check.cpp).
 // Satellite mode (setSatellite): style-7 imagery workers (satelliteWorker), guarded by `mutex` like the ground containers.
 std::atomic<bool> satelliteMode{false};
+bool hikingOn() { return (hikingWanted.load() || hikingPlace.load()) && !satelliteMode.load() && !transitOn.load(); }
 // iOS: a place comes into focus from zoom 16 (VenueLogic::runBeforeLayout 0x1b6518588); the 0.2 below it is OURS, so that it does not flicker at the limit.
 // Not with standing 3D buildings, which would cover the plan (the iPhone cuts them open; ours do not yet), not on a trip, in satellite or in Transit.
 void updateIndoor(const CameraState& cam) {
@@ -2232,12 +2250,14 @@ void satelliteWorker() {
             std::lock_guard<std::mutex> l(mutex);
             return std::find(satWanted.begin(), satWanted.end(), key) != satWanted.end();
         };
-        const bool heights = key.z >= satellite::kHeightKeyBase;   // height tile (style 92) of the map square key.z - kHeightKeyBase
-        const bool night = !heights && key.z >= satellite::kNightKeyBase;   // city lights (style 33) of the map square key.z - kNightKeyBase
-        const int face = !heights && !night && key.z >= ground::kPoleKeyBase ? key.z - ground::kPoleKeyBase : 0;   // 2 / 5 = a pole photo, 0 = style 7
+        const bool shade = key.z >= satellite::kShadeKeyBase;   // shaded ground (style 83) of the map square key.z - kShadeKeyBase, hiking map
+        const bool heights = !shade && key.z >= satellite::kHeightKeyBase;   // height tile (style 92) of the map square key.z - kHeightKeyBase
+        const bool night = !shade && !heights && key.z >= satellite::kNightKeyBase;   // city lights (style 33) of the map square key.z - kNightKeyBase
+        const int face = !shade && !heights && !night && key.z >= ground::kPoleKeyBase ? key.z - ground::kPoleKeyBase : 0;   // 2 / 5 = a pole photo, 0 = style 7
         try {
             char name[160];
             if (face) std::snprintf(name, sizeof name, "/satp-%s-%d-%u-%u.bin", svc->satellitePoles.version.c_str(), face, key.x, key.y);
+            else if (shade) std::snprintf(name, sizeof name, "/shade-%s-%d-%u-%u.bin", svc->hillshade.version.c_str(), key.z - satellite::kShadeKeyBase, key.x, key.y);
             else if (heights) std::snprintf(name, sizeof name, "/sath-%s-%d-%u-%u.bin", svc->satelliteHeights.version.c_str(), key.z - satellite::kHeightKeyBase, key.x, key.y);
             else if (night) std::snprintf(name, sizeof name, "/satn-%s-%d-%u-%u.bin", svc->satelliteNight.version.c_str(), key.z - satellite::kNightKeyBase, key.x, key.y);
             else std::snprintf(name, sizeof name, "/sat-%s-%d-%u-%u.bin", svc->satellite.version.c_str(), key.z, key.x, key.y);
@@ -2246,6 +2266,7 @@ void satelliteWorker() {
             const bool fromDisk = !raw.empty();
             if (raw.empty()) {
                 const auto request = face ? apple::satellitePoleRequest(*svc, face, kSatPoleZoom, key.x, key.y)
+                                   : shade ? apple::tileRequest(svc->hillshade, key.z - satellite::kShadeKeyBase, int(key.x), int(key.y))
                                    : heights ? apple::satelliteHeightRequest(*svc, key.z - satellite::kHeightKeyBase, key.x, key.y)
                                    : night ? apple::satelliteNightRequest(*svc, key.z - satellite::kNightKeyBase, key.x, key.y)
                                           : apple::satelliteRequest(*svc, key.z, key.x, key.y);
@@ -2259,7 +2280,12 @@ void satelliteWorker() {
                 writeWholeFile(path, raw);
             } else utimensat(AT_FDCWD, path.c_str(), nullptr, 0);
             auto image = std::make_shared<satellite::Image>();
-            if (heights) {
+            if (shade) {
+                auto picture = raw.size() > 4 ? hiking::shade(raw) : hiking::Shade{};
+                if (picture.width && picture.block != 8) throw std::runtime_error("shaded ground: ASTC blocks of " + std::to_string(picture.block));
+                image->empty = picture.width == 0;
+                image->width = int(picture.width); image->height = int(picture.height); image->block = 8; image->rgba = std::move(picture.astc);
+            } else if (heights) {
                 auto metres = std::make_shared<HeightRaster>(decodeHeightTile(raw.data(), raw.size()));
                 image->empty = metres->width == 0;
                 if (!image->empty) {
@@ -2760,7 +2786,10 @@ void renderLoop() {
             for (const auto& [k, image] : arrived) {
                 std::string why;
                 if (!renderer->uploadSatellite(k, *image, why))
+                {
                     diag::log("satellite upload %d/%u/%u FAILED %s", k.z, k.x, k.y, why.c_str());
+                    if (image->block) { std::lock_guard<std::mutex> l(mutex); satFailed.insert(k); }   // not again and again
+                }
                 else if (image->heights) relief.put({k.z - satellite::kHeightKeyBase, k.x, k.y}, image->heights);
             }
             std::vector<VkRenderer::SatPlan> plan;
@@ -2880,6 +2909,26 @@ void renderLoop() {
                 lastPlan = plan.size(); lastMissing = missing.size();
             }
             renderer->setSatelliteDraws(std::move(plan), std::move(holes), sat);
+            // Shaded ground of the hiking map: the pictures under the visible squares, loaded and kept like the photos.
+            hiking::ShadeLook look;
+            if (svc && hikingOn() && !data.empty()) {
+                static std::shared_ptr<const style::Sheet> lookSheet; static int lookZoom = -1; static hiking::ShadeLook lastLook;
+                std::shared_ptr<const style::Sheet> now;
+                { std::lock_guard<std::mutex> l(mutex); now = sheet; }
+                const int zoom = data.front().z;
+                if (now && (now != lookSheet || zoom != lookZoom)) {
+                    lastLook = hiking::shadeLook(*now, zoom); lookSheet = now; lookZoom = zoom;
+                    diag::log("hiking shade look zoom=%d dark=%06x bright=%06x strength=%.2f", zoom, lastLook.dark & 0xffffffu, lastLook.bright & 0xffffffu, lastLook.strength);
+                }
+                look = lastLook;
+                if (look.strength > 0) for (const auto& k : data) {
+                    const int level = satellite::levelFor(svc->hillshade.zooms, k.z);
+                    if (level < 1 || level > k.z) continue;
+                    const TileKey s{satellite::kShadeKeyBase + level, k.x >> (k.z - level), k.y >> (k.z - level)};
+                    if (!emptyNow.count(s) && !renderer->hasSatellite(s) && std::find(missing.begin(), missing.end(), s) == missing.end()) missing.push_back(s);
+                }
+            }
+            renderer->setShade(look.dark, look.bright, look.strength, svc && svc->hillshade.zooms ? 31 - __builtin_clz(svc->hillshade.zooms) : 0);
             std::lock_guard<std::mutex> l(mutex);
             if (missing != satWanted) { satWanted = std::move(missing); changed.notify_all(); }
         }
@@ -3156,6 +3205,7 @@ void renderLoop() {
         if (uploadFailed) { fail("upload: " + error); renderer.reset(); releaseResults(pendingUploads); continue; }
 
         updateIndoor(cam);
+        heightsShown = hikingOn();   // which zooms have lines is up to Apple's tiles and stylesheet
         // Plan the frame: camera -> data tiles -> each layer's resource tiles -> store requests -> draw items.
         std::vector<TileKey> wanted[kMeshLayers];
         if (svc && !satelliteMode) {   // satellite mode draws no vector map: request none
@@ -3168,6 +3218,7 @@ void renderLoop() {
                 if (layer == kTransitLayer && !transitOn.load()) continue;
                 if (layer == kNumberLayer && !numbersOn(cam)) continue;
                 if (layer == kIndoorLayer && !indoorShown.load()) continue;
+                if (layer == kHeightLayer && !heightsShown.load()) continue;
                 const apple::Tileset& set = tilesetFor(*svc, layer);
                 for (std::size_t c = 0; c < data.size(); ++c) {
                     const auto& k = data[c];
@@ -4549,6 +4600,45 @@ void setIndoor(bool on) {
     if(indoorWanted.exchange(on)==on)return;
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map indoor=%d",on?1:0);changed.notify_all();
+}
+void setHiking(bool on, bool feet) {
+    hikingFeet = feet;
+    if(hikingWanted.exchange(on)==on)return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    diag::log("map hiking=%d feet=%d",on?1:0,feet?1:0);changed.notify_all();
+}
+void setHikingPlace(double lat, double lon) {
+    const auto turn = ++hikingPlaceTurn;
+    const auto show = [turn](bool on) {
+        if (turn != hikingPlaceTurn.load() || hikingPlace.exchange(on) == on) return;
+        { std::lock_guard<std::mutex> lock(mutex); dirty = true; }
+        changed.notify_all();
+    };
+    if (!std::isfinite(lat) || !std::isfinite(lon) || std::abs(lat) > 85) { show(false); return; }
+    std::thread([=] {
+        constexpr int z = 12;   // the only zoom Apple has them at
+        bool in = false;
+        try {
+            std::shared_ptr<const apple::Manifest> svc;
+            {
+                std::unique_lock<std::mutex> l(mutex);
+                changed.wait(l, [&] { return service || turn != hikingPlaceTurn.load(); });
+                svc = service;
+            }
+            if (turn != hikingPlaceTurn.load()) return;
+            const double n = 1 << z, s = std::sin(lat * M_PI / 180);
+            const double wx = (lon + 180) / 360 * n, wy = (0.5 - std::log((1 + s) / (1 - s)) / (4 * M_PI)) * n;
+            const int x = std::clamp(int(wx), 0, int(n) - 1), y = std::clamp(int(wy), 0, int(n) - 1);
+            if (svc->hikingAreas.covers(z)) {
+                const auto request = apple::tileRequest(svc->hikingAreas, z, x, y);
+                const auto r = getWithRetry(request.url, request.headers, "hiking areas", kTileRefusalsBeforeNewManifest, [&] { return turn != hikingPlaceTurn.load(); });
+                if (r.cancelled) return;
+                if (r.status == 200) in = hiking::inHikingArea({r.body.begin(), r.body.end()}, float(wx - x), float(1 - (wy - y)));   // y up
+                diag::log("hiking area of the open place 12/%d/%d HTTP %ld bytes=%zu inside=%d", x, y, r.status, r.body.size(), in ? 1 : 0);
+            } else diag::log("hiking areas: not in Apple's list of tiles");
+        } catch (const std::exception& ex) { diag::log("ERROR hiking area: %s", ex.what()); }
+        show(in);
+    }).detach();
 }
 std::string indoorFloors() {
     std::lock_guard<std::mutex> lock(mutex);

@@ -363,7 +363,7 @@ void partitionMesh(TileMesh& m) { partitionDomain(m); }
 void partitionMesh(SolidMesh& m) { partitionDomain(m); }
 
 void preparePieces(TileMesh& m) {
-    if (m.style && (m.style->kind <= 2 || m.style->kind == 6 || m.style->kind == 10)) {   // areas, roads and street detail: styleMesh goes by style, attributes, material and stripes alone
+    if (m.style && (m.style->kind <= 2 || m.style->kind == 6 || m.style->kind >= 10)) {   // areas, roads and street detail: styleMesh goes by style, attributes, material and stripes alone
         const auto& s = *m.style; const auto& f = s.features;
         const auto alike = [&](std::size_t a, std::size_t b) {
             return f[a].style == f[b].style && f[a].attrs == f[b].attrs && f[a].floor == f[b].floor && !f[a].rings == !f[b].rings && f[a].firstIndex + f[a].indexCount == f[b].firstIndex &&
@@ -670,6 +670,16 @@ TileMesh buildIndoorMesh(const VectorTile& tile, std::shared_ptr<const style::Sh
     return m;
 }
 
+TileMesh buildHeightMesh(const VectorTile& lines, std::shared_ptr<const style::Sheet> sheet, int orderZoom) {
+    TileMesh m;
+    auto st = newStyle(11, sheet);
+    setQuant(m, lines.lines.xy);
+    Interner interner;
+    appendRoadGeometry(m, *st, lines.lines, *sheet, orderZoom, interner, m);
+    appendLabels(m, *st, lines.lines, lines.roadLabels, false, interner);
+    finishMesh(m, std::move(st), interner);
+    return m;
+}
 TileMesh buildRoadMesh(const VectorTile& roads, std::shared_ptr<const style::Sheet> sheet, int orderZoom) {
     TileMesh m;
     auto st = newStyle(1, sheet);
@@ -1043,7 +1053,20 @@ bool lanePavement(const style::Attrs& attrs) {
 // Invocation: local restyle/build worker. Contract: rings distinguish feature geometry inside a base tile; all area
 // batches precede line passes, and Vulkan sorts casing/fill across both source layers by native PID104.
 // Verification: existing style fixtures plus mixed base restyle/disk checks; no new renderer or data source.
+bool isTrail(const style::Attrs& attrs) {
+    const auto kind = attrValue(attrs, 185), line = attrValue(attrs, 5);
+    return kind && *kind == 2 && line && *line == 1;
+}
+std::pair<int, style::Attrs> trailStyle(const style::Sheet& sheet, int own, const style::Attrs& attrs, bool hikingMap) {
+    auto changed = attrs;
+    setAttr(changed, {65659, 1});
+    setAttr(changed, {65660, hikingMap ? 4u : 3u});
+    const int s = sheet.match(changed);
+    return s >= 0 ? std::pair{s, std::move(changed)} : std::pair{own, attrs};
+}
 static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool notes) {
+    const bool hikingMap = look == kLookHiking;
+    if (hikingMap) look = kLookBrowse;
     // Navigation changes the street detail only. Read from real New York tiles (2026-12-24): Apple's sheet has no navigation style for part of the
     // base water (two blues side by side), and gives small roads zero width (its detailed ground draws them), which would erase them here.
     if (look == kLookNav && mesh.kind != 2) look = kLookBrowse;
@@ -1053,6 +1076,10 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
     std::map<std::pair<int, std::uint32_t>, style::Sheet::Values> cache;   // one resolve per distinct (style, attrs)
     // Values of a feature at a zoom in the wanted look; no style there = no values, so nothing is drawn.
     const auto valuesAt = [&](const MeshFeature& f, int z) {
+        if (look == kLookBrowse && !f.rings && isTrail(mesh.attrs[f.attrs])) {
+            const auto [s, attrs] = trailStyle(sheet, f.style, mesh.attrs[f.attrs], hikingMap);
+            return s < 0 ? style::Sheet::Values{} : sheet.resolve(s, attrs, z);
+        }
         if (look == kLookBrowse) return f.style < 0 ? style::Sheet::Values{} : sheet.resolve(f.style, mesh.attrs[f.attrs], z);
         const auto [s, attrs] = lookStyle(sheet, f.style, mesh.attrs[f.attrs], look);
         return s < 0 ? style::Sheet::Values{} : sheet.resolve(s, attrs, z);
@@ -1090,6 +1117,20 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
             out.batches.push_back(b);
         }
         std::stable_sort(out.batches.begin(), out.batches.end(), [](const DrawBatch& a, const DrawBatch& b) { return a.order < b.order; });
+        return out;
+    }
+    if (mesh.kind == 11) {   // height lines of the hiking map: colour 92, width 94, shown by 91, each line see-through (addContourLinesToBatches 0x1b6cee284)
+        for (const auto& f : mesh.features) {
+            const auto& v = resolve(f);
+            std::uint32_t colour = 0;
+            float width = 0;
+            v.colour(style::kFillColour, colour);
+            v.number(style::kWidth, width);
+            if ((v.has(91) && !v.integer(91)) || !visible(colour) || !(width > 0)) { ++out.invisible; continue; }
+            DrawBatch b{DrawBatch::Kind::Line, f.firstIndex, f.indexCount, colour, width / 2, v.integer(style::kOrder), 10};
+            b.zoomColour = v.integer(108) != 0;
+            out.batches.push_back(b);
+        }
         return out;
     }
     if (mesh.kind == 2) {
@@ -1192,7 +1233,7 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
         std::stable_sort(areas.begin(), areas.end(), [](const Area& a, const Area& b) { return a.order < b.order; });
         for (const auto& a : areas) out.batches.push_back({DrawBatch::Kind::Fill, a.first, a.count, a.argb, 0, a.order, 0});
     }
-    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; float dash; bool zoomColour; std::array<float, 2> ties; std::vector<std::array<float, 2>> dashes; };
+    struct Road { std::uint32_t order, fill, casing; float fillHalf, casingHalf; std::uint32_t first, count; float dash; bool zoomColour; std::array<float, 2> ties; std::vector<std::array<float, 2>> dashes; std::uint32_t edge = 0; float edgeHalf = 0; };
     // PID 300 dash pattern: uint16 little-endian lengths in points with two fraction bits (VectorKit dash decoder
     // 0x1b69167fc: [4,0] -> [1,0] solid, [12,12,12,12] -> 3 pt on / 3 pt off). The shader stripe (map.frag) draws a
     // 50 % duty pattern, so only equal on/off lengths become a dash (period = on + off); anything else stays solid (OURS).
@@ -1267,6 +1308,11 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
         }
         list.push_back({v.integer(style::kOrder), hasFill ? fill : 0u, hasCasing ? casing : 0u, width / 2, casingWidth / 2,
                         f.firstIndex, f.indexCount, dashPeriod(v), v.integer(108) != 0, tiesOf(v), dashesOf(v)});
+        // The third strip (getRoadWidths 0x1b65216c8): colour 403, as wide as the wider of the other two + 2 * PID 404. Read for trails only; other roads
+        // were matched to iPhone pictures without it.
+        float edge = 0;
+        if (look == kLookBrowse && isTrail(mesh.attrs[f.attrs]) && v.number(404, edge) && edge > 0 && v.colour(403, list.back().edge))
+            list.back().edgeHalf = std::max(width, casingExtra > 0 ? casingWidth : 0.f) / 2 + edge;
         if (const std::uint32_t cls = notes ? mesh.roadClass[f.attrs] : 0u) {
             const std::pair<std::uint32_t, std::uint32_t> look{hasFill ? fill : 0u, hasCasing ? casing : 0u};
             ++classes[cls][look];
@@ -1274,6 +1320,12 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom, int look, bool no
         }
     }
     std::stable_sort(list.begin(), list.end(), [](const Road& a, const Road& b) { return a.order < b.order; });
+    for (const auto& road : list) {   // pass 11: under all streets
+        if (!visible(road.edge) || !(road.edgeHalf > 0) || !road.count) continue;
+        DrawBatch paint{DrawBatch::Kind::Line, road.first, road.count, road.edge, road.edgeHalf, road.order, 11};
+        paint.zoomColour = road.zoomColour; paint.once = true;
+        out.batches.push_back(paint);
+    }
     for (const bool casingPass : {true, false}) {
         // See-through strokes are masked, then covered (once), so they blend once per feature. joinZooms puts equal neighbours together.
         for (const auto& road : list) {

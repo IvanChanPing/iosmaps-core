@@ -64,6 +64,10 @@ object NativeCore {
     external fun setExactGlobe(on: Boolean)
     /** Indoor maps of airports, malls and stations (Preferences > Map > "Indoor maps"). */
     external fun setIndoor(on: Boolean)
+    /** Hiking map: height lines with their numbers; feet = Apple's set of lines in feet, else in metres (Preferences > Map > "Hiking map"). */
+    external fun setHiking(on: Boolean, feet: Boolean)
+    /** The place whose card is open: inside one of Apple's hiking areas the hiking map shows until it is closed, as on the iPhone. NaN = none. */
+    external fun setHikingPlace(lat: Double, lon: Double)
     /** UTF-8 "place\tshown floor\n", then per floor, highest first, "ordinal\tshort name\tname\n"; null = no floor button (MapFloors.kt). */
     external fun indoorFloors(): ByteArray?
     /** Every building of the place shows this floor from now on. */

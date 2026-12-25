@@ -73,6 +73,9 @@ struct Manifest {
     // now (zoom 8 and 12 only, lifetime 120 s in the manifest). traffic.hpp joins them. Absent = no traffic lines.
     Tileset skeleton, traffic;
     Tileset indoor;            // optional style 30: floor plans (indoor.hpp), data at zoom 10 and 15
+    Tileset heights;           // optional style 90: height lines of the hiking map (hiking.hpp), data at zoom 13 and 15
+    Tileset hillshade;         // optional style 83: shaded ground of the hiking map (hiking.hpp shade), zoom 1 to 15
+    Tileset hikingAreas;       // optional style 88: where the iPhone shows the hiking map for a pin (hiking.hpp inHikingArea), data at zoom 12
     Tileset transit;           // optional style 37: train and bus lines (transit.hpp), data at zoom 10, 13, 14, 15
     std::string token;         // manifest field 30 (asset access-key signing needs the raw value)
     std::size_t tokenBytes = 0;

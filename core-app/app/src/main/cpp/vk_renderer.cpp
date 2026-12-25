@@ -26,6 +26,15 @@ const std::uint32_t kSolidFragmentShader[] =
 const std::uint32_t kGlobeVertexShader[] =
 #include "map_globe.vert.inc"
 ;
+const std::uint32_t kShadeVertexShader[] =
+#include "shade_map.vert.inc"
+;
+const std::uint32_t kShadeGlobeVertexShader[] =
+#include "shade_map_globe.vert.inc"
+;
+const std::uint32_t kShadeFragmentShader[] =
+#include "shade_map.frag.inc"
+;
 const std::uint32_t kSolidGlobeVertexShader[] =
 #include "solid_globe.vert.inc"
 ;
@@ -195,6 +204,9 @@ VkRenderer::~VkRenderer() {
         for (VkPipeline p : {stencilPipe_, coverPipe_, linePipe_, groundDepthPipe_, lineMaskPipe_,solidPipe_,solidGlobePipe_,solidGlobeDepthPipe_,fadeSurfacePipe_,fadeGroundPipe_,groundDepthOnlyPipe_,globeFadeSurfacePipe_,
                              globeStencilPipe_, globeCoverPipe_, globeLinePipe_, globeLineMaskPipe_, globeGroundDepthPipe_, globeGroundDepthOnlyPipe_, globeBasePipe_,
                              skyAtmoPipe_, skyStarsPipe_}) if (p) vkDestroyPipeline(device_, p, nullptr);
+        for (const auto& [plain, shaded] : shadePipes_) if (shaded) vkDestroyPipeline(device_, shaded, nullptr);
+        if (shadeLayout_) vkDestroyPipelineLayout(device_, shadeLayout_, nullptr);
+        if (shadeSetLayout_) vkDestroyDescriptorSetLayout(device_, shadeSetLayout_, nullptr);
         if (skyLayout_) vkDestroyPipelineLayout(device_, skyLayout_, nullptr);
         if (skyBuffer_) vkDestroyBuffer(device_, skyBuffer_, nullptr);
         if (skyMemory_) vkFreeMemory(device_, skyMemory_, nullptr);
@@ -520,20 +532,24 @@ bool VkRenderer::attachSurface(ANativeWindow* window,std::string& error) {
 // Purpose: create the map pipelines (stencil, cover, line, line mask, solid) from the shared shaders.
 // Invocation: init. Contract: shared Push ABI, one colour attachment; failures stay render-owned.
 // Verification: Actions shader compilation and tour.
-bool VkRenderer::createPipelines(std::string& error) {
+// onlyShade: just the shaded copies of the area pipelines (shadePipes_), the first time the hiking map is on.
+bool VkRenderer::createPipelines(std::string& error, bool onlyShade) {
     // Shader modules are local: destroyed on every exit path (the destructor does not own them).
     struct Modules {
-        VkDevice device; VkShaderModule m[12]{};
+        VkDevice device; VkShaderModule m[15]{};
         ~Modules() { for (auto x : m) if (x) vkDestroyShaderModule(device, x, nullptr); }
     } modules{device_};
-    const std::uint32_t* code[12] = {kVertexShader, kFragmentShader,kSolidVertexShader,kSolidFragmentShader,kGlobeVertexShader,
+    const std::uint32_t* code[15] = {kVertexShader, kFragmentShader,kSolidVertexShader,kSolidFragmentShader,kGlobeVertexShader,
                                     kGlobeBaseVertexShader, kGlobeBaseFragmentShader, kSkyAtmoVertexShader, kSkyAtmoFragmentShader,
-                                    kSkyStarsVertexShader, kSkyStarsFragmentShader, kSolidGlobeVertexShader};
-    const std::size_t sizes[12] = {sizeof kVertexShader, sizeof kFragmentShader,sizeof kSolidVertexShader,sizeof kSolidFragmentShader,
+                                    kSkyStarsVertexShader, kSkyStarsFragmentShader, kSolidGlobeVertexShader,
+                                    kShadeVertexShader, kShadeGlobeVertexShader, kShadeFragmentShader};
+    const std::size_t sizes[15] = {sizeof kVertexShader, sizeof kFragmentShader,sizeof kSolidVertexShader,sizeof kSolidFragmentShader,
                                   sizeof kGlobeVertexShader, sizeof kGlobeBaseVertexShader, sizeof kGlobeBaseFragmentShader,
                                   sizeof kSkyAtmoVertexShader, sizeof kSkyAtmoFragmentShader, sizeof kSkyStarsVertexShader,
-                                  sizeof kSkyStarsFragmentShader, sizeof kSolidGlobeVertexShader};
-    for (int i = 0; i < 12; ++i) {
+                                  sizeof kSkyStarsFragmentShader, sizeof kSolidGlobeVertexShader,
+                                  sizeof kShadeVertexShader, sizeof kShadeGlobeVertexShader, sizeof kShadeFragmentShader};
+    for (int i = 0; i < 15; ++i) {
+        if ((i >= 12) != onlyShade) continue;
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; mi.codeSize = sizes[i]; mi.pCode = code[i];
         const VkResult r = vkCreateShaderModule(device_, &mi, nullptr, &modules.m[i]);
         if (r != VK_SUCCESS) { error = vkError("vkCreateShaderModule", r); return false; }
@@ -634,6 +650,27 @@ bool VkRenderer::createPipelines(std::string& error) {
         pi.pDynamicState = &ds; pi.layout = pipeLayout; pi.renderPass = renderPass_; pi.subpass = 0;
         return vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pi, nullptr, out);
     };
+    if (onlyShade) {
+        // Same states, the SHADE shaders, and the picture as set 1 beside the globe's records (the flat shader does not use those).
+        if (!shadeSetLayout_) {
+            VkDescriptorSetLayoutBinding b{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};   // as in VkSatellite, whose sets are bound here
+            VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO}; si.bindingCount = 1; si.pBindings = &b;
+            r = vkCreateDescriptorSetLayout(device_, &si, nullptr, &shadeSetLayout_);
+        }
+        if (r == VK_SUCCESS && !shadeLayout_) {
+            const VkDescriptorSetLayout sets[2] = {globeSetLayout_, shadeSetLayout_};
+            VkPipelineLayoutCreateInfo gi = li; gi.setLayoutCount = 2; gi.pSetLayouts = sets;
+            r = vkCreatePipelineLayout(device_, &gi, nullptr, &shadeLayout_);
+        }
+        pipeLayout = shadeLayout_; stages[1].module = modules.m[14];
+        const auto shaded = [&](int mode, VkPipeline plain) { VkPipeline p = VK_NULL_HANDLE; if (r == VK_SUCCESS && !shadePipes_.count(plain) && (r = make(mode, &p)) == VK_SUCCESS) shadePipes_[plain] = p; };
+        stages[0].module = modules.m[12];
+        shaded(1, coverPipe_); shaded(2, linePipe_); shaded(6, groundDepthPipe_); shaded(5, fadeSurfacePipe_); shaded(9, fadeGroundPipe_);
+        stages[0].module = modules.m[13];
+        shaded(1, globeCoverPipe_); shaded(2, globeLinePipe_); shaded(5, globeFadeSurfacePipe_); shaded(6, globeGroundDepthPipe_);
+        if (r != VK_SUCCESS) error = vkError("shaded ground pipelines", r);
+        return r == VK_SUCCESS;
+    }
     r = make(0, &stencilPipe_);
     if (r == VK_SUCCESS) r = make(1, &coverPipe_);
     if (r == VK_SUCCESS) r = make(2, &linePipe_);
@@ -1343,6 +1380,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         layerFadeWasActive_[k]=fade.active();
     }
     floorFade_=std::min(1.f,floorFade_+float(std::min(clock_.dt,.1))/.3f);
+    if(shadeOn_&&!shadeTried_){   // the hiking map for the first time
+        shadeTried_=true;std::string why;shadeReady_=createPipelines(why,true);
+        diag::log("%svk shaded ground ready=%d pipelines=%zu %s",shadeReady_?"":"ERROR ",shadeReady_?1:0,shadePipes_.size(),why.c_str());}
+    shadeFade_.step(shadeOn_&&shadeReady_,clock_.dt,clock_.now,.4f);
     paintFade_.step(markingsVisible_,clock_.dt,clock_.now);outlineFade_.step(buildingLines_,clock_.dt,clock_.now);
     // Satellite mode: the core passes no vector items. TileFades keeps earlier pieces wherever no admitted source covers
     // them, and an empty selection covers nothing, so every pre-switch map tile stayed on screen over the imagery (globe /
@@ -1700,9 +1741,32 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             float* const out[kBuildingSlots] = {first, second, third};
             for (std::size_t slot = 0; slot < kBuildingSlots; ++slot) packTone(toneAt(look, slot, styleAt_, trip), out[slot]);
         };
+        // Shaded ground of the hiking map: the picture for a tile, its own square or the nearest bigger one that is here, and where the tile lies in it.
+        VkDescriptorSet shadeSet = VK_NULL_HANDLE, boundShade = VK_NULL_HANDLE;
+        float shadeCrop[3] = {};   // the tile's place in the picture in tiles from the west and north edge, tiles per picture
+        const auto findShade = [&](const TileId& id) {
+            shadeSet = VK_NULL_HANDLE;
+            if (!(shadeFade_.alpha > 0) || !satellite_ || !shadeReady_ || (id.layer != 0 && id.layer != 2)) return;
+            for (int z = std::min(id.key.z, shadeZoom_); z > std::max(0, id.key.z - 6) && !shadeSet; --z) {
+                const int up = id.key.z - z;
+                shadeSet = satellite_->picture({satellite::kShadeKeyBase + z, id.key.x >> up, id.key.y >> up}, frameNumber_);
+                if (shadeSet) { const std::uint32_t n = 1u << up; shadeCrop[0] = float(id.key.x & (n - 1)); shadeCrop[1] = float(id.key.y & (n - 1)); shadeCrop[2] = float(n); }
+            }
+        };
+        // stripe and extra.yzw of the SHADE shaders (areas have no stripes and no width). q: tile = position * q.xy + q.zw, y up; the picture starts at the north edge.
+        const auto pushShade = [&](Push& p, const float* q) {
+            p.stripe[0] = q[0] / shadeCrop[2]; p.stripe[1] = -q[1] / shadeCrop[2];
+            p.stripe[2] = (shadeCrop[0] + q[2]) / shadeCrop[2]; p.stripe[3] = (shadeCrop[1] + 1 - q[3]) / shadeCrop[2];
+            p.extra[1] = shadeDark_; p.extra[2] = shadeBright_; p.extra[3] = shadeStrength_ * shadeFade_.alpha;
+        };
+        const auto bindShade = [&] {   // before the pipeline is bound; other parts of the frame use set 1 for their own and reset `bound`
+            if (bound == VK_NULL_HANDLE) boundShade = VK_NULL_HANDLE;
+            if (boundShade != shadeSet) { vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadeLayout_, 1, 1, &shadeSet, 0, nullptr); boundShade = shadeSet; }
+        };
         const auto use = [&](const Live& l) {
             if (current == &l) return;
             current = &l;
+            findShade(l.item->id);
             push.view[3] = l.item->id.layer == 2 ? groundDepthW : 0.f;   // map.vert depth (solid draws set their own)
             setScissor(l.scissor);
             const float* q = l.tile->quant;
@@ -1847,7 +1911,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if (part) blocks.each(first, end, box, keep); else keep(first, end - first);
             }
             if (cuts.empty()) return false;   // nothing of it is on screen: no pipeline, no values, no buffers either
-            if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
+            VkPipeline drawn = pipe;
+            if (shadeSet && (b.pass == 0 || b.pass == 6) && (kind == DrawBatch::Kind::Fill || kind == DrawBatch::Kind::Cover) && claim != 2) {
+                if (const auto it = shadePipes_.find(pipe); it != shadePipes_.end()) { drawn = it->second; bindShade(); pushShade(push, q); }
+            }
+            if (drawn != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawn); bound = drawn; }
             if (boundTile != current) {
                 boundTile = current;
                 const GpuTile& tile = *current->tile;
@@ -1998,25 +2066,31 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 vkCmdBindVertexBuffers(f.cmd, 0, 2, gridBuffers, gridOffsets);
                 vkCmdBindIndexBuffer(f.cmd, globeGridBuffer_, kGlobeGridIndexOffset, VK_INDEX_TYPE_UINT16);
                 current = boundTile = nullptr;   // the next batch binds its tile's own buffers again
-                const VkPipeline gridPipe = fadingBase ? globeFadeSurfacePipe_ : globeLinePipe_;
+                VkPipeline gridPipe = globeOn_ ? fadingBase ? globeFadeSurfacePipe_ : globeLinePipe_ : fadingBase ? fadeSurfacePipe_ : linePipe_;
+                if (shadeSet) { bindShade(); gridPipe = shadePipes_.at(gridPipe); }
                 if (gridPipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gridPipe); bound = gridPipe; }
                 Push ground = push;
                 ground.transform[0] = ground.transform[1] = ground.transform[2] = ground.transform[3] = 0.5f;
+                if (!globeOn_) { const float* t = l.item->transform; ground.transform[0] = t[0] / 2; ground.transform[1] = t[1] / 2; ground.transform[2] = t[0] / 2 + t[2]; ground.transform[3] = t[1] / 2 + t[3]; }
                 colorOf(background, ground.color);
                 ground.line[1] = 0.f; ground.line[2] = 0.f; ground.line[3] = l.item->opacity;
                 ground.stripe[0] = ground.stripe[1] = ground.stripe[2] = ground.stripe[3] = 0.f;
-                vkCmdPushConstants(f.cmd, globeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ground, &ground);
+                if (!globeOn_) ground.extra[0] = 0.f;   // no light of the street areas
+                if (shadeSet) { constexpr float whole[4] = {0.5f, 0.5f, 0.5f, 0.5f}; pushShade(ground, whole); }
+                vkCmdPushConstants(f.cmd, globeOn_ ? globeLayout_ : layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ground, &ground);
                 pushed = ground; havePush = true; ++stats.pushes;
                 vkCmdDrawIndexed(f.cmd, kGlobeGridIndices, 1, 0, 0, 0);
             };
             if (fadingBase) {
                 if (!(l.item->opacity > 0)) continue;
                 for (auto b = l.batches->rbegin(); b != l.batches->rend(); ++b) if (b->pass == 0) { use(l); drawBatch(*b, 1); }
-                if (globeOn_) paintGrid();
+                use(l);
+                if (globeOn_ || shadeSet) paintGrid();   // the flat map's ground is the cleared picture, which has no shading
                 claimed = true;
                 continue;
             }
-            if (globeOn_) paintGrid();
+            use(l);
+            if (globeOn_ || shadeSet) paintGrid();
             // Globe (F1): a Cover right after its Stencil covers with the stencil's own triangles (scene.hpp globeAreaCover).
             const auto& batches = *l.batches;
             for (std::size_t i = 0; i < batches.size(); ++i) {
@@ -2049,6 +2123,8 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // tile alpha remain shared with the source family. No new geometry, upload or frame scheduling.
         // Verification: real-tile --road-cover host gate plus source pass-order check; phone render follows build.
         drawSheets({0},{6},Of::Streets);
+        drawPass(10);   // height lines of the hiking map (kind 11): on the ground, under buildings and roads
+        drawPass(11);   // the soft edge of trails
         // Purpose: include style-1 lines as well as style-20 roads in the existing casing/fill passes.
         // Footprint stencil fills/outlines sit above land-use and below streets/text; all resources keep their own clips.
         // Invocation: retained style73 layer; in oblique mode keep its2D footprint when solid geometry is absent.

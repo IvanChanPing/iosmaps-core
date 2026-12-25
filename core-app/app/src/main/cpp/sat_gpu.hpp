@@ -24,8 +24,10 @@ public:
     VkSatellite& operator=(const VkSatellite&) = delete;
     bool init(VkRenderPass renderPass, VkDescriptorSetLayout records, const std::uint32_t* vs, std::size_t vsBytes,
               const std::uint32_t* fs, std::size_t fsBytes, std::string& error);
-    bool upload(const TileKey& key, int width, int height, const std::uint8_t* rgba, std::uint64_t frame, std::string& error, bool metres = false);   // metres: floats instead of colours
+    bool upload(const TileKey& key, int width, int height, const std::uint8_t* rgba, std::uint64_t frame, std::string& error, bool metres = false, bool packed = false);   // metres: floats instead of colours; packed: ASTC 8x8 blocks
     bool has(const TileKey& key) const { return tiles_.count(key) != 0; }
+    // One picture for a pipeline of the renderer's own (shaded ground), kept while it is used; null = not here.
+    VkDescriptorSet picture(const TileKey& key, std::uint64_t frame) { const auto it = tiles_.find(key); if (it == tiles_.end()) return VK_NULL_HANDLE; it->second.lastFrame = frame; return it->second.set; }
     // records = the frame's bound globe descriptor set (VkRenderer binds it before; flat draws ignore it but the layout needs it).
     std::size_t draw(VkCommandBuffer cmd, const std::vector<Draw>& draws, const float rotation[4], float obliqueCos, std::uint64_t frame);
     void evict(std::size_t keep, std::uint64_t frame);

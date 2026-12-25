@@ -118,6 +118,16 @@ add_custom_command(OUTPUT "${output}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/map_globe.vert"
     VERBATIM)
 list(APPEND IOSMAPS_SHADERS "${output}")
+# Shaded ground of the hiking map: the same map shaders with SHADE set.
+foreach(shader map.vert map_globe.vert map.frag)
+  set(output "${IOSMAPS_SHADER_OUT}/shade_${shader}.inc")
+  add_custom_command(OUTPUT "${output}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${IOSMAPS_SHADER_OUT}"
+      COMMAND "${IOSMAPS_GLSLC}" --target-env=vulkan1.1 -Werror -O -DSHADE -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}" -o "${output}"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}"
+      VERBATIM)
+  list(APPEND IOSMAPS_SHADERS "${output}")
+endforeach()
 # Perspective (tilted / rotated) variant of the building vertex stage (shares solid.frag), items 11-13.
 set(output "${IOSMAPS_SHADER_OUT}/solid_globe.vert.inc")
 add_custom_command(OUTPUT "${output}"
@@ -160,7 +170,7 @@ file(WRITE "${IOSMAPS_SHADER_OUT}/sky20grey.rgba.inc" "${IOSMAPS_SKYGREY_BYTES}"
 set(IOSMAPS_RENDERER "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../renderer-core")
 add_library(iosmapscore SHARED
     core_jni.cpp core.cpp camera.cpp globe.cpp diag.cpp net.cpp vmp4.cpp elevation_raster.cpp scene.cpp mesh.cpp solid_mesh.cpp vk_renderer.cpp vertex_pool.cpp apple_tiles.cpp style.cpp text_engine.cpp label_gpu.cpp ground.cpp ground_gpu.cpp landmark.cpp landmark_gpu.cpp satellite.cpp sat_gpu.cpp sat_heights.cpp flyover.cpp flyover_gpu.cpp marks_gpu.cpp glass_gpu.cpp
-    apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp nav_engine.cpp nav_matcher.cpp nav_session.cpp nav_camera.cpp road_decal.cpp route_drape.cpp traffic.cpp transit.cpp puck.cpp house_numbers.cpp indoor.cpp
+    apple_directions.cpp apple_directions_net.cpp apple_directions_schema.cpp nav_engine.cpp nav_matcher.cpp nav_session.cpp nav_camera.cpp road_decal.cpp route_drape.cpp traffic.cpp transit.cpp puck.cpp house_numbers.cpp indoor.cpp hiking.cpp
     third_party/libtess2/Source/bucketalloc.c third_party/libtess2/Source/dict.c third_party/libtess2/Source/geom.c
     third_party/libtess2/Source/mesh.c third_party/libtess2/Source/priorityq.c third_party/libtess2/Source/sweep.c third_party/libtess2/Source/tess.c
     third_party/volk/volk.c third_party/meshoptimizer/indexgenerator.cpp third_party/meshoptimizer/allocator.cpp
@@ -181,7 +191,7 @@ add_custom_command(OUTPUT "${IOSMAPS_NAVCAM_LIB}"
     COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/navcam"
             "${IOSMAPS_CARGO}" build --release --locked --target ${IOSMAPS_RUST_TARGET} --manifest-path "${IOSMAPS_NAVCAM}/Cargo.toml"
     DEPENDS "${IOSMAPS_NAVCAM}/Cargo.toml" "${IOSMAPS_NAVCAM}/Cargo.lock" "${IOSMAPS_NAVCAM}/src/lib.rs" "${IOSMAPS_NAVCAM}/src/table.rs" "${IOSMAPS_NAVCAM}/src/drape.rs" "${IOSMAPS_NAVCAM}/src/traffic.rs"
-            "${IOSMAPS_NAVCAM}/src/traffic_join.rs" "${IOSMAPS_NAVCAM}/src/puck.rs" "${IOSMAPS_NAVCAM}/src/route_match.rs" "${IOSMAPS_NAVCAM}/src/alerts.rs" "${IOSMAPS_NAVCAM}/src/sun.rs" "${IOSMAPS_NAVCAM}/src/heights.rs" "${IOSMAPS_NAVCAM}/src/transit.rs" "${IOSMAPS_NAVCAM}/src/transit_layout.rs" "${IOSMAPS_NAVCAM}/src/venues.rs"
+            "${IOSMAPS_NAVCAM}/src/traffic_join.rs" "${IOSMAPS_NAVCAM}/src/puck.rs" "${IOSMAPS_NAVCAM}/src/route_match.rs" "${IOSMAPS_NAVCAM}/src/alerts.rs" "${IOSMAPS_NAVCAM}/src/sun.rs" "${IOSMAPS_NAVCAM}/src/heights.rs" "${IOSMAPS_NAVCAM}/src/transit.rs" "${IOSMAPS_NAVCAM}/src/transit_layout.rs" "${IOSMAPS_NAVCAM}/src/venues.rs" "${IOSMAPS_NAVCAM}/src/contours.rs" "${IOSMAPS_NAVCAM}/src/packed.rs" "${IOSMAPS_NAVCAM}/src/regions.rs"
     VERBATIM)
 add_custom_target(iosmaps_navcam DEPENDS "${IOSMAPS_NAVCAM_LIB}")
 add_dependencies(iosmapscore iosmaps_navcam)

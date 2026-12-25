@@ -91,6 +91,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setPlaceIcons
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setIndoor(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setIndoor(on == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setHiking(JNIEnv*, jobject, jboolean on, jboolean feet) {
+    iosmaps::core::setHiking(on == JNI_TRUE, feet == JNI_TRUE);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setHikingPlace(JNIEnv*, jobject, jdouble lat, jdouble lon) {
+    iosmaps::core::setHikingPlace(lat, lon);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setFloor(JNIEnv*, jobject, jlong place, jint ordinal) {
     iosmaps::core::setFloor(static_cast<std::uint64_t>(place), ordinal);
 }

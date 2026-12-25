@@ -153,14 +153,14 @@ void VkSatellite::release(Tile& t) {
     t = {};
 }
 
-bool VkSatellite::upload(const TileKey& key, int width, int height, const std::uint8_t* rgba, std::uint64_t frame, std::string& error, bool metres) {
+bool VkSatellite::upload(const TileKey& key, int width, int height, const std::uint8_t* rgba, std::uint64_t frame, std::string& error, bool metres, bool packed) {
     if (tiles_.count(key)) return true;
     if (tiles_.size() >= kMaxTiles) evict(kMaxTiles - 1, frame);
     if (tiles_.size() >= kMaxTiles) { error = "satellite: all descriptor sets in use"; return false; }
     if (width <= 0 || height <= 0 || !rgba) { error = "satellite: empty image"; return false; }
     Tile t;
     const auto fail = [&](const std::string& why) { error = why; release(t); return false; };
-    const VkFormat format = metres ? VK_FORMAT_R32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;   // both 4 bytes a point
+    const VkFormat format = metres ? VK_FORMAT_R32_SFLOAT : packed ? VK_FORMAT_ASTC_8x8_UNORM_BLOCK : VK_FORMAT_R8G8B8A8_UNORM;   // the first and last 4 bytes a point
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D; ii.format = format; ii.extent = {std::uint32_t(width), std::uint32_t(height), 1};
     ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -176,7 +176,7 @@ bool VkSatellite::upload(const TileKey& key, int width, int height, const std::u
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = t.image; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = format; vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if ((r = vkCreateImageView(device_, &vi, nullptr, &t.view)) != VK_SUCCESS) return fail(vkFail("sat image view", r));
-    const VkDeviceSize bytes = VkDeviceSize(width) * VkDeviceSize(height) * 4;
+    const VkDeviceSize bytes = packed ? VkDeviceSize((width + 7) / 8) * VkDeviceSize((height + 7) / 8) * 16 : VkDeviceSize(width) * VkDeviceSize(height) * 4;
     VkBuffer stage = VK_NULL_HANDLE; VkDeviceMemory stageMemory = VK_NULL_HANDLE;
     const auto drop = [&] { if (stage) vkDestroyBuffer(device_, stage, nullptr); if (stageMemory) vkFreeMemory(device_, stageMemory, nullptr); };
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = bytes; bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT; bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;

@@ -95,6 +95,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
     private fun publish(places: List<PlaceResult>, badgeDp: Float, request: Int, onPublished: () -> Unit) {
         val wanted = places.associateBy { it.id }
         com.iosmaps.core.NativeCore.setPinnedPlace(PlaceSearch.selectedId?.takeIf { it in wanted }?.let(AppleSearch::muidOf) ?: 0L)
+        val open = PlaceSearch.selectedId?.let { wanted[it] }
+        com.iosmaps.core.NativeCore.setHikingPlace(open?.lat ?: Double.NaN, open?.lon ?: Double.NaN)
         val retiring = entries.toMap().filter { (id, entry) -> id !in wanted && !entry.retiring }.entries.iterator()
         val pending = wanted.entries.iterator()
         // Contract: removals share the same per-frame budget as additions/updates; a mark is removed before its replacement.

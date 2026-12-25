@@ -47,7 +47,7 @@ public:
     bool detachSurface(std::string& error);
     bool attachSurface(ANativeWindow* window, std::string& error);
     bool hasSurface() const { return swapchain_ != VK_NULL_HANDLE; }
-    bool fading() const { return landmarkFading_||floorFade_<1||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||paintFade_.active()||outlineFade_.active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
+    bool fading() const { return landmarkFading_||floorFade_<1||shadeFade_.active()||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||paintFade_.active()||outlineFade_.active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
     void setBuildingLines(bool on) { buildingLines_ = on; }   // outlines around flat buildings; the iPhone shows none
@@ -97,8 +97,11 @@ public:
     bool uploadSatellite(const TileKey& key, const satellite::Image& image, std::string& error) {
         if (image.heights) return satellite_ && satellite_->upload(key, int(image.heights->width), int(image.heights->height),
                                                                    reinterpret_cast<const std::uint8_t*>(image.heights->metres.data()), frameNumber_, error, true);
-        return satellite_ && satellite_->upload(key, image.width, image.height, image.rgba.data(), frameNumber_, error);
+        if (image.block && !astc_) { error = "this graphics chip does not read ASTC pictures"; return false; }
+        return satellite_ && satellite_->upload(key, image.width, image.height, image.rgba.data(), frameNumber_, error, false, image.block != 0);
     }
+    // Shaded ground of the hiking map (hiking.hpp ShadeLook; pictures come through uploadSatellite). strength 0 = off; both ways it fades like Apple's 0.4 s.
+    void setShade(std::uint32_t dark, std::uint32_t bright, float strength, int maxZoom) { shadeOn_ = strength > 0; if (shadeOn_) { shadeDark_ = float(dark & 0xffffffu); shadeBright_ = float(bright & 0xffffffu); shadeStrength_ = strength; shadeZoom_ = maxZoom; } }
     // Mountains of the satellite view (sat_heights.hpp): how far the ground is raised in the next pictures (0 = flat) and the height drawn at zero.
     void setSatelliteRelief(float strength, double zero) { satReliefStrength_ = strength; satReliefZero_ = zero; }
     // Camera height above the ground in metres on the globe, as of the last picture (below zero = no globe picture yet).
@@ -229,7 +232,7 @@ public:
 private:
     bool createSwapchain(std::string& error);
     void destroySwapchain();
-    bool createPipelines(std::string& error);
+    bool createPipelines(std::string& error, bool onlyShade = false);
     bool createGlobeResources(std::string& error);
     std::uint32_t memoryType(std::uint32_t bits, VkMemoryPropertyFlags flags) const;
     void retire(VkBuffer buffer, VkDeviceMemory memory, std::uint64_t lastFrame);
@@ -247,6 +250,10 @@ private:
     // Owner-designed 0.5 s fades of [0] flat detail streets (layer 2) and [1] buildings (layer 3); the last drawn items of a
     // layer are kept so a fade-out can keep drawing them (re-placed for the current camera) after core stops sending them.
     std::array<LayerFade,2> layerFades_{};
+    LayerFade shadeFade_{};   // the shaded ground of the hiking map
+    bool shadeOn_ = false, shadeTried_ = false, shadeReady_ = false; float shadeDark_ = 0, shadeBright_ = 0, shadeStrength_ = 0; int shadeZoom_ = 0;
+    VkDescriptorSetLayout shadeSetLayout_ = VK_NULL_HANDLE; VkPipelineLayout shadeLayout_ = VK_NULL_HANDLE;
+    std::map<VkPipeline, VkPipeline> shadePipes_;   // area pipeline -> the same one with shading; made when first needed
     LayerFade paintFade_{1.f,true}, outlineFade_{};   // the switches for road paint and for the lines around flat buildings
     std::array<std::vector<DrawItem>,2> layerRetained_;
     std::array<bool,2> layerFadeWasActive_{};

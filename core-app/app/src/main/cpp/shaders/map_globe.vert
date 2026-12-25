@@ -38,6 +38,9 @@ layout(location = 2) in vec2 height;   // binding 1: x = street-ground metres / 
 layout(location = 0) out float stripePhase;
 layout(location = 1) out vec2 regionUV;
 layout(location = 2) out vec3 tint;
+#ifdef SHADE   // second build of this file: the areas of the hiking map, shaded by the mountains (map.frag)
+layout(location = 3) out vec2 shadeAt;
+#endif
 // Street areas in the 3D view (street_light.hpp): Apple multiplies the linear colour with the light of the side; height.y holds light - 1.
 vec3 tinted(vec3 c, float light) {
     if (light == 1.0) return c;
@@ -88,6 +91,9 @@ void main() {
     // Lane lines (extra.z != 0): height.y = side * (1 + distance * 32766) / 32767, distance 0..1 of the line's Apple mesh (mesh.cpp pushAlong).
     stripePhase = pc.extra.z != 0.0 ? (abs(height.y) * 32767.0 - 1.0) / 32766.0 * pc.extra.z + pc.stripe.z : dot(position, pc.stripe.xy) + pc.stripe.z;
     TileRecord r = records[int(pc.view.x)];
+#ifdef SHADE
+    shadeAt = position * pc.stripe.xy + pc.stripe.zw;
+#endif
     // Tile-local position (north-positive), widened in tile space first (ribbon_vertex order). Normals are stored at half
     // length (mesh.hpp miter <= 2), hence * 2 as in map.vert.
     vec2 p = position * pc.transform.xy + pc.transform.zw + normal * 2.0 * (pc.line.z + high.y * pc.extra.y + sign(high.y) * pc.extra.w);

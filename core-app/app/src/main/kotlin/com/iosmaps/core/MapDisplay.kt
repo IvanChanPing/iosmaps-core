@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.iosmaps.rea.DistanceUnits
 
 /**
  * MapDisplay — the three map display options (owner 2026-12-23: "the floating toggles, put them in the settings page").
@@ -41,6 +42,13 @@ object MapDisplay {
         indoor = on
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("indoor", on).apply()
         NativeCore.setIndoor(on)
+    }
+    /** "Hiking map" (owner 2026-12-25): Apple's height lines with their numbers, from zoom 13 where Apple has them. Prefs key "hiking". */
+    var hiking by mutableStateOf(false); private set
+    fun restoreHiking(on: Boolean) { hiking = on; NativeCore.setHiking(on, DistanceUnits.imperial()) }
+    fun setHiking(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("hiking", on).apply()
+        restoreHiking(on)
     }
     /** "New land position" (owner 2026-12-25): far zoomed out the land stays in place while zooming; off = as it was before. Prefs key "exactGlobe". */
     var exactGlobe by mutableStateOf(true); private set

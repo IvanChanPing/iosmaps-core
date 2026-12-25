@@ -42,10 +42,11 @@ struct LabelData;
 // 8 = transit: train and bus lines (transit.hpp), only in Map Modes > Transit; never saved to disk.
 // 9 = numbers: house numbers (house_numbers.hpp), zoomed in only; saved in a file of its own kind.
 // 10 = indoor: floor plans (indoor.hpp), zoomed in only; Apple's tile itself is saved, not the built one.
-inline constexpr std::size_t kMeshLayers = 11;
+// 11 = heights: height lines of the hiking map (hiking.hpp), only while it is on; Apple's tile is saved here too.
+inline constexpr std::size_t kMeshLayers = 12;
 /// The kind a layer's tiles carry on disk (readMesh refuses any other): latitude lines (5) are built and stored as roads (buildGeoLineMesh).
 inline constexpr std::uint8_t diskKind(std::uint8_t layer) { return layer == 5 ? 1 : layer; }
-inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic", "transit", "numbers", "indoor"};
+inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic", "transit", "numbers", "indoor", "heights"};
 // Layers whose names are places: icon, colours of the icon, a tap opens the place card.
 inline constexpr bool placeNames(std::uint8_t kind) { return kind == 4 || kind == 10; }
 struct MeshVertex { std::int16_t x, y, nx, ny; };
@@ -280,6 +281,8 @@ TileMesh buildPointMesh(const VectorTile& points,std::shared_ptr<const style::Sh
 // 0 = on no floor and left out (the ground around an airport, which the base map has too).
 TileMesh buildIndoorMesh(const VectorTile& tile, std::shared_ptr<const style::Sheet> sheet, int orderZoom, std::vector<IndoorFloor> floors,
                          const std::vector<std::uint32_t>& shapeFloor, const std::vector<std::uint32_t>& pointFloor, std::shared_ptr<const void> places);
+// Height lines with their numbers (kind 11, hiking.cpp): one feature per look, lines only.
+TileMesh buildHeightMesh(const VectorTile& lines, std::shared_ptr<const style::Sheet> sheet, int orderZoom);
 TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std::shared_ptr<const style::Sheet> sheet,
                          int orderZoom, double tileMetres, std::shared_ptr<const ElevationRaster> elevation = nullptr,
                          std::uint32_t ground = 0);   // client GroundMode 65617: 1 inside DaVinci coverage (item 16)
@@ -300,7 +303,8 @@ struct StyledTile {
 // _applyMapDisplayStyle 0x1b674dba0) and the map is in the Muted emphasis (65605 = 0; water in the simulator's Transit map, 2026-12-23).
 // Navigation (owner 2026-12-24, switch "Navigation Colors"): iOS sets MapMode 65536 = 3 (DaVinciNavigationMapEngineMode::didBecomeActive
 // 0x1b75e40fc) with emphasis 65605 = 1. Here it changes the street detail (green areas) and the raised buildings; roads, water and names stay (why: styleMesh).
-inline constexpr int kLookBrowse = 0, kLookTransit = 1, kLookNav = 2;
+// Hiking map (hiking.hpp): like browsing, only the trails change (trailStyle).
+inline constexpr int kLookBrowse = 0, kLookTransit = 1, kLookNav = 2, kLookHiking = 3;
 StyledTile styleMesh(const MeshStyle& mesh, int zoom, int look = kLookBrowse);
 // The looks of one tile at three whole style zooms as one list, for fading between them (scene.hpp lookAt). `now` gives the order and the counts.
 StyledTile joinZooms(StyledTile below, StyledTile now, StyledTile above);
@@ -311,6 +315,10 @@ template <class Style> StyledTile styleAround(int zoom, Style&& at) {
 }
 style::Attrs transitLook(style::Attrs attrs);   // a feature's attributes in Transit
 style::Attrs lookAttrs(style::Attrs attrs, int look);
+// A path Apple marks as a trail (attribute 185 = 2). The iPhone's Explore map always shows hiking (client 65659 = 1; 65660 = 3, or 4 on the hiking map), and in the
+// light map only trails have styles for that: white with a soft dark edge. own = the style without it, kept when the sheet has none.
+bool isTrail(const style::Attrs& attrs);
+std::pair<int, style::Attrs> trailStyle(const style::Sheet& sheet, int own, const style::Attrs& attrs, bool hikingMap);
 // A painted lane area of the street detail: attribute 100 = 18 (PavementArea) with marking colour 101 = 1. Bus lanes, bike lanes and others share
 // these two numbers and one stylesheet colour (yellow e9c62d); only their material tells them apart, so they are coloured from streetPaint alone.
 bool lanePavement(const style::Attrs& attrs);

@@ -48,6 +48,10 @@ void setBuildingLines(bool on);            // outlines around flat buildings, of
 void setIndoor(bool on);
 std::string indoorFloors();
 void setFloor(std::uint64_t venue, int ordinal);
+// Hiking map (hiking.hpp): height lines with their numbers. feet: Apple has a set of lines for each unit; it counts for tiles built from then on. Any thread.
+void setHiking(bool on, bool feet);
+// The place whose card is open; the hiking map shows with it when Apple says so (style 88). Not a number = none. Any thread, returns at once.
+void setHikingPlace(double lat, double lon);
 void setPlaceIcons(bool on);               // the map's own place icons with their names
 void setPinnedPlace(std::uint64_t place);  // Apple place id whose map icon hides under the selected pin, 0 = none
 // The blue location dot (puck.hpp): where the user is and how sure that is, which way the phone points (accuracy < 0 = unknown), off.

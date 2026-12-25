@@ -269,7 +269,7 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
     m.stylesheetUrl = check.endpoint;
 
     bool haveBase = false, haveRoads = false, haveDetail = false, haveBuildings = false, havePois = false, havePoisV1 = false;
-    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false, haveSatellite = false, haveCoverage = false, haveSkeleton = false, haveTraffic = false, haveTransit = false, haveIndoor = false, haveSatPoles = false, haveSatNight = false, haveSatHeights = false;
+    bool haveGeo = false, haveMaterials = false, havePoles = false, haveModels = false, haveSatellite = false, haveCoverage = false, haveSkeleton = false, haveTraffic = false, haveTransit = false, haveIndoor = false, haveHeights = false, haveSatPoles = false, haveSatNight = false, haveSatHeights = false;
     m.token = token;
     Tileset poisV1;
     for (const Field& field : records) {
@@ -299,6 +299,9 @@ Manifest readManifest(const std::uint8_t* data, std::size_t size) {
         else if (!haveTraffic && rec.style == 12) { m.traffic = tilesetFrom(rec, 12, token); haveTraffic = true; }
         else if (!haveTransit && rec.style == 37) { m.transit = tilesetFrom(rec, 37, token); haveTransit = true; }
         else if (!haveIndoor && rec.style == 30) { m.indoor = tilesetFrom(rec, 30, token); haveIndoor = true; }
+        else if (!haveHeights && rec.style == 90) { m.heights = tilesetFrom(rec, 90, token); haveHeights = true; }
+        else if (m.hillshade.style == 0 && rec.style == 83) m.hillshade = tilesetFrom(rec, 83, token);
+        else if (m.hikingAreas.style == 0 && rec.style == 88) m.hikingAreas = tilesetFrom(rec, 88, token);
         else if (!haveSatPoles && rec.style == 91) { m.satellitePoles = tilesetFrom(rec, 91, token); haveSatPoles = true; }
     }
     if (!havePois && havePoisV1) m.pois = poisV1;

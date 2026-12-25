@@ -491,9 +491,10 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
         if(source.attrs>=mesh.attrs.size())throw std::runtime_error("label attrs range");
         // Transit: the feature's style with that look's attributes; a label that has a style only outside Transit is not shown.
         const bool own=look==kLookBrowse||mesh.kind==8;
-        const auto changed=own?std::pair<int,style::Attrs>{}:lookStyle(*mesh.sheet,source.style,mesh.attrs[source.attrs],look);
-        const auto& attrs=own?mesh.attrs[source.attrs]:changed.second;
-        const int sourceStyle=own?source.style:changed.first;
+        const bool trail=own&&mesh.kind!=8&&isTrail(mesh.attrs[source.attrs]);   // its name is grey with it (mesh.hpp trailStyle)
+        const auto changed=trail?trailStyle(*mesh.sheet,source.style,mesh.attrs[source.attrs],false):own?std::pair<int,style::Attrs>{}:lookStyle(*mesh.sheet,source.style,mesh.attrs[source.attrs],look);
+        const auto& attrs=own&&!trail?mesh.attrs[source.attrs]:changed.second;
+        const int sourceStyle=own&&!trail?source.style:changed.first;
         if(sourceStyle<0&&source.style>=0){dest.minZoom=252;continue;}
         auto retain=[&](int font,float stretch,const std::string& text,int kind,bool uppercase=false,int pointBucket=12,int wrap=0,float expansion=0,float lineFactor=0){bool made=false;auto w=word(e,font,stretch,text,kind,made,uppercase,pointBucket,wrap,expansion,lineFactor);
             if(w){if(kind==0)distinct.insert(w.get());if(made){if(kind==0)++shaped;bytes+=w->pixels.size();}}return w;};
