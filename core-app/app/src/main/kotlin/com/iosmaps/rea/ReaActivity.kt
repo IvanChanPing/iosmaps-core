@@ -213,6 +213,8 @@ abstract class ReaActivity : ComponentActivity() {
         mapView?.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) googleMap?.let { drawRoutes(it, viewportChanged = true) }
         }
+        MapFloors.onChosen = { if (locationState != LocationState.Off) { locationState = LocationState.Off; MapChromeState.showRecenter = true } }
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { MapFloors.watch() } }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) {
             snapshotFlow { MapsAppearance.mode to MapsAppearance.systemNight }.collect { applyAppearance() }
         } }

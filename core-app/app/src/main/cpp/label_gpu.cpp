@@ -237,7 +237,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
     // collision, glyph requests) runs on layoutThread_ from a snapshot; this thread only commits finished results (atlas
     // uploads, quad slots, fades). Placed names keep their own layout camera, so draw() moves them with the map meanwhile.
     if(layoutChanged){auto job=std::make_unique<LayoutJob>();job->frame=frame;job->tiles=tiles;job->camera=camera;
-        job->globeOn=globeOn_;job->globeView=globeView_;job->elevation=elevation_;job->elevationLift=elevationLift_;job->hideIcons=hideIcons_;job->hidePlace=hidePlace_;
+        job->globeOn=globeOn_;job->globeView=globeView_;job->elevation=elevation_;job->elevationLift=elevationLift_;job->hideIcons=hideIcons_;job->hidePlace=hidePlace_;job->floors=floors_;
         // MeshStyle.text is replaced on this thread when new text arrives; the worker reads this frame's pointers only.
         for(auto& t:job->tiles){t.text=t.style->text;if(t.globe)t.globe=&job->globeView;}
         {std::lock_guard<std::mutex> lock(layoutMutex_);job->generation=layoutGeneration_;nextJob_=std::move(job);}
@@ -390,7 +390,8 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             if(zoom>=d&&(made>>(zoom-d)&1u))row=zoom-d;else if(zoom+d<24&&(made>>(zoom+d)&1u))row=zoom+d;}
         if(source.arrow&&!(ready.arrows&&ready.arrows->half[zoom]>0&&ready.artwork))continue;
         const float rowPart=row==zoom?zoomFraction:row<zoom?1.f:0.f;
-        if((job.hideIcons&&t.style->kind==4&&!source.sign)||(job.hidePlace&&source.place==job.hidePlace))continue;
+        if(source.floor&&!(source.floor<=t.style->floors.size()&&job.floors.shows(t.style->floors[source.floor-1])))continue;   // a name on another floor
+        if((job.hideIcons&&placeNames(t.style->kind)&&!source.sign)||(job.hidePlace&&source.place==job.hidePlace))continue;
         tracked.cuts.clear();tracked.glyphs.clear();
         path.clear();letters.clear();quads.clear();held.clear();badgeBoxes.clear();
         if(const float at=source.isShield?signZoom:float(zoom);at<std::max(float(source.minZoom),ready.minZoom)||at>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;
@@ -726,7 +727,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         if(bounds[0]>bounds[2]||bounds[1]>bounds[3])continue;
         if(!sign&&!collision.admit(roomy(bounds,pastHalo)))continue;
         if(row!=zoom)++rowsBorrowed_;
-        PlannedUnit planned;planned.identity=identity;planned.kind=source.isShield?3:t.style->kind==4?2:source.point?1:0;
+        PlannedUnit planned;planned.identity=identity;planned.kind=source.isShield?3:placeNames(t.style->kind)?2:source.point?1:0;
         planned.fill=look.fill;planned.halo=look.halo;planned.family=t.family;planned.revision=t.revision;planned.opacity=t.opacity;
         planned.anchorX=anchorX;planned.anchorY=anchorY;planned.globe=t.globe!=nullptr;
         if(planned.globe){planned.lat=firstLat;planned.lon=firstLon;planned.h=raisedRoad?roadH(t.style->labelPoints[source.path.start]):groundH;planned.offX=anchorX-path[0][0];planned.offY=anchorY-path[0][1];}
@@ -764,7 +765,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         // Invocation: admitted label/new look, bounded by finite style/type/zoom identities. Contract: no
         // density in32px shaping; physical em height = source points*density exactly once. CI compares
         // these actual submitted colours/heights against the iOS reference with explicit tolerances.
-        const unsigned labelClass=source.isShield?3:t.style->kind==4?2:source.point?1:0;
+        const unsigned labelClass=source.isShield?3:placeNames(t.style->kind)?2:source.point?1:0;
         if(run&&appearanceReceipts_.size()<2048&&appearanceReceipts_.insert({labelClass,unsigned(ready.resolvedStyle),unsigned(zoom),source.type}).second)
             diag::log("label look class=%s type=%u style=%d z=%d pt=%.3f density=%.3f px=%.3f fill=%08x halo=%08x haloPt=%.3f font=%d width=%.3f iconPt=%.3f iconPx=%.3f trackingBucket=%d",
                 labelClass==3?"shield":labelClass==2?"poi":labelClass==1?"place":"road",source.type,ready.resolvedStyle,zoom,look.height,density,

@@ -47,10 +47,16 @@ public:
     bool detachSurface(std::string& error);
     bool attachSurface(ANativeWindow* window, std::string& error);
     bool hasSurface() const { return swapchain_ != VK_NULL_HANDLE; }
-    bool fading() const { return landmarkFading_||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||paintFade_.active()||outlineFade_.active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
+    bool fading() const { return landmarkFading_||floorFade_<1||tileFades_.active()||(labels_&&labels_->fading())||layerFades_[0].active()||layerFades_[1].active()||paintFade_.active()||outlineFade_.active()||satellitePlan_.active()||lookBusy_||styleBusy_; }
     void pauseFades() { clock_.pause(); }
     void setMarkingsVisible(bool visible) { markingsVisible_ = visible; }
     void setBuildingLines(bool on) { buildingLines_ = on; }   // outlines around flat buildings; the iPhone shows none
+    // Indoor maps: the chosen floors. A change fades: the floors shown until now go out while the new ones come in (OURS; the iPhone switches at once).
+    void setFloors(const ShownFloors& floors) {
+        if (floors.chosen == floors_.chosen) return;
+        floorsBefore_ = std::move(floors_); floors_ = floors; floorFade_ = 0;
+        if (labels_) { labels_->setFloors(floors_); labelRetry_ = true; }
+    }
     void setHiddenPlaces(bool icons, std::uint64_t place) { if (labels_ && labels_->setHidden(icons, place)) labelRetry_ = true; }
     // Looks of the map (mesh.hpp kLook...): a style key = style zoom + kLookKeys x look. from >= 0: tiles still show look `from`, moving to the
     // drawn key's look by mix 0..1; buildings 0..1 = navigation colours of raised buildings. lookReady: every tile drawn since expectLook had it.
@@ -209,7 +215,7 @@ public:
         // Verification: Actions frame diagnostics and unchanged tour; reported maxima need not belong to one frame.
         std::array<double, 5> wallStages{};
         VkLabels::Stats labels;
-        std::size_t footprints=0,solidTriangles=0;
+        std::size_t footprints=0,solidTriangles=0,indoor=0;
         // Actual colour submissions, not decoded features or stencil masks; reported at the existing summary cadence.
         std::size_t detailSurfaces = 0, detailLanes = 0, detailCrosswalks = 0;
         // Map-pass command counts (labels count their own): issued vs identical repeats skipped.
@@ -249,6 +255,7 @@ private:
     struct Live;
     std::vector<Live> live_;
     std::vector<std::pair<const Live*,const DrawBatch*>> run_;
+    std::vector<std::uint8_t> shownFloors_;        // scratch: which floors of a tile are painted, by DrawBatch::floor
     std::vector<std::uint64_t> sheets_;   // drawTiles: the layers of street pieces with heights of their own, bottom first
     std::vector<std::size_t> buildingSelection_; // render-owned scratch; grid order is restored before submission
     std::vector<TileId> solidDrawn_;
@@ -380,6 +387,8 @@ private:
     };
     std::map<TileId, GpuTile> tiles_;
     std::set<TileId> pinned_;
+    ShownFloors floors_, floorsBefore_;
+    float floorFade_ = 1;                          // 0..1 of the change to floors_
     std::size_t layerBytes_[kMeshLayers] = {};      // independent base, roads and detail allocation budgets
     struct Retired { VkBuffer buffer; VkDeviceMemory memory; std::uint64_t lastFrame; };
     std::vector<Retired> retired_;

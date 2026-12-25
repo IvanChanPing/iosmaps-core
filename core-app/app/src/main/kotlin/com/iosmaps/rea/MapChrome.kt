@@ -95,11 +95,6 @@ object MapChromeState {
     var zoomTick by mutableStateOf(0)
     var showRecenter by mutableStateOf(false)
     var showSearchHere by mutableStateOf(false)
-    /** Google indoor maps (MainActivity OnIndoorStateChangeListener): focused building's level short names (top floor
-     * first as Google lists them), the active index, and the action that activates a level. Empty = no building focused. */
-    var indoorLevels by mutableStateOf<List<String>>(emptyList())
-    var indoorActive by mutableStateOf(-1)
-    var onIndoorLevel: (Int) -> Unit = {}
     /** "Browse JFK" pill text while a place opened from an airport list is shown; tap opens the airport card. */
     var browseVenue by mutableStateOf<String?>(null)
     var onBrowseVenue: () -> Unit = {}
@@ -153,9 +148,9 @@ internal fun LeadingMapControls(buttonSize: androidx.compose.ui.unit.Dp, modifie
         AnimatedVisibility(showCompass, enter = fadeIn(tween(ChromeProvisional.fadeMs)), exit = fadeOut(tween(ChromeProvisional.fadeMs))) {
             CompassButton(buttonSize, enabled && showCompass)
         }
-        // floorButton — iOS level button above 3D (sim simrc-2960/4065: round frosted circle with the floor number "3")
-        AnimatedVisibility(MapChromeState.indoorLevels.isNotEmpty(), enter = fadeIn(tween(ChromeProvisional.fadeMs)), exit = fadeOut(tween(ChromeProvisional.fadeMs))) {
-            FloorButton(buttonSize, enabled)
+        // floorButton (MapFloors.kt) — iOS level button above 3D (sim simrc-2960/4065: round frosted circle with the floor number "3")
+        AnimatedVisibility(MapFloors.visible, enter = fadeIn(tween(ChromeProvisional.fadeMs)), exit = fadeOut(tween(ChromeProvisional.fadeMs))) {
+            FloorButton(buttonSize, enabled && MapFloors.visible)
         }
         AnimatedVisibility(showPitch, enter = fadeIn(tween(ChromeProvisional.fadeMs)), exit = fadeOut(tween(ChromeProvisional.fadeMs))) {
             PitchButton(buttonSize, enabled && showPitch)
@@ -218,30 +213,6 @@ private fun PitchButton(size: androidx.compose.ui.unit.Dp, enabled: Boolean) {
     ) {
         // Accessibility labels are the original strings; the visible text is provisional artwork.
         BasicText(if (pitched) "2D" else "3D", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MapsAppearance.foreground.copy(alpha = 0.56f)))
-    }
-}
-
-/** floorButton — round frosted circle showing the active floor's short name (iOS "3"); tap opens a frosted capsule
- * listing every floor (Google IndoorBuilding levels), the active one in blue; tapping a floor activates it and closes.
- * The open-list look is not captured in the iOS sim frames (provisional). Log "indoor level tap". */
-@Composable
-private fun FloorButton(size: androidx.compose.ui.unit.Dp, enabled: Boolean) {
-    var open by remember { mutableStateOf(false) }
-    val levels = MapChromeState.indoorLevels
-    val active = MapChromeState.indoorActive
-    val label = { t: String, on: Boolean -> TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-        color = if (on) Color(0xFF0088FF) else MapsAppearance.foreground.copy(alpha = 0.7f)) }
-    if (open && levels.isNotEmpty()) {
-        Column(Modifier.width(size).glass(RoundedCornerShape(size / 2)).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            levels.forEachIndexed { i, name ->
-                Box(Modifier.size(size).clickable(enabled = enabled, role = Role.Button) {
-                    DiagLog.post("indoor level tap $i '$name'"); MapChromeState.onIndoorLevel(i); open = false
-                }, contentAlignment = Alignment.Center) { BasicText(name, style = label(name, i == active)) }
-            }
-        }
-    } else {
-        Box(Modifier.size(size).glass(CircleShape).clickable(enabled = enabled, role = Role.Button) { open = true; DiagLog.post("indoor picker open n=${levels.size}") },
-            contentAlignment = Alignment.Center) { BasicText(levels.getOrNull(active) ?: levels.firstOrNull() ?: "", style = label("", false)) }
     }
 }
 

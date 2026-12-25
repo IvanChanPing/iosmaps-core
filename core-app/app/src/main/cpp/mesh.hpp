@@ -41,10 +41,13 @@ struct LabelData;
 // 7 = traffic: Apple's live speeds on the roads (traffic.hpp), only while the Traffic switch is on; never saved to disk.
 // 8 = transit: train and bus lines (transit.hpp), only in Map Modes > Transit; never saved to disk.
 // 9 = numbers: house numbers (house_numbers.hpp), zoomed in only; saved in a file of its own kind.
-inline constexpr std::size_t kMeshLayers = 10;
+// 10 = indoor: floor plans (indoor.hpp), zoomed in only; Apple's tile itself is saved, not the built one.
+inline constexpr std::size_t kMeshLayers = 11;
 /// The kind a layer's tiles carry on disk (readMesh refuses any other): latitude lines (5) are built and stored as roads (buildGeoLineMesh).
 inline constexpr std::uint8_t diskKind(std::uint8_t layer) { return layer == 5 ? 1 : layer; }
-inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic", "transit", "numbers"};
+inline constexpr const char* kMeshLayerNames[kMeshLayers] = {"base", "roads", "detail", "buildings", "pois", "geolines", "droads", "traffic", "transit", "numbers", "indoor"};
+// Layers whose names are places: icon, colours of the icon, a tap opens the place card.
+inline constexpr bool placeNames(std::uint8_t kind) { return kind == 4 || kind == 10; }
 struct MeshVertex { std::int16_t x, y, nx, ny; };
 static_assert(sizeof(MeshVertex) == 8, "8-byte vertex");
 
@@ -54,6 +57,7 @@ struct MeshFeature {
     std::uint32_t attrs = 0;                        // index into MeshStyle::attrs
     std::uint32_t source = 0;                       // feature number in the decoded tile (logs)
     std::uint32_t rings = 0;                        // positive = area rings; zero = line geometry (including base lines)
+    std::uint32_t floor = 0;                        // kind 10: place in MeshStyle::floors + 1
 };
 // Purpose: persist source lettering and its path once, independently of zoom/style placement.
 // Invocation: tile builders, atomic cache, renderer. Contract: 4-byte XY points use TileMesh::quant;
@@ -74,6 +78,7 @@ struct MeshLabel {
     float fromZoom = 0, toZoom = 252, dotPoints = 0;
     std::uint64_t place = 0;   // Apple place id a tap on the name opens, 0 = found by name
     std::shared_ptr<const StationSign> sign;   // the name stands beside this sign, not beside a dot
+    std::uint32_t floor = 0;   // kind 10: place in MeshStyle::floors + 1, 0 = on no floor
 };
 // The zoom-independent description styleMesh needs. Kept with the GPU tile after the vertices are uploaded.
 // A station dot of a transit tile (kind 8 only, transit.hpp), at one whole zoom of the lines.
@@ -122,6 +127,8 @@ struct TransitTrack {
     std::vector<std::array<double, 2>> track;                               // world 0..1, y down
     std::vector<Side> sides;
 };
+// One floor of an indoor map (kind 10 only, indoor.hpp). ordinal: 0 = ground, usual = the floor its building shows first; building 0 = of the whole place.
+struct IndoorFloor { std::uint64_t venue = 0, building = 0; int ordinal = 0, usual = 0; std::string name, shortName; };
 struct MeshStyle {
     std::uint8_t kind = 0;                          // 0 = base, 1 = roads, 2 = flat style-58 detail, 3 = footprints, 4 = source13 points
     std::shared_ptr<const style::Sheet> sheet;      // the sheet the style indices belong to
@@ -161,6 +168,8 @@ struct MeshStyle {
     std::vector<TransitLineInfo> lines;
     std::vector<TransitTrack> tracks;
     std::vector<TrafficIncident> incidents;
+    std::vector<IndoorFloor> floors;
+    std::shared_ptr<const void> places;   // kind 10: outlines of the places and buildings (navcam/src/venues.rs Places)
     // Purpose: publish optional platform lettering after drawable geometry, without a shared-field race.
     // Invocation: core's text result queue; only the render thread reads/writes these two members.
     // Contract: workers read immutable source metadata and return LabelData; no worker mutates this slot.
@@ -267,6 +276,10 @@ TileMesh buildOffsetStrokeMesh(std::uint8_t kind, std::shared_ptr<const style::S
 // Invocation: local worker/cache; contract:4-byte XY and shared source metadata, colored artwork is a shared atlas.
 // Verification: Actions real source13/cache fixture and actual POI submission counters/screenshots.
 TileMesh buildPointMesh(const VectorTile& points,std::shared_ptr<const style::Sheet> sheet);
+// Floor plans (kind 10, indoor.cpp): areas with their outlines and names, sorted by floor. shapeFloor by feature, pointFloor by point: place in floors + 1,
+// 0 = on no floor and left out (the ground around an airport, which the base map has too).
+TileMesh buildIndoorMesh(const VectorTile& tile, std::shared_ptr<const style::Sheet> sheet, int orderZoom, std::vector<IndoorFloor> floors,
+                         const std::vector<std::uint32_t>& shapeFloor, const std::vector<std::uint32_t>& pointFloor, std::shared_ptr<const void> places);
 TileMesh buildDetailMesh(const std::vector<iosmaps::SurfaceMesh>& surfaces, std::shared_ptr<const style::Sheet> sheet,
                          int orderZoom, double tileMetres, std::shared_ptr<const ElevationRaster> elevation = nullptr,
                          std::uint32_t ground = 0);   // client GroundMode 65617: 1 inside DaVinci coverage (item 16)

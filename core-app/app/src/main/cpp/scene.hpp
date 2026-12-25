@@ -59,6 +59,7 @@ struct DrawBatch {
     bool once = false;   // a line that must blend once per pixel when it is see-through (mask, then cover)
     std::uint32_t argbPrev = 0, argbNext = 0;
     float halfWidthNextPt = 0, sideOffsetNext = 0;
+    std::uint32_t floor = 0;   // indoor maps: place in MeshStyle::floors + 1; only drawn while that floor is shown
 };
 inline bool shows(std::uint32_t argb) { return argb >> 24 != 0; }
 inline std::uint32_t withAlpha(std::uint32_t argb, float share) { return (argb & 0xffffffu) | std::uint32_t(std::lround(float(argb >> 24) * share)) << 24; }

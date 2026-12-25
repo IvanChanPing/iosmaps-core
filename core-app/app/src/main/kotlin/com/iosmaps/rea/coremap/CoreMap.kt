@@ -372,6 +372,7 @@ class CoreMap internal constructor(private val context: Context) {
     internal fun firstFrame() { loaded?.onMapLoaded(); loaded = null }
     internal fun tap(x: Float, y: Float) {
         if (com.iosmaps.core.nav.NavMapLayer.onMapTap(x, y)) return   // live trip: tap an alternate line to drive it
+        if (com.iosmaps.rea.MapFloors.open) { com.iosmaps.rea.MapFloors.open = false; return }   // as on the iPhone: the tap only closes the floor list
         val hit = markerAt(x, y)
         if (hit != null && markerClick?.onMarkerClick(hit) == true) return
         polylineAt(x, y)?.let { pl -> polylineClick?.onPolylineClick(pl); return }

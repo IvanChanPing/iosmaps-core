@@ -1342,6 +1342,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             diag::log("layer fade done layer=%s direction=%s elapsedMs=%.1f configuredMs=500",kMeshLayerNames[layer],fade.present?"in":"out",(clock_.now-fade.started)*1000);
         layerFadeWasActive_[k]=fade.active();
     }
+    floorFade_=std::min(1.f,floorFade_+float(std::min(clock_.dt,.1))/.3f);
     paintFade_.step(markingsVisible_,clock_.dt,clock_.now);outlineFade_.step(buildingLines_,clock_.dt,clock_.now);
     // Satellite mode: the core passes no vector items. TileFades keeps earlier pieces wherever no admitted source covers
     // them, and an empty selection covers nothing, so every pre-switch map tile stayed on screen over the imagery (globe /
@@ -1879,11 +1880,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         };
         // Are the street areas told apart by height in this view? groundDepthW is set per stage below.
         const auto streetHeights = [&] { return globeOn_ ? globeNearDraw && (flatTurned || terrainG_ > 0) : groundDepthW > 0; };
+        float floorAlpha = 1;   // pass 9: a floor that comes or goes
         const auto drawBatch = [&](const DrawBatch& b,int claim=0) {
             const BatchLook look = lookAt(b, current->step, current->part);
             const std::uint8_t of = current->item->id.layer;
             const float opacity = (look.argb >> 24 == 255 ? current->item->opacity : current->item->opacityThin) *
-                (of == 2 && (b.pass == 4 || b.pass == 5) ? paintFade_.alpha : of == 3 && b.kind == DrawBatch::Kind::Line ? outlineFade_.alpha : 1.f);
+                (of == 2 && (b.pass == 4 || b.pass == 5) ? paintFade_.alpha : of == 3 && b.kind == DrawBatch::Kind::Line ? outlineFade_.alpha : 1.f) * floorAlpha;
             if (!shows(look.argb) || !(opacity > 0)) return false;
             // A see-through or fading line is masked, then covered over the same triangles, so its overlaps blend once.
             // Street areas do not need that: their triangles do not overlap, and mask and cover know no heights, so the ground came through again.
@@ -2128,6 +2130,25 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         if(sheets.size()<2)for(const std::uint8_t pass:{1,2,3,4,5})drawPass(pass);
         else{drawSheets({0,6},{1},Of::Streets);drawPass(1,0,0,Of::Others);drawPass(2);drawSheets({0,6,1},{3,4,5},Of::All);}
         drawPass(7);drawPass(8);
+        // Indoor maps (kind 10, indoor.hpp) over the streets, only the shown floor of each building. While a floor changes, the one shown before is
+        // painted first and goes out during the second half, the new one comes in over it during the first, so the plan never gets paler half way.
+        for(const bool old:{true,false}){
+            if(old&&floorFade_>=1)continue;
+            auto& run=run_;run.clear();
+            for(const auto& l:live)if(l.item->paintStage==paintStage&&l.item->id.layer==10&&l.tile->style){
+                const auto& floors=l.tile->style->floors;
+                shownFloors_.assign(floors.size()+1,0);
+                for(std::size_t i=0;i<floors.size();++i){const bool now=floors_.shows(floors[i]);shownFloors_[i+1]=old?floorsBefore_.shows(floors[i])&&!now:now;}
+                for(const auto& b:*l.batches)if(b.pass==9&&b.floor<shownFloors_.size()&&shownFloors_[b.floor]&&(shows(b.argb)||l.step!=0))run.push_back({&l,&b});}
+            std::sort(run.begin(),run.end(),[](const auto& a,const auto& b){
+                if(a.second->order!=b.second->order)return a.second->order<b.second->order;
+                return a.first!=b.first?a.first<b.first:a.second<b.second;});
+            for(const auto& [l,b]:run){
+                const auto& f=l->tile->style->floors[b->floor-1];
+                floorAlpha=old?std::min(1.f,2-2*floorFade_):floorsBefore_.shows(f)?1.f:std::min(1.f,2*floorFade_);
+                use(*l);if(drawBatch(*b))++stats.indoor;}
+            floorAlpha=1;
+        }
         // Purpose: draw whole border buildings once per retained source, after streets and before billboard names.
         // Invocation:3D frame. Contract: one existing tile buffer, depth-tested roofs/walls, no upload/style/tessellation;
         // source physical heights use this latitude's ground metre scale. Verification: actual presented triangle log/tour.
