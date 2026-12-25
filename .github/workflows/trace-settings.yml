@@ -3,6 +3,7 @@ name: Trace settings
 on:
   push:
     branches: [tools/trace-settings]
+    paths: ['tools/trace/settings.sc', '.github/workflows/trace-settings.yml']
 permissions:
   contents: read
 jobs:

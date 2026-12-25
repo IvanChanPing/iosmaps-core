@@ -1,0 +1,31 @@
+# Lists where the map code reads each style setting, with CodeQL. Builds and publishes no app. Runs only on the branch tools/trace-settings.
+name: Trace settings with CodeQL
+on:
+  push:
+    branches: [tools/trace-settings]
+    paths: ['tools/trace/codeql/**', '.github/workflows/trace-codeql.yml']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Get CodeQL
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          cd "$RUNNER_TEMP" && gh release download codeql-bundle-v2.27.7 -R github/codeql-action -p codeql-bundle-linux64.tar.gz
+          tar xzf codeql-bundle-linux64.tar.gz && rm codeql-bundle-linux64.tar.gz && codeql/codeql version
+          echo "$RUNNER_TEMP/codeql" >> "$GITHUB_PATH"
+      - name: Read the code
+        run: |
+          mkdir code && rsync -a --exclude third_party core-app/app/src/main/cpp/ code/
+          codeql database create db --language=cpp --build-mode=none --source-root=code --threads=0 --ram=13000
+      - name: Trace
+        run: |
+          codeql query run --database=db --additional-packs="$RUNNER_TEMP/codeql" --threads=0 --ram=13000 --output=settings.bqrs tools/trace/codeql/settings.ql
+          codeql bqrs decode --format=csv --output=settings-codeql.csv settings.bqrs
+          wc -l settings-codeql.csv; cut -d, -f2,3 settings-codeql.csv | sort | uniq -c
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: settings-codeql, path: settings-codeql.csv }
