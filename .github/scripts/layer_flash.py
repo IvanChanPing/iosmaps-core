@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import frida
+import uiautomator2 as u2
 
 OUT = Path('capture')
 OUT.mkdir(exist_ok=True)
@@ -17,6 +18,7 @@ ready = threading.Event()
 failed = threading.Event()
 presented = 0
 observed_pushes = 0
+ui = u2.connect()
 
 
 def adb(*args):
@@ -54,10 +56,13 @@ def tap_label(label, prefix=False, optional=False, dismiss=False, dialog_title=N
     dialog_title gates the system Close app action on the observed launcher
     title, Android package and aerr_close ID; target-app ANRs remain failures.
     """
-    adb('shell', 'uiautomator', 'dump', '/sdcard/flash-ui.xml')
-    xml = adb('shell', 'cat', '/sdcard/flash-ui.xml')
+    # Keep one UiAutomation connection while the animated map is active. The
+    # shell dump command can return without a file after its idle-state wait.
+    xml = ui.dump_hierarchy()
     OUT.joinpath('ui-' + str(len(list(OUT.glob('ui-*.xml')))) + '.xml').write_text(xml)
     tree = ET.fromstring(xml)
+    if not any(tree.iter('node')):
+        raise RuntimeError('UI automation returned an empty hierarchy; XML retained')
     if dialog_title and not any(node.get('package') == 'android' and node.get('text') == dialog_title
                                 for node in tree.iter('node')):
         return False

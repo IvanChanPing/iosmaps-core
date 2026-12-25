@@ -22,7 +22,7 @@ jobs:
           sha256sum -c capture/apk.sha256
           unzip -l iosmaps-core.apk | tee capture/apk-files.txt
           grep 'lib/x86_64/libiosmapscore.so' capture/apk-files.txt
-          python3 -m pip install 'frida==17.31.1'
+          python3 -m pip install 'frida==17.31.1' 'uiautomator2==3.15.2'
           curl -fL https://github.com/frida/frida/releases/download/17.31.1/frida-server-17.31.1-android-x86_64.xz -o "$RUNNER_TEMP/frida.xz"
           xz -dc "$RUNNER_TEMP/frida.xz" > "$RUNNER_TEMP/frida-server"
       - name: Enable KVM
