@@ -8,7 +8,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import android.widget.Toast
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,7 +27,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,11 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -113,7 +106,7 @@ object RoutePrefs {
     }
 }
 
-private enum class ProfilePage { Main, Places, Reports, Offline, Preferences }
+private enum class ProfilePage { Main, Places, Reports, Preferences }
 
 /**
  * ProfileSheet — what the round profile button opens (was a small Appearance dialog). Copies the iOS 26 sim
@@ -124,7 +117,7 @@ private enum class ProfilePage { Main, Places, Reports, Offline, Preferences }
  *   default travel mode). Each row opens its page as its own sheet rising over the profile sheet (as on iOS):
  *   - Places: Pinned / Guides counts + the pinned places list (tap -> place card).
  *   - Reports: "No Reports" empty state (iOS also has "Report a New Issue"; no report backend here -> left out).
- *   - Offline Maps: OfflinePage, the areas on the phone "Download New Map" and Apple's settings (OfflineMaps.kt).
+ *   - Offline Maps: its own pages over this sheet (OfflinePages.kt); this sheet steps aside while the frame lies over the map.
  *   - Preferences: Directions default mode + Driving Avoid Tolls / Highways (RoutePrefs), then Appearance
  *     (Night/Day/Auto) and the developer "Search look" switch that used to be the only things in the old menu.
  * Sign in: Google sign-in is planned last (user decision) -> tapping shows a short "not available yet" note.
@@ -161,7 +154,9 @@ internal fun ProfileSheet(onDismiss: () -> Unit) {
     val backToMain: () -> Unit = {
         scope.launch { pageAnim.animateTo(0f, tween(LiveTune.profileCloseMs, easing = ProfileExitEase)); page = null }
     }
-    LaunchedEffect(Unit) { sheet.animateTo(1f, tween(LiveTune.profileOpenMs, easing = ProfileEnterEase)) }
+    val aside = OfflineMaps.aside
+    LaunchedEffect(aside) { if (aside) sheet.snapTo(0f) else sheet.animateTo(1f, tween(LiveTune.profileOpenMs, easing = ProfileEnterEase)) }
+    if (aside) return   // the crop frame of Offline Maps lies over the map; the sheet rises again afterwards
     Dialog(onDismissRequest = { if (page != null) backToMain() else close() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -198,7 +193,6 @@ internal fun ProfileSheet(onDismiss: () -> Unit) {
                             ProfilePage.Main -> Unit
                             ProfilePage.Places -> PlacesPage { pl -> DiagLog.post("profile pinned place tap"); onDismiss(); PlaceSearch.openPlace(pl) }
                             ProfilePage.Reports -> EmptyPage("No Reports", "Problems you report about the map show up here.")
-                            ProfilePage.Offline -> OfflinePage(ctx, close)
                             ProfilePage.Preferences -> PreferencesPage(ctx)
                         }
                     }
@@ -210,7 +204,7 @@ internal fun ProfileSheet(onDismiss: () -> Unit) {
 
 private fun pageTitle(p: ProfilePage) = when (p) {
     ProfilePage.Main -> ""; ProfilePage.Places -> "Places"; ProfilePage.Reports -> "Reports"
-    ProfilePage.Offline -> "Offline Maps"; ProfilePage.Preferences -> "Preferences"
+    ProfilePage.Preferences -> "Preferences"
 }
 
 @Composable
@@ -242,7 +236,7 @@ private fun ColumnScope.MainPage(ctx: Context, open: (ProfilePage) -> Unit) {
             "Reports", "") { open(ProfilePage.Reports) }
         RowDivider()
         ProfileRow(Color(0xFF8E8E93), { Image(painterResource(R.drawable.sf_cloud_fill), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(Color.White)) },
-            "Offline Maps", OfflineMaps.areas.size.takeIf { it > 0 }?.toString() ?: "Download") { open(ProfilePage.Offline) }
+            "Offline Maps", OfflineMaps.areas.size.takeIf { it > 0 }?.toString() ?: "Download") { OfflineMaps.openPages() }
         RowDivider()
         ProfileRow(Color(0xFF8E8E93), { Image(painterResource(R.drawable.sf_line_3_horizontal), null, Modifier.size(15.dp), colorFilter = ColorFilter.tint(Color.White)) },
             "Preferences", modeName(RoutePrefs.defaultMode)) { open(ProfilePage.Preferences) }
@@ -278,109 +272,6 @@ private fun ColumnScope.EmptyPage(headline: String, body: String) {
     Spacer(Modifier.height(6.dp))
     BasicText(body, Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 24.dp), style = grey17.copy(fontSize = 15.sp))
     Spacer(Modifier.height(40.dp))
-}
-
-/** offlinePage — Profile > Offline Maps (OfflineMaps.kt), laid out as Apple's iOS 26 picture (support.apple.com/en-us/105084, looked at 2026-12-25):
- * white rounded box with one row per area = small pale green square with a map symbol (OURS, the iPhone shows a real picture of the area), name, grey
- * "131.6 MB of 395.9 MB", at the right a grey ring that fills blue around a blue square = stop; box with the centred blue "Download New Map" -> the
- * rectangle over the map (OfflineAreaPicker); "Settings": Downloads (blue square with a white arrow, "Wi-Fi Only"), Automatic Updates, Optimize
- * Storage; own box: Only Use Offline Maps, pale while there is no area. A tap on a finished area shows its red "Delete Map" (OURS: the iPhone has a
- * page for it). Not seen on a phone yet. */
-@Composable
-private fun ColumnScope.OfflinePage(ctx: Context, onMap: () -> Unit) {
-    val maps = OfflineMaps; val running = maps.progress
-    var open by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(Unit) { maps.refresh() }
-    val rows = maps.areas + if (running != null && maps.areas.none { it.number == running.number }) listOf(OfflineMaps.Area(running.number, "Map Area", 0, false)) else emptyList()
-    if (rows.isNotEmpty()) {
-        GroupBox {
-            rows.forEachIndexed { i, a ->
-                if (i > 0) RowDivider()
-                val loading = running?.takeIf { it.number == a.number }
-                Row(Modifier.fillMaxWidth().clickable(enabled = loading == null, role = Role.Button) { open = if (open == a.number) null else a.number }
-                    .padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFFC9E8B0)), contentAlignment = Alignment.Center) {
-                        Image(painterResource(R.drawable.sf_map_fill), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(Color.White))
-                    }
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        BasicText(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = title17)
-                        BasicText(when { loading == null -> if (a.whole) maps.megabytes(a.bytes) else "Not finished"
-                            loading.total <= 0 -> "Downloading…"
-                            else -> "${maps.megabytes(loading.done)} of ${maps.megabytes(loading.total)}" }, style = grey17.copy(fontSize = 15.sp))
-                    }
-                    if (loading != null) StopRing(if (loading.total > 0) loading.done.toFloat() / loading.total else 0f) { maps.cancel() }
-                    else if (!a.whole && running == null) TextButton("Continue", ChromeGlass.blue) { maps.resume(ctx, a) }
-                }
-                if (open == a.number && running == null) { RowDivider(); TextButton("Delete Map", ChromeGlass.red) { open = null; maps.remove(a) } }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-    }
-    GroupBox {
-        BasicText("Download New Map", Modifier.fillMaxWidth().height(58.dp).clickable(enabled = running == null, role = Role.Button) { maps.startPicking(); onMap() }
-            .wrapContentSize(Alignment.Center), style = title17.copy(color = if (running == null) ChromeGlass.blue else ChromeGlass.gray, fontWeight = FontWeight.SemiBold))
-    }
-    maps.message?.let { BasicText(it, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = grey17.copy(fontSize = 15.sp)) }
-    Spacer(Modifier.height(24.dp))
-    SectionHeader("Settings")
-    GroupBox {
-        Row(Modifier.fillMaxWidth().height(58.dp).clickable(role = Role.Button) { maps.set(ctx, wifiOnly = !maps.wifiOnly) }.padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Canvas(Modifier.size(30.dp)) {
-                val u = size.width / 30
-                drawRoundRect(ChromeGlass.blue, cornerRadius = CornerRadius(7 * u))
-                for ((from, to) in listOf(Offset(15f, 8f) to Offset(15f, 22f), Offset(9.5f, 16.5f) to Offset(15f, 22f), Offset(20.5f, 16.5f) to Offset(15f, 22f)))
-                    drawLine(Color.White, from * u, to * u, 2 * u, StrokeCap.Round)
-            }
-            BasicText("Downloads", Modifier.weight(1f).padding(start = 12.dp), style = title17)
-            BasicText(if (maps.wifiOnly) "Wi-Fi Only" else "Wi-Fi & Cellular", style = grey17)
-            Canvas(Modifier.padding(start = 8.dp).size(10.dp, 16.dp)) {   // two small grey arrow heads, up and down
-                val u = size.width / 10
-                for ((x, y, tip) in listOf(Triple(1f, 5.5f, 1.5f), Triple(9f, 5.5f, 1.5f), Triple(1f, 10.5f, 14.5f), Triple(9f, 10.5f, 14.5f)))
-                    drawLine(ChromeGlass.gray, Offset(x, y) * u, Offset(5f, tip) * u, 1.5f * u, StrokeCap.Round)
-            }
-        }
-        RowDivider()
-        ExplainedSwitch("Automatic Updates", "Refreshes your maps periodically to keep them current", maps.autoUpdate) { maps.set(ctx, autoUpdate = it) }
-        RowDivider()
-        ExplainedSwitch("Optimize Storage", "Automatically remove downloaded maps you haven’t used in a while", maps.optimize) { maps.set(ctx, optimize = it) }
-    }
-    Spacer(Modifier.height(16.dp))
-    val some = maps.areas.any { it.whole }
-    GroupBox {
-        ExplainedSwitch("Only Use Offline Maps", "Use downloaded maps even when you have an internet connection", maps.onlyOffline, some || maps.onlyOffline) { maps.set(ctx, onlyOffline = it) }
-    }
-    BasicText("Keep the app open while a map downloads. Satellite, directions and street addresses still need internet.",
-        Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = grey17.copy(fontSize = 13.sp))
-}
-/** explainedSwitch — title with a grey explanation of up to two lines under it, green capsule switch at the right; pale when it can't be used. */
-@Composable
-private fun ExplainedSwitch(title: String, text: String, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.4f }.toggleable(value = on, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-        .semantics { contentDescription = title }.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            BasicText(title, style = title17)
-            BasicText(text, style = grey17.copy(fontSize = 15.sp))
-        }
-        Box(Modifier.width(51.dp).height(31.dp).clip(CircleShape).background(if (on) Color(0xFF34C759) else Color(0x29787880)).padding(2.dp),
-            contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) { Box(Modifier.size(27.dp).clip(CircleShape).background(Color.White)) }
-    }
-}
-/** stopRing — grey ring, 28 pt, filled blue clockwise as far as the download is, blue rounded square in the middle; a tap stops it. */
-@Composable
-private fun StopRing(part: Float, onClick: () -> Unit) {
-    Canvas(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Stop", onClick = onClick)) {
-        val u = size.width / 44; val at = Offset(8 * u, 8 * u); val ring = Size(28 * u, 28 * u)
-        drawArc(Color(0x33787880), 0f, 360f, false, at, ring, style = Stroke(3 * u))
-        drawArc(ChromeGlass.blue, -90f, 360 * part.coerceIn(0f, 1f), false, at, ring, style = Stroke(3 * u, cap = StrokeCap.Round))
-        drawRoundRect(ChromeGlass.blue, Offset(17 * u, 17 * u), Size(10 * u, 10 * u), CornerRadius(2 * u))
-    }
-}
-/** textButton — coloured words, 44 pt high, no box around them. */
-@Composable
-private fun TextButton(text: String, color: Color, onClick: () -> Unit) {
-    BasicText(text, Modifier.height(44.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp).wrapContentHeight(Alignment.CenterVertically),
-        style = title17.copy(color = color))
 }
 
 /** Purpose/Invocation: profile Preferences includes the persisted blur comparison controls.

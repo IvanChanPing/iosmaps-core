@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,7 +98,7 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
             Box(Modifier.fillMaxSize()) {
                 CoreScreen(
                     firstMapReady = { firstMapDraw.ready(); if (!reaMapWired) { reaMapWired = true; reaMapReady(coreMap) } },
-                    onMapView = { mapView = it },
+                    onMapView = { mapView = it; com.iosmaps.rea.OfflineMaps.surface = java.lang.ref.WeakReference(it as android.view.SurfaceView) },
                     onMapTouch = { e, forward ->
                         if (e.actionMasked == MotionEvent.ACTION_DOWN) com.iosmaps.core.nav.NavMapLayer.userTouched()   // nav: show Recenter
                         // One-finger zoom (second tap held and dragged): the native pan is not fed, and at the end called off so nothing slides on.
@@ -107,8 +108,13 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
                         if (!zooming || e.actionMasked != MotionEvent.ACTION_MOVE) coreEvents.onTouch(e.actionMasked, e.x, e.y, e.pointerCount)
                     },
                 )
-                ReaContent()
+                // usingOfflineLabel — white capsule under the clock while only saved maps are used; not during a trip.
+                val trip = com.iosmaps.core.nav.NavTrip.state.collectAsState().value
+                if (trip == null || trip.trip == 0L || !trip.active || trip.ended) com.iosmaps.rea.UsingOfflineLabel(Modifier.align(Alignment.TopCenter))
+                // The search card and buttons are away while the crop frame is up (alpha only: they keep their state).
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (com.iosmaps.rea.OfflineMaps.picking) 0f else 1f }) { ReaContent() }
                 com.iosmaps.rea.OfflineAreaPicker()   // the frame over the map: Profile > Offline Maps > Download New Map
+                com.iosmaps.rea.OfflinePages()   // Offline Maps: list, search, one map
                 UpdateDialog(this@MainActivity)   // "Build N is available" pop-up (Updater.kt)
             }
         }
@@ -218,7 +224,7 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
 
 // forwardTouch — the pointers that are still down after this event (the one lifted by ACTION_POINTER_UP is left out; UP and
 // CANCEL send none), in raw view pixels, with the masked action. Nothing else happens on the UI thread.
-private fun forwardTouch(event: MotionEvent) {
+internal fun forwardTouch(event: MotionEvent) {
     val action = event.actionMasked
     val lifted = if (action == MotionEvent.ACTION_POINTER_UP) event.actionIndex else -1
     val keep = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) 0
@@ -303,8 +309,8 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
         val navigating = trip != null && trip.trip != 0L && trip.active && !trip.ended
         // Browse 3D locks pitch and heading. During guidance keep the buildings but let
         // the follow camera tilt and turn. Restore the saved browse view on End Route.
-        LaunchedEffect(navigating, MapDisplay.oblique, preferences) {
-            if (preferences != null) NativeCore.setOblique(MapDisplay.oblique && !navigating)
+        LaunchedEffect(navigating, MapDisplay.oblique, preferences, com.iosmaps.rea.OfflineMaps.picking) {
+            if (preferences != null) NativeCore.setOblique(MapDisplay.oblique && !navigating && !com.iosmaps.rea.OfflineMaps.picking)
         }
         // Turn-by-turn starts in 3D (owner 2026-12-24) unless its own Map card was set to 2D; after the trip the browse map's choice is back.
         var guided by remember { mutableStateOf(false) }

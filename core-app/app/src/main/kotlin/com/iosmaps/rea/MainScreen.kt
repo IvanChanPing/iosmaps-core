@@ -1276,7 +1276,7 @@ private fun SearchHeader(query: String, searching: Boolean, onQueryChange: (Stri
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             BasicText(
-                                Verified.placeholder,
+                                if (OfflineMaps.usingOffline) "Search Offline Maps" else Verified.placeholder,
                                 style = TextStyle(fontFamily = MapsTypography.family, color = Verified.placeholderColor, fontSize = Provisional.placeholderSize),
                             )
                         }
