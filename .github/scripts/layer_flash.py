@@ -78,23 +78,31 @@ def capture(name):
         # Public Maps URL opens the same camera view for each phase. Pans enter
         # through Android input; zoom links exercise the app's public camera path.
         adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d',
-            "'https://maps.apple.com/frame?center=40.75141843299743,-73.9874267578125&z=14.9&heading=20&pitch=0'",
+            "'https://maps.apple.com/frame?center=40.773,-73.970&z=15.1&heading=16&pitch=0'",
             '-n', PACKAGE + '/.MainActivity')
-        for step in range(2):
-            event(name + '-pan-' + str(step))
+        # Match the four phone recordings: low-zoom polygon fills, high-zoom
+        # street detail, and raised buildings. Public URL zoom is native + 1.
+        cases = (
+            ('park', '40.773,-73.970', '0', ('15.1', '14.9', '14.1', '13.9', '14.9', '15.1')),
+            ('roads', '40.75974059207392,-73.9764404296875', '0', ('20.9', '21.5', '20.5', '19.9', '21.1', '20.5')),
+            ('buildings', '40.75974059207392,-73.9764404296875', '39', ('17.5', '17.1', '16.5', '16.1', '17.1', '17.5')),
+        )
+        for step, centre, pitch, zooms in cases:
+            if step == 'buildings':
+                tap_label('3D mode')
+            event(name + '-pan-' + step)
             adb('shell', 'input', 'swipe', '480', '320', '180', '320', '1800')
             adb('shell', 'input', 'swipe', '180', '320', '480', '320', '1800')
-            event(name + '-zoom-' + str(step))
-            # Centre of the phone's logged source tile 15/9649/12315; cross
-            # adjacent source families in both directions, using the same APK.
-            for zoom in ('15.1', '15.9', '16.1', '16.9', '17.1', '16.1', '15.1', '14.9'):
+            event(name + '-zoom-' + step)
+            for zoom in zooms:
                 adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d',
-                    "'https://maps.apple.com/frame?center=40.75141843299743,-73.9874267578125&z=" + zoom + "&heading=20&pitch=0'",
+                    "'https://maps.apple.com/frame?center=" + centre + '&z=' + zoom + '&heading=16&pitch=' + pitch + "'",
                     '-n', PACKAGE + '/.MainActivity')
                 # Read the actual screen between requests; retain evidence while
                 # Android processes this camera transition instead of sleeping.
-                with OUT.joinpath(name + '-zoom-' + str(step) + '-' + zoom + '.png').open('wb') as f:
+                with OUT.joinpath(name + '-zoom-' + step + '-' + zoom + '.png').open('wb') as f:
                     subprocess.run(['adb', 'exec-out', 'screencap', '-p'], stdout=f, check=True, timeout=30)
+        tap_label('2D mode')
         # Actual build186 caption, from ui-1.xml and IosChrome.modeLabel().
         for mode in ('Public Transport', 'Explore'):
             event(name + '-layer-' + mode)
