@@ -116,12 +116,11 @@ class TextContractTest {
         assertEquals(android.graphics.fonts.FontStyle.FONT_SLANT_ITALIC,italicRun.getFont(0).style.slant)
         assertEquals(500f,requireNotNull(italicRun.getFont(0).axes).first { it.tag=="wght" }.styleValue,.001f)
         assertNotEquals(sourceRun.getFont(0).sourceIdentifier,italicRun.getFont(0).sourceIdentifier)
-        // Apple PID111 "capitals" = small caps (smcp + c2sc), not upper-cased text: every glyph, including the capital G,
-        // must be a different (small-cap) glyph than the plain run.
-        val plainIds=glyphs(requireNotNull(MapTextPlatform.shape(14,1f,"Gramercy",false,18))).map { it[1] }
+        // Apple PID111 "up" = full capitals, not small caps: the same glyphs as the text typed in capitals.
+        val plainIds=glyphs(requireNotNull(MapTextPlatform.shape(14,1f,"GRAMERCY",false,18))).map { it[1] }
         val capsIds=glyphs(requireNotNull(MapTextPlatform.shape(14,1f,"Gramercy",true,18))).map { it[1] }
         assertEquals(plainIds.size,capsIds.size)
-        for(i in plainIds.indices) assertNotEquals("small-cap glyph $i",plainIds[i],capsIds[i])
+        for(i in plainIds.indices) assertEquals("capital glyph $i",plainIds[i],capsIds[i])
         assertEquals(.034f,SfProTracking.em(1f),.000001f)
         assertEquals(.009f,SfProTracking.em(10.5f),.000001f)
         assertEquals(-.026f,SfProTracking.em(17f),.000001f)

@@ -3,6 +3,12 @@
 Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/native-map-build2-vulkan. Task journal:
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
+## 2026-12-25
+- 2026-12-25 00:20 — Street and neighborhood names are easier to read: full capitals with space between the letters, as on the iPhone. They were about a quarter too small and too heavy.
+- 2026-12-25 00:20 — The pin stands exactly on the icon you tapped, the icon under it hides, and the square shadow behind the pin is gone.
+- 2026-12-25 00:20 — New switch in Preferences > Map: Place Icons turns the icons and names of shops, stations and other places on or off.
+- 2026-12-25 00:20 — The picture rate now varies: up to 90 a second while you move the map, the phone's own rate otherwise.
+
 ## 2026-12-24
 - 2026-12-24 23:27 — Tapping a place or dropping a pin now plays the iPhone's own animation: the pin grows out of the icon, goes a little too far and back, swings twice from side to side, and its dot pops up under it. Closing the place shrinks it back into the small icon.
 - 2026-12-24 23:27 — Place cards show Apple's photos, and Call, Website and Hours at the top are filled in. Places without photos at Apple still say so.

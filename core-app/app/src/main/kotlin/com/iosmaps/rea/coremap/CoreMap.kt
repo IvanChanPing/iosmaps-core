@@ -127,6 +127,7 @@ class Marker internal constructor(private val map: CoreMap, o: MarkerOptions) {
         map.markerChanged(this)
     }
     internal var muted = false
+    var touchable = true   // false: a tap goes to what lies under it
     internal val flat = o.flat
     internal var removed = false
     fun setIcon(i: BitmapDescriptor?) { icon = i; map.markerChanged(this) }
@@ -356,11 +357,13 @@ class CoreMap internal constructor(private val context: Context) {
 
     // Called by CoreMapEvents.
     internal fun gestureStarted() {
+        com.iosmaps.core.MapSurface.moving(true)
         val prev = pending; pending = null; prev?.onCancel()
         moveStarted?.onCameraMoveStarted(CoreMap.OnCameraMoveStartedListener.REASON_GESTURE)
     }
     internal fun frameMoved() { moveListener?.onCameraMove() }
     internal fun cameraIdle() {
+        com.iosmaps.core.MapSurface.moving(false)
         val done = pending
         if (done != null && android.os.SystemClock.uptimeMillis() >= pendingUntilMs) { pending = null; done.onFinish() }
         idleListener?.onCameraIdle()
@@ -384,7 +387,7 @@ class CoreMap internal constructor(private val context: Context) {
 
     // Hit tests on a tap only: one NativeCore.project call with the presented frame (pins as the renderer placed them).
     private fun markerAt(x: Float, y: Float): Marker? {
-        val shown = markers.filter { it.isVisible && it.alpha > 0f && it.icon != null }.sortedByDescending { it.zIndex }
+        val shown = markers.filter { it.touchable && it.isVisible && it.alpha > 0f && it.icon != null }.sortedByDescending { it.zIndex }
         if (shown.isEmpty()) return null
         val ll = DoubleArray(shown.size * 2); val xy = FloatArray(shown.size * 2)
         shown.forEachIndexed { i, m -> ll[2 * i] = m.position.latitude; ll[2 * i + 1] = m.position.longitude }

@@ -237,7 +237,7 @@ bool VkLabels::prepare(VkCommandBuffer cmd,unsigned slot,std::uint64_t frame,con
     // collision, glyph requests) runs on layoutThread_ from a snapshot; this thread only commits finished results (atlas
     // uploads, quad slots, fades). Placed names keep their own layout camera, so draw() moves them with the map meanwhile.
     if(layoutChanged){auto job=std::make_unique<LayoutJob>();job->frame=frame;job->tiles=tiles;job->camera=camera;
-        job->globeOn=globeOn_;job->globeView=globeView_;job->elevation=elevation_;job->elevationLift=elevationLift_;
+        job->globeOn=globeOn_;job->globeView=globeView_;job->elevation=elevation_;job->elevationLift=elevationLift_;job->hideIcons=hideIcons_;job->hidePlace=hidePlace_;
         // MeshStyle.text is replaced on this thread when new text arrives; the worker reads this frame's pointers only.
         for(auto& t:job->tiles){t.text=t.style->text;if(t.globe)t.globe=&job->globeView;}
         {std::lock_guard<std::mutex> lock(layoutMutex_);job->generation=layoutGeneration_;nextJob_=std::move(job);}
@@ -370,6 +370,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         if(const auto made=t.text->preparedZooms;made&&!(made>>zoom&1u))for(int d=1;d<24&&row==zoom;++d){
             if(zoom>=d&&(made>>(zoom-d)&1u))row=zoom-d;else if(zoom+d<24&&(made>>(zoom+d)&1u))row=zoom+d;}
         const float rowPart=row==zoom?zoomFraction:row<zoom?1.f:0.f;
+        if((job.hideIcons&&t.style->kind==4&&!source.sign)||(job.hidePlace&&source.place==job.hidePlace))continue;
         tracked.cuts.clear();tracked.glyphs.clear();
         path.clear();letters.clear();quads.clear();held.clear();badgeBoxes.clear();
         if(float(zoom)<std::max(float(source.minZoom),ready.minZoom)||float(zoom)>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;

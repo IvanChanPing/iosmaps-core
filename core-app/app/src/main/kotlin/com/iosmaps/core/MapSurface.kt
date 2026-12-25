@@ -63,6 +63,7 @@ internal class MapSurface(context: Context,private val firstMapReady: () -> Unit
         frameReady = false
         observer = viewTreeObserver.also { it.addOnPreDrawListener(beforeWindowDraw) }
         displays.registerDisplayListener(displayChanged, null)
+        current = java.lang.ref.WeakReference(this)
     }
 
     override fun onDetachedFromWindow() {
@@ -78,28 +79,38 @@ internal class MapSurface(context: Context,private val firstMapReady: () -> Unit
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         NativeCore.surface(holder.surface, width, height)
-        atMost90()
+        chooseRate()
     }
 
-    // At most 90 pictures a second (owner 2026-12-24); a phone that runs at 60 stays at 60. The display can change its rate at any time.
-    private var asked: android.view.Surface? = null
-    private fun atMost90() {
+    // Pictures a second (owner 2026-12-24 "90 hz shoul be max", then "allow variabl fps"): up to 90 from the touch until the map stands still
+    // again, otherwise the phone chooses (OnePlus: 60) and a still map draws nothing. A display that runs faster than 90 is asked for 90.
+    private var asked = 0f
+    private var handMoves = false
+    private var fastDisplay = false
+    private fun chooseRate() {
         val rate = display?.refreshRate ?: return
         val surface = holder.surface
-        if (rate < 91f || !surface.isValid || asked === surface) return
-        asked = surface
-        surface.setFrameRate(90f, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
-        NativeCore.log("display runs at $rate Hz, map asks for 90")
+        if (rate > 91f) fastDisplay = true
+        val want = if (handMoves || fastDisplay) 90f else 0f   // 0 = no wish
+        if (want == asked || !surface.isValid) return
+        asked = want
+        surface.setFrameRate(want, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+        NativeCore.log("display runs at $rate Hz, map asks for ${want.toInt()}")
+    }
+    companion object {
+        private var current = java.lang.ref.WeakReference<MapSurface>(null)
+        /** UI thread: a finger moves the map, or the map stands still again. */
+        fun moving(on: Boolean) { current.get()?.let { if (it.handMoves != on) { it.handMoves = on; it.chooseRate() } } }
     }
     private val displays = context.getSystemService(android.hardware.display.DisplayManager::class.java)
     private val displayChanged = object : android.hardware.display.DisplayManager.DisplayListener {
         override fun onDisplayAdded(id: Int) = Unit
         override fun onDisplayRemoved(id: Int) = Unit
-        override fun onDisplayChanged(id: Int) { if (id == display?.displayId) atMost90() }
+        override fun onDisplayChanged(id: Int) { if (id == display?.displayId) { NativeCore.log("display now ${display?.refreshRate} Hz"); chooseRate() } }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        asked = null
+        asked = 0f
         ++generation
         frameReady = false
         NativeCore.surfaceGone() // Android requires the renderer's actual release before this callback returns

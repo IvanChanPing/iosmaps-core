@@ -56,6 +56,10 @@ object NativeCore {
      * Invocation: restored preferences or the labelled map control. Contract: short native event/wake only.
      * Verification: Actions real toggle clicks and submitted detail counters. */
     external fun setMarkingsVisible(visible: Boolean)
+    /** The map's own place icons with their names (Preferences > Map > "Place Icons"). */
+    external fun setPlaceIcons(on: Boolean)
+    /** Apple place id whose map icon hides because the selected pin stands there; 0 = none. */
+    external fun setPinnedPlace(place: Long)
     /** Persisted45degree oblique view; retained geometry, labels and native input share the same camera. */
     external fun setOblique(enabled: Boolean)
     /** 3D switch: raised buildings, landmark models and (Satellite) Flyover only while on; a tilt alone stays flat. */

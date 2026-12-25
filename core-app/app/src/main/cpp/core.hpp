@@ -37,6 +37,8 @@ void trimMemory(int level);
 // Purpose: immediate persisted UI option -> next demanded frame, no tile work. Invocation: NativeCore switch.
 // Contract: atomic display flag and existing bounded uploader; Verification: Actions real UI off/on captures.
 void setMarkingsVisible(bool visible);
+void setPlaceIcons(bool on);               // the map's own place icons with their names
+void setPinnedPlace(std::uint64_t place);  // Apple place id whose map icon hides under the selected pin, 0 = none
 // The blue location dot (puck.hpp): where the user is and how sure that is, which way the phone points (accuracy < 0 = unknown), off.
 void setUserLocation(double lat, double lon, float accuracyM);
 void setUserHeading(float degrees, float accuracyDeg);

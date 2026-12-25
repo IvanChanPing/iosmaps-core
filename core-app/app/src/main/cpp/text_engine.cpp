@@ -283,11 +283,12 @@ std::shared_ptr<const TextLooks> looks(JNIEnv* e,const style::Sheet& sheet,int s
             // HorizontalTextLabelPart::updateWithStyle 0x1b67c8698 <- LabelPointStyleGroup+0xc <- PID112 (0x70);
             // 1 selects the part's default 18 glyphs (0x12), 0 disables wrapping. Point captions only (curved road text never wraps).
             if(type!=0&&styleIndex>=0&&values.has(112)){const auto limit=values.integer(112);out->wrapGlyphs[z]=std::uint8_t(limit==1?18:std::min(limit,255u));}
-            // Item 8c: PID119 Font Expansion (float points) and PID402 line height (integer hundredths), point captions only.
-            if(type!=0&&styleIndex>=0){float expansion=0;values.number(119,expansion);
+            // Item 8c: PID119 Font Expansion (float points, also street names: FontSizeInfo::update 0x1b6900f0c reads it for every
+            // label) and PID402 line height (integer hundredths, point captions only).
+            if(styleIndex>=0){float expansion=0;values.number(119,expansion);
                 if(!std::isfinite(expansion)||expansion<0||expansion>64)throw std::runtime_error("label font expansion");
                 out->expansion[z]=expansion;
-                if(values.has(402)){const auto hundredths=values.integer(402);if(hundredths>0&&hundredths<1000)out->lineFactor[z]=float(hundredths)*.01f;}}
+                if(type!=0&&values.has(402)){const auto hundredths=values.integer(402);if(hundredths>0&&hundredths<1000)out->lineFactor[z]=float(hundredths)*.01f;}}
         }
         e->DeleteLocalRef(packet);++lookCount;return out;
     },made);
@@ -542,7 +543,7 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
             for(int bucket=first;bucket<=last;++bucket){
                 bool exists=false;for(const auto& v:dest.variants)if(v.font==row.font&&v.stretch==row.stretch&&v.trackingBucket==bucket){exists=true;break;}
                 if(!exists)dest.variants.push_back({row.font,row.stretch,retain(row.font,row.stretch,source.text,0,(*dest.looks).uppercase[z],bucket,(*dest.looks).wrapGlyphs[z],
-                    (*dest.looks).expansion[z],(*dest.looks).lineFactor[z]),bucket});}}
+                    source.isShield?0:(*dest.looks).expansion[z],(*dest.looks).lineFactor[z]),bucket});}}
     }
     for(const auto& label:ready->labels)for(const auto& variant:label.variants)if(variant.word)distinct.insert(variant.word.get());
     ready->distinctWords=distinct.size();ready->shaped=shaped;ready->nativeBytes=bytes;

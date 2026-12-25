@@ -43,20 +43,19 @@ internal object MapTextPlatform {
      * Invocation: tile workers. Contract: 32px shaping size; SF optical size = source point bucket (VectorKit
      * fontForKey opsz = key size); source-point optical tracking exactly once in Paint; integer neighbours are
      * interpolated by the renderer without platform work on zoom.
-     * "uppercase" (Apple PID111) = SMALL CAPS, not upper-cased text: VectorKit TextDataString::
-     * generateGlyphInfosAndPositions adds CoreText feature type 38 selector 1 for it, and the iOS 26 Midtown shot's
-     * GRAMERCY/KOREATOWN letter positions fit SF smcp+c2sc at opsz 17 within 0.6 px (plain capitals: 5-10 px off).
-     * Visual: iOS spaced small-caps neighbourhood/street names. Verification: TextContractTest small-caps/opsz checks. */
+     * "uppercase" (Apple PID111, LabelTextStyleGroup +0x6d) = full CAPITALS: Label::debugString calls it "/up"; small caps are
+     * another switch (PID117, +0x70, "/sc"), which street and area names do not set. Corrected 2026-12-24 (owner "st nam hard to
+     * see"): small caps made them a quarter too small. iOS shot sim-art/50787579888 z17: PARK SLOPE is 12.7 pt high = 18 pt
+     * capitals of style 4944; GARFIELD PL fits capitals 9 pt, weight 500, 0.6 pt spacing (PID119). Test: TextContractTest. */
     /** expansion (Apple PID119, points) and lineFactor (PID402 x 0.01, 0 = none): globe continent/ocean captions, item 8c. */
     @JvmStatic fun shape(font: Int,stretch: Float,source: String,uppercase: Boolean,pointBucket: Int=12,wrap: Int=0,
                          expansion: Float=0f,lineFactor: Float=0f): ByteBuffer? {
-        worker();val text=source
+        worker();val text=if(uppercase) source.uppercase(java.util.Locale.ROOT) else source
         if(text.isEmpty()) return null
         val face=if(font>=10000) LabelAppearanceBook.Face(CoreShields.face(font),1f) else book.face(font,pointBucket)
         val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface=face.typeface;textSize=32f;textScaleX=stretch;color=Color.WHITE
             letterSpacing=if(font>=10000) 0f else SfProTracking.em(pointBucket.toFloat())
-            if(uppercase) fontFeatureSettings="'smcp', 'c2sc'"
         }
         // 32 shaping units = pointBucket points, so one point = 32 / pointBucket units (OURS: the optical bucket stands in for
         // VectorKit's fitted size).

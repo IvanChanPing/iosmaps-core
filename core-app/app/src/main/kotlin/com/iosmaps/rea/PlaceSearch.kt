@@ -477,7 +477,8 @@ object PlaceSearch {
     }
     /** The place behind [openFromMap]'s tap; blocking, null = nothing there. Also used during a trip (NavStops). */
     internal fun placeAt(muid: Long, name: String, lat: Double, lon: Double): PlaceResult? {
-            val byId = if (muid != 0L) AppleSearch.lookup(muid) else null
+            // The pin takes the icon's own spot: Apple's address point of the same place can lie metres away (owner 2026-12-24 "Pin posit of").
+            val byId = if (muid != 0L) AppleSearch.lookup(muid)?.copy(lat = lat, lon = lon) else null
             val d = FloatArray(1)
             fun metres(p: PlaceResult): Float { android.location.Location.distanceBetween(lat, lon, p.lat, p.lon, d); return d[0] }
             val byName = if (byId == null && name.isNotBlank())

@@ -18,6 +18,14 @@ object MapDisplay {
     var oblique by mutableStateOf(false); private set
     var satellite by mutableStateOf(false); private set
     var markings by mutableStateOf(true); private set
+    /** "Place Icons" (owner 2026-12-24 "a settin to turn on an off ico"): shops, stations and other places of the map. Prefs key "placeIcons". */
+    var placeIcons by mutableStateOf(true); private set
+    fun restorePlaceIcons(on: Boolean) { placeIcons = on; NativeCore.setPlaceIcons(on) }
+    fun setPlaceIcons(ctx: Context, on: Boolean) {
+        placeIcons = on
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("placeIcons", on).apply()
+        NativeCore.setPlaceIcons(on)
+    }
     /** "Status box" (owner 2026-12-23: "a setting to turn off the floating box that shows the error"): the small black
      *  status/error text box at the top left of the map (MainActivity CoreStatus). Off = hidden. Prefs key "statusBox". */
     var statusBox by mutableStateOf(false); private set

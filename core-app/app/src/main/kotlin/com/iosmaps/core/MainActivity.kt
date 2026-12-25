@@ -244,6 +244,7 @@ private fun CoreScreen(firstMapReady: () -> Unit, onMapView: (android.view.View)
             app.getSharedPreferences("map-display", Context.MODE_PRIVATE).let { Triple(it, it.getBoolean("markings", true), it.getBoolean("oblique", false)) }
         }
         NativeCore.setMarkingsVisible(stored.second)
+        MapDisplay.restorePlaceIcons(withContext(Dispatchers.IO) { stored.first.getBoolean("placeIcons", true) })
         NativeCore.setOblique(stored.third)
         NativeCore.setBuildings3d(stored.third)
         val storedSatellite = withContext(Dispatchers.IO) { stored.first.getBoolean("satellite", false) }

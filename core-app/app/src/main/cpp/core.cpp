@@ -109,6 +109,7 @@ ANativeWindow* pendingWindow = nullptr;
 ANativeWindow* currentWindow = nullptr;
 bool resized = false, goneRequested = false, goneDone = false;
 bool dirty = false;   // camera moved or new tile geometry arrived: the render thread draws a frame
+std::atomic<bool> placeIcons{true};std::atomic<std::uint64_t> pinnedPlace{0}; // map icons shown; the place under the selected pin (its own icon hides)
 std::atomic<bool> markingsVisible{true}; // UI changes visibility only; immutable source data remains resident
 // 3D switch (owner 2026-12-18 "u never fixed the 3d buildin always on prob"): raised buildings, landmark models and
 // Flyover only while it is on - a two-finger tilt with it off stays flat (REA app rule: Flyover = Satellite + 3D on).
@@ -3222,7 +3223,7 @@ void renderLoop() {
         { std::lock_guard<std::mutex> l(mutex); renderer->setGlass(glassPieces, glassSaturation); }
         double cpuMs = 0;
         VkRenderer::FrameStats stats;
-        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildings3d(buildings3d.load());renderer->setCamera(cam);
+        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setHiddenPlaces(!placeIcons.load(),pinnedPlace.load());renderer->setBuildings3d(buildings3d.load());renderer->setCamera(cam);
         frameItems=fallback;
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetKey,
@@ -3974,6 +3975,16 @@ void setNavColours(bool on) {
     if(navColours.exchange(on)==on)return;
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map navigation colours=%d",on?1:0);changed.notify_all();
+}
+void setPlaceIcons(bool on) {
+    if(placeIcons.exchange(on)==on)return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    diag::log("map place icons=%d",on?1:0);changed.notify_all();
+}
+void setPinnedPlace(std::uint64_t place) {
+    if(pinnedPlace.exchange(place)==place)return;
+    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+    changed.notify_all();
 }
 void setMarkingsVisible(bool visible) {
     if(markingsVisible.exchange(visible)==visible)return;

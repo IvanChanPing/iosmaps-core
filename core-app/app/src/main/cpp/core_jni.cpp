@@ -76,6 +76,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setNavLook(JN
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setNavColours(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setNavColours(on == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setPlaceIcons(JNIEnv*, jobject, jboolean on) {
+    iosmaps::core::setPlaceIcons(on == JNI_TRUE);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setPinnedPlace(JNIEnv*, jobject, jlong place) {
+    iosmaps::core::setPinnedPlace(std::uint64_t(place));
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setMarkingsVisible(JNIEnv*, jobject, jboolean visible) {
     iosmaps::core::setMarkingsVisible(visible == JNI_TRUE);
 }

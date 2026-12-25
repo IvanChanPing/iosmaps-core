@@ -9,8 +9,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.animation.LinearInterpolator
@@ -96,6 +94,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
 
     private fun publish(places: List<PlaceResult>, badgeDp: Float, request: Int, onPublished: () -> Unit) {
         val wanted = places.associateBy { it.id }
+        com.iosmaps.core.NativeCore.setPinnedPlace(PlaceSearch.selectedId?.takeIf { it in wanted }?.let(AppleSearch::muidOf) ?: 0L)
         val retiring = entries.toMap().filter { (id, entry) -> id !in wanted && !entry.retiring }.entries.iterator()
         val pending = wanted.entries.iterator()
         // Contract: removals share the same per-frame budget as additions/updates; a mark is removed before its replacement.
@@ -187,7 +186,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                 entry.from = if (isMarkedId(place.id)) 0f else (if (badge != null) LiveTune.resultMarkerDp else IOS_POI_CIRCLE_PT) / art.ring
                 entry.tilt = (Math.random().toFloat() * 9f + 9f) * if (Math.random() < 0.5) -1f else 1f
                 marker.setAnchor(0.5f, 1f); marker.zIndex = 1f; marker.setIcon(BitmapDescriptorFactory.fromBitmap(art.head))
-                entry.parts = Parts(part(entry, BitmapDescriptorFactory.fromBitmap(art.front), 1f, 1.1f),
+                entry.parts = Parts(part(entry, BitmapDescriptorFactory.fromBitmap(art.front), FRONT_TIP / FRONT, 1.1f).also { it.touchable = false },
                     part(entry, BitmapDescriptorFactory.fromBitmap(art.dot), 0.5f, 0.9f),
                     art.label?.let { part(entry, BitmapDescriptorFactory.fromBitmap(it), art.labelV, 0.8f) },
                     badge?.let { part(entry, it, 0.5f, 1.2f) })
@@ -283,9 +282,12 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val ringR = IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT * k * LiveTune.selectedPinRingRatio / 2f
         val cy = TIP - DOT_R - 3f - 7f - ringR // tail (7) + gap (3) above the dot
         val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        val silhouette = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+        // The badge's solid shape in one colour. Its soft shadow (less than half see-through) is left out: tinted, it was a square of colour.
+        fun shape(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = android.graphics.ColorMatrixColorFilter(floatArrayOf(0f, 0f, 0f, 0f, Color.red(color).toFloat(),
+                0f, 0f, 0f, 0f, Color.green(color).toFloat(), 0f, 0f, 0f, 0f, Color.blue(color).toFloat(), 0f, 0f, 0f, 6f, -765f))
         }
+        val silhouette = shape(Color.WHITE)
         val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill }
         val tail = Path().apply {
@@ -295,9 +297,10 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             Bitmap.createBitmap((w * density).roundToInt().coerceAtLeast(1), (h * density).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
                 .also { val c = Canvas(it); c.scale(density, density); c.draw() }   // Canvas has a density of its own
         fun Canvas.badge(w: Float, h: Float, paint: Paint) = drawBitmap(badge, null, RectF(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f), paint)
-        val disc = Paint(silhouette).apply { colorFilter = PorterDuffColorFilter(fill, PorterDuff.Mode.SRC_IN) }
+        val disc = shape(fill)
         val head = picture(SIZE, TIP) { badge(ringW, ringH, silhouette); badge(bw * 0.94f, bh * 0.94f, disc) }   // no picture in it yet
-        val front = picture(SIZE, TIP) { drawPath(tail, white); badge(bw, bh, bitmapPaint) }
+        // Larger than the head: the badge's shadow reaches past it and was cut off in a straight line.
+        val front = picture(FRONT, FRONT) { translate(FRONT / 2f - cx, FRONT_TIP - TIP); drawPath(tail, white); badge(bw, bh, bitmapPaint) }
         val dotR = DOT_R + 1.3f
         val dotArt = picture(2f * dotR + 2f, 2f * dotR + 2f) { drawCircle(dotR + 1f, dotR + 1f, dotR, white); drawCircle(dotR + 1f, dotR + 1f, DOT_R, dot) }
         val nameH = text.fontSpacing * lines.size + 4f
@@ -419,6 +422,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         const val FADE_MS = 200L
         const val SIZE = 96f
         const val TIP = 88f
+        const val FRONT = 176f      // picture of tail + badge with its shadow, dp square
+        const val FRONT_TIP = 132f  // the place in it, from the top
         const val DOT_R = 3.5f // selected balloon's category dot on the place (dp); the marker anchor is its centre
     }
 }
