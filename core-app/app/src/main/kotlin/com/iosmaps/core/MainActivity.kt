@@ -121,6 +121,10 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
     override fun onStart() {
         super.onStart()
         Updater.onOpen(this)   // Check for updates: a newer GitHub build -> pop-up (Updater.kt)
+        // New map data from Apple: read the update file on every open; the map renews itself, no app update needed.
+        com.iosmaps.rea.flyover.FlyoverRules.onOpen(filesDir, { NativeCore.log("map update: $it") }) { r, flyoverChanged ->
+            NativeCore.mapUpdate(r.tiles[1] ?: 0L, r.tiles[7] ?: 0L, r.stylesheet, flyoverChanged)
+        }
     }
 
     override fun onPause() {

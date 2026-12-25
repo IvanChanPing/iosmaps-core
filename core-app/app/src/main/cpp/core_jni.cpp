@@ -61,6 +61,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_trimMemory(JN
     iosmaps::core::trimMemory(level);
 }
 
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_mapUpdate(JNIEnv* env, jobject, jlong street, jlong satellite,
+                                                                                    jstring sheet, jboolean flyoverChanged) {
+    const char* s = env->GetStringUTFChars(sheet, nullptr);
+    if (!s) return;
+    const std::string name(s);
+    env->ReleaseStringUTFChars(sheet, s);
+    iosmaps::core::mapUpdate(static_cast<std::uint64_t>(street), static_cast<std::uint64_t>(satellite), name, flyoverChanged == JNI_TRUE);
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setResumed(JNIEnv*, jobject, jboolean resumed) {
     iosmaps::core::setResumed(resumed == JNI_TRUE);
 }

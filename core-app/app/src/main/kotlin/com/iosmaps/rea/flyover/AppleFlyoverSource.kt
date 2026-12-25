@@ -128,6 +128,9 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
     private var pendingRechecks = 0
     private var sourceClosed = false
     private val recheckDropped = AtomicInteger()
+    private var indexVersion = 0L                 // Apple version the height indexes in indexCache belong to (metadataLock)
+    /** "style/version" Apple answered 410 for (retired); never asked for again in this process. */
+    private val gone = ConcurrentHashMap.newKeySet<String>()
     private val EMPTY_MEMO_MAX get() = FlyoverRules.int("FLYOVER_EMPTY_MEMO_MAX", 4096).let { if (it < 0) 4096 else it }
     private val INDEX_RAM_BYTES get() = (FlyoverRules.long("FLYOVER_INDEX_RAM_MB", 4L).let { if (it < 0) 4L else it })
         .coerceAtMost(Int.MAX_VALUE.toLong() * 4L / 1_048_576L) * 1_048_576L
@@ -189,14 +192,12 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
 
     /** Purpose: share only identical style/version/coordinate fetches.
      * Invocation: initial heights and version fallback. Contract: lease owns demand, not shared
-     * cancellation; release in finally. The explicit request version freezes in-flight identity,
-     * while raw-cache naming stays identical to Current. Verification: host tests/source review; Android unbuilt. */
+     * cancellation; release in finally. The explicit request version freezes in-flight identity. Verification: host tests/source review; Android unbuilt. */
     private fun acquireLayer(z: Int, x: Int, y: Int, h: Int, ver: Long?, priority: Int): ResourceRequestQueue<Fetched>.Lease {
         manifest()
-        val configuredVersion = ver ?: FlyoverRules.current.pinVersion[98]
-        val version = configuredVersion ?: styles[98]?.second
+        val version = ver ?: liveVersion(98)
         return fetchPool.acquire("98/$version/$z/$x/$y/$h", "$z/$x/$y", priority) {
-            appleTileInfo(98, z, x, y, h, version, configuredVersion != null)
+            appleTileInfo(98, z, x, y, h, version)
         }
     }
 
@@ -249,6 +250,16 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
         log("manifest ok style98 v=${m[98]!!.second} style100 v=${m[100]!!.second} | ${FlyoverRules.status}")
     }
 
+    /** Newest known version of [style] that is not retired: Apple's version list or the update file (FlyoverRules.tiles),
+     *  whichever is higher. The saved update file answers without network, so saved tiles open offline. Null = none known. */
+    private fun knownVersion(style: Int): Long? = listOfNotNull(styles[style]?.second, FlyoverRules.current.tiles[style])
+        .filter { "$style/$it" !in gone }.maxOrNull()
+
+    /** The version to use now. Every saved file carries it in its name, so a new Apple version is downloaded, never hidden by
+     *  an old saved tile (before 2026-12-25 the names had no version and a place once seen kept its old 3D). */
+    private fun liveVersion(style: Int): Long = FlyoverRules.current.pinVersion[style]?.takeIf { "$style/$it" !in gone } ?: knownVersion(style)
+        ?: run { manifest(); styles[style]!!.second }
+
     /** Purpose: preserve Flyover signing while sharing it with raster style 7.
      * Invocation: existing download workers. Contract: same token and random source.
      * Verification: signing body preserved; device requests not executed. */
@@ -283,6 +294,7 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
         return base + (if ('?' in base) "&" else "?") + "style=$style&v=$v&region=0&z=$z&x=$x&y=$y&h=$h"
     }
 
+    private class HttpStatus(val code: Int) : IOException("HTTP $code")
     private class HttpResult(val body: ByteArray?, val code: Int, val proto: String)
 
     /** GET with 3 tries for network errors / 429 / 5xx (OkHttp, shared client). body null for 204/404, else gunzipped. */
@@ -297,7 +309,7 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
                     if (code == 204 || code == 404) return HttpResult(null, code, proto)
                     if (code != 200) {
                         if (code == 429 || code >= 500) { last = IOException("HTTP $code"); Thread.sleep(500L * (attempt + 1)); continue }
-                        throw IOException("HTTP $code")
+                        throw HttpStatus(code)
                     }
                     val body = r.body?.bytes() ?: ByteArray(0)
                     val b = if (body.size >= 2 && body[0] == 0x1f.toByte() && body[1] == 0x8b.toByte()) GZIPInputStream(ByteArrayInputStream(body)).use { it.readBytes() } else body
@@ -315,12 +327,12 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
 
     /** Purpose: share the existing raw/negative cache and URL path between both A/B modes.
      * Invocation: initial fetches, index, rechecks and decoder fallback. Contract: ver freezes an
-     * explicit request version; versionedCache=false only for the queue's implicit manifest version,
-     * preserving Current's unversioned cache name. User-pinned/fallback versions keep their suffix.
+     * explicit request version, null = liveVersion; the version is part of the saved file's name.
+     * HTTP 410 (Apple retired the version) = fetch the version list now and ask once more, as iOS does.
      * Verification: source identity review and parsing; phone cache behavior untested. */
-    private fun appleTileInfo(style: Int, z: Int, x: Int, y: Int, h: Int, ver: Long? = null, versionedCache: Boolean = true): Fetched {
-        val over = ver ?: FlyoverRules.current.pinVersion[style]
-        val name = "s${style}_${z}_${x}_${y}_$h" + (if (over != null && versionedCache) "_v$over" else "")
+    private fun appleTileInfo(style: Int, z: Int, x: Int, y: Int, h: Int, ver: Long? = null): Fetched {
+        val over = ver ?: liveVersion(style)
+        val name = "s${style}_${z}_${x}_${y}_${h}_v$over"
         val label = if (style == 98) sliceLabel(z, x, y, h) else "s$style ${sliceLabel(z, x, y, h)}"
         val memoAt = synchronized(metadataLock) { pruneEmptyLocked(System.currentTimeMillis()); emptyMemo[name] }
         if (memoAt != null && System.currentTimeMillis() - memoAt < EMPTY_TTL_MS) { nMemo.incrementAndGet(); return Fetched(h, ByteArray(0), -2, "", 0) }
@@ -329,6 +341,15 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
         manifest()
         val t0 = System.nanoTime()
         val r = try { httpR(sign(tileUrl(style, z, x, y, h, over))) } catch (e: IOException) {
+            if (e is HttpStatus && e.code == 410 && gone.add("$style/$over")) {
+                log("map update: style $style v$over is retired (HTTP 410), fetching the version list")
+                manifestAt = 0L
+            }
+            if (e is HttpStatus && e.code == 410 && ver == null) {
+                manifest()
+                val next = knownVersion(style)
+                if (next != null && next != over) return appleTileInfo(style, z, x, y, h)   // ends: every retired version is in gone
+            }
             nFailed.incrementAndGet(); noteBad(label, "failed ${e.javaClass.simpleName}: ${e.message}")
             log("slice $label FAILED ${e.javaClass.simpleName}: ${e.message}")
             throw e
@@ -342,7 +363,7 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
             noteBad(label, "empty (${if (code == 0) "200 with no body" else "HTTP $code"})")
             if (memoAt != null) log("empty again after ${EMPTY_TTL_MS / 60000} min: $name code=$code")
             synchronized(metadataLock) { emptyMemo[name] = System.currentTimeMillis(); pruneEmptyLocked(System.currentTimeMillis()) }
-            if (nEmptyCount.incrementAndGet() % EMPTY_RECHECK_EVERY == 0) recheckLater(style, z, x, y, h, name, code)
+            if (nEmptyCount.incrementAndGet() % EMPTY_RECHECK_EVERY == 0) recheckLater(style, z, x, y, h, over, name, code)
             return Fetched(h, ByteArray(0), code, r.proto, ms)
         }
         if (memoAt != null) log("EMPTY-FLIP $name was empty, now ${body.size} B (${r.proto})")
@@ -363,12 +384,12 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
 
     /** Reserve a bounded delayed/running recheck slot before scheduling; release it on completion, rejection or shutdown.
      *  The cap covers queued tasks, not just running HTTP calls, and zero restores the former scheduling policy. */
-    private fun recheckLater(style: Int, z: Int, x: Int, y: Int, h: Int, name: String, code: Int) {
+    private fun recheckLater(style: Int, z: Int, x: Int, y: Int, h: Int, ver: Long, name: String, code: Int) {
         val task = Runnable {
             try {
                 runCatching {
                     manifest()
-                    val r = httpR(sign(tileUrl(style, z, x, y, h)))
+                    val r = httpR(sign(tileUrl(style, z, x, y, h, ver)))
                     val b = r.body
                     if (b == null || b.isEmpty()) { nRecheckSame.incrementAndGet(); log("empty recheck $name: still empty (first code=$code, now ${if (b == null) r.code else 0}, ${r.proto})") }
                     else {
@@ -411,7 +432,11 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
     /** Style-100 z13 height-index cells (cached in RAM, fetched once otherwise); throws if Apple has no index there. */
     private fun indexCells(ix: Int, iy: Int): IntArray {
         val key = (ix.toLong() shl 32) or iy.toLong()
-        return synchronized(metadataLock) { trimIndexesLocked(); indexCache.get(key) } ?: run {
+        val version = liveVersion(100)
+        return synchronized(metadataLock) {
+            if (indexVersion != version) { indexCache.evictAll(); indexVersion = version }
+            trimIndexesLocked(); indexCache.get(key)
+        } ?: run {
             val body = appleTile(100, 13, ix, iy, 0)
             if (body.isEmpty()) throw IOException("no height index for 13/$ix/$iy")
             R3dCodec.heightCells(body, ix, iy).also {
@@ -485,7 +510,7 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
         val layers = bodies.filter { R3dCodec.isR3d(it.second) }.sortedBy { it.first }
         if (layers.isEmpty()) { log("tile $z/$x/$y: no data in any of ${hs.size} heights [$fetchInfo]"); return null }
         val meshOn = FlyoverRules.int("MESH_DISK_CACHE", 1) == 1
-        val meshFile = File(meshDir, "m_${z}_${x}_${y}" + (FlyoverRules.current.pinVersion[98]?.let { "_v$it" } ?: "") + ".bin")
+        val meshFile = File(meshDir, "m_${z}_${x}_${y}_v${liveVersion(98)}.bin")
         val meshSig = layers.joinToString(";") { (h, b) -> "$h:${b.size}:${java.util.zip.CRC32().apply { update(b) }.value}" }
         onStage?.invoke("mesh-read")
         if (meshOn) readMesh(meshFile, meshSig, hs, gaps, fetchInfo, fetchMs, td)?.let { onStage?.invoke("source-ready"); return it }
@@ -521,7 +546,7 @@ class AppleFlyoverSource(private val cacheDir: File, private val northCorrM: Dou
             try { decodeLayer(raw) } catch (e: R3dCodec.R3dError) {
                 val rules = FlyoverRules.current
                 val fb = rules.fallbackVersion[98]
-                val usedV = rules.pinVersion[98] ?: styles[98]?.second
+                val usedV = liveVersion(98)
                 if (fb == null || fb == usedV) throw e
                 val again = if (resourcePriority == null) appleTileInfo(98, z, x, y, h, fb).body else {
                     val lease = try { acquireLayer(z, x, y, h, fb, resourcePriority) }

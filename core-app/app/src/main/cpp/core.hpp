@@ -32,6 +32,10 @@ void networkChanged();   // the default network became usable: a load waiting to
 // Contract: release publication precedes wake, no polling/UI/tile work. Verification: Actions still-frame tour.
 void textRasterReady();
 void setResumed(bool resumed);   // activity onResume/onPause: network retries only start while resumed
+// The map update file (GitHub IvanChanPing/iosmaps-updates, FlyoverRules.kt) was read as the app came to the front: newest
+// street (style 1) and satellite (style 7) versions, stylesheet name, and whether the Flyover version changed since the last
+// read. Something newer than the loaded map = fetch Apple's version list now; tiles reload from Apple, old ones stay until then.
+void mapUpdate(std::uint64_t street, std::uint64_t satellite, const std::string& sheetName, bool flyoverChanged);
 // Android onTrimMemory level (20 UI hidden, 40 background): render thread frees tiles/atlas/caches (memory list item 2).
 void trimMemory(int level);
 // Purpose: immediate persisted UI option -> next demanded frame, no tile work. Invocation: NativeCore switch.

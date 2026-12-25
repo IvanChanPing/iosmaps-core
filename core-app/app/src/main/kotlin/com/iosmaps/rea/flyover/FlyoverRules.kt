@@ -6,10 +6,13 @@ import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Purpose: refresh Flyover format rules from this public repository without a private server dependency.
- * Invocation: refreshOnce at app startup; existing rule and tuning lookups are unchanged.
+ * Map update file + Flyover format rules (owner 2026-12-25: "a separate GitHub ... just an update file the app could
+ * automatically pull"). The build box watches Apple's version list, checks that a new version really loads, and pushes
+ * map-update.json to github.com/IvanChanPing/iosmaps-updates (tools/map-update on the box).
+ * Invocation: refreshOnce at app startup; onOpen every time the app comes to the front.
  * Contract: one background fetch with 4 s timeouts, validated cache and built-in fallback.
- * GitHub serves renderer-core/flyover-rules.json; map tiles are fetched directly from Apple.
+ * GitHub serves only this small file; map tiles are always fetched directly from Apple.
+ * "tiles" = newest version per Apple style (1 streets, 7 satellite, 98/100 Flyover), "stylesheet" = the map's style file.
  * The JSON supplies georeference markers, version pins/fallbacks and numeric tuning values.
  * Verification: public JSON parsed before publication; GitHub compilation checks the app integration.
  */
@@ -22,6 +25,9 @@ object FlyoverRules {
         val source: String,
         /** Live tunables (user 2026-12-02 "live toggles"): name -> number, read by FlyoverTileOverlay's settings. */
         val tune: Map<String, Double> = emptyMap(),
+        /** Newest Apple version per style id, checked by the box; empty in files older than 2026-12-25. */
+        val tiles: Map<Int, Long> = emptyMap(),
+        val stylesheet: String = "",
     )
 
     val DEFAULT = Rules(
@@ -45,7 +51,7 @@ object FlyoverRules {
         ),
     )
 
-    const val URL_RULES = "https://raw.githubusercontent.com/IvanChanPing/iosmaps-native-test/main/renderer-core/flyover-rules.json"
+    const val URL_RULES = "https://raw.githubusercontent.com/IvanChanPing/iosmaps-updates/main/map-update.json"
 
     @Volatile var current: Rules = DEFAULT
         private set
@@ -55,6 +61,9 @@ object FlyoverRules {
         private set
 
     private val started = AtomicBoolean(false)
+    private val fetching = AtomicBoolean(false)
+    @Volatile private var fetchedAt = 0L          // System.nanoTime of the last good read, 0 = none yet
+    private const val EVERY_NS = 60_000_000_000L  // flipping between apps does not ask again within a minute
 
     /** Live setting lookups (rules "tune" object, else the caller's built-in default). */
     fun int(key: String, def: Int): Int = current.tune[key]?.toInt() ?: def
@@ -68,24 +77,44 @@ object FlyoverRules {
             val cache = File(filesDir, "flyover-rules.json")
             runCatching { if (cache.exists()) apply(parse(cache.readText(), "cache")) }
                 .onFailure { log("flyover rules cache unreadable: ${it.message}") }
-            val remoteNote = runCatching {
-                val c = URL(URL_RULES).openConnection() as HttpURLConnection
-                c.connectTimeout = 4000; c.readTimeout = 4000
-                try {
-                    if (c.responseCode != 200) error("HTTP ${c.responseCode}")
-                    val text = c.inputStream.bufferedReader().use { it.readText() }
-                    val r = parse(text, "repository")            // validate before saving
-                    apply(r)
-                    val tmp = File(filesDir, "flyover-rules.json.tmp"); tmp.writeText(text); tmp.renameTo(cache)
-                    "ok"
-                } finally { c.disconnect() }
-            }.getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
+            val remoteNote = fetch(filesDir)
             val r = current
             status = "rules v${r.rulesVersion} from ${r.source}" + (if (remoteNote == "ok") "" else " (repository: $remoteNote)") +
                 " markers=${r.georefMarkers.joinToString("|") { it.toHex() }} pin=${r.pinVersion} fallback=${r.fallbackVersion} tune=${r.tune}"
             log("flyover $status")
         }, "flyover-rules").apply { isDaemon = true }.start()
     }
+
+    /** Every time the app comes to the front (MainActivity.onStart): read the update file again on its own thread, then hand
+     *  it to [onRead] with whether the Flyover version changed. A failed read keeps what is loaded and is tried next time. */
+    fun onOpen(filesDir: File, log: (String) -> Unit, onRead: (Rules, Boolean) -> Unit) {
+        if (fetchedAt != 0L && System.nanoTime() - fetchedAt < EVERY_NS) return
+        if (!fetching.compareAndSet(false, true)) return
+        Thread({
+            try {
+                val before = current.tiles[98]
+                val note = fetch(filesDir)
+                val r = current
+                if (note == "ok") onRead(r, before != null && before != r.tiles[98]) else log("update file not read: $note")
+            } catch (t: Throwable) { log("update file failed: ${t.javaClass.simpleName} ${t.message}") }
+            finally { fetching.set(false) }
+        }, "map-update").apply { isDaemon = true }.start()
+    }
+
+    /** Blocking read of the file on GitHub: validated, applied, cached. "ok" or the reason it failed. */
+    @Synchronized private fun fetch(filesDir: File): String = runCatching {
+        val c = URL(URL_RULES).openConnection() as HttpURLConnection
+        c.connectTimeout = 4000; c.readTimeout = 4000
+        try {
+            if (c.responseCode != 200) error("HTTP ${c.responseCode}")
+            val text = c.inputStream.bufferedReader().use { it.readText() }
+            val r = parse(text, "repository")            // validate before saving
+            apply(r)
+            fetchedAt = System.nanoTime()
+            val tmp = File(filesDir, "flyover-rules.json.tmp"); tmp.writeText(text); tmp.renameTo(File(filesDir, "flyover-rules.json"))
+            "ok"
+        } finally { c.disconnect() }
+    }.getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
 
     /** Cache is applied first, then the validated repository copy, including intentional rule rollbacks. */
     private fun apply(r: Rules) { current = r }
@@ -105,7 +134,7 @@ object FlyoverRules {
         }
         val tune = HashMap<String, Double>()
         o.optJSONObject("tune")?.let { j -> for (k in j.keys()) { val v = j.getDouble(k); require(v.isFinite()) { "bad tune.$k" }; tune[k] = v } }
-        return Rules(ver, markers, versions("pinVersion"), versions("fallbackVersion"), source, tune)
+        return Rules(ver, markers, versions("pinVersion"), versions("fallbackVersion"), source, tune, versions("tiles"), o.optString("stylesheet"))
     }
 
     private fun hex(s: String): ByteArray {

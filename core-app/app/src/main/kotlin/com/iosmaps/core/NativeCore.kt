@@ -98,6 +98,8 @@ object NativeCore {
     external fun networkChanged()
     /** MainActivity onResume (true) / onPause (false): network retries only start while the activity is resumed. */
     external fun setResumed(resumed: Boolean)
+    /** Newest map versions from the update file (FlyoverRules.onOpen): newer than the loaded ones = the map renews itself. */
+    external fun mapUpdate(street: Long, satellite: Long, stylesheet: String, flyoverChanged: Boolean)
     /** Android onTrimMemory level (20 = UI hidden, 40 = background); the render thread frees tiles, atlas and caches. */
     external fun trimMemory(level: Int)
     /** Short multi-line status for the on-screen text. */

@@ -323,6 +323,23 @@ std::uint64_t admit(const char* what, int attempt) {
 }
 
 // maxRefusals > 0: return the refused response after that many refusals in a row (the caller can renew credentials).
+// iOS rule (GeoServices 24B156 _GEOVoltaireTileRequesterHandleStaleManifestForErrors 0x1915791b8): HTTP 410 = Apple retired this
+// map version, so fetch the version list now (iOS otherwise asks every 12 h). OURS: once per set of loaded versions, so a tile
+// that stays gone under the newest list cannot refresh in a loop. The tile itself fails until refreshService clears it.
+void renewAfterGone(const char* what) {
+    static std::string asked;   // guarded by mutex
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        if (!service) return;
+        const std::string have = service->base.version + "/" + service->detail.version + "/" + service->satellite.version;
+        if (asked == have) return;
+        asked = have;
+        manifestRefreshWanted = true;
+    }
+    diag::log("map update: %s answered 410, its version is retired; fetching the version list", what);
+    changed.notify_all();
+}
+
 net::Response getWithRetry(const std::string& url, const net::Headers& headers, const char* what, int maxRefusals = 0,
                            const std::function<bool()>& cancel = {}) {
     net::Response r;
@@ -338,6 +355,7 @@ net::Response getWithRetry(const std::string& url, const net::Headers& headers, 
         diag::log("%s attempt=%d status=%ld bytes=%zu ms=%.0f %s", what, attempt, r.status, r.body.size(), r.seconds * 1000,
                   r.error.c_str());
         if (r.status == 200 || r.cancelled) return r;
+        if (r.status == 410) renewAfterGone(what);
         const bool refused = r.status == 401 || r.status == 403 || r.status == 429 || r.status >= 500;
         if (refused && maxRefusals > 0 && ++refusals >= maxRefusals) return r;
         if (!refused) refusals = 0;
@@ -388,7 +406,7 @@ bool sameContent(const apple::Manifest& a, const apple::Manifest& b) {
     const auto same = [](const apple::Tileset& x, const apple::Tileset& y) {
         return x.style == y.style && x.version == y.version && x.endpoint == y.endpoint && x.query == y.query;
     };
-    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && same(a.skeleton,b.skeleton) && a.stylesheetSha1 == b.stylesheetSha1;
+    return same(a.base, b.base) && same(a.roads, b.roads) && same(a.detail, b.detail) && same(a.buildings,b.buildings) && same(a.pois,b.pois) && same(a.geolines,b.geolines) && same(a.skeleton,b.skeleton) && same(a.satellite,b.satellite) && a.stylesheetSha1 == b.stylesheetSha1;
 }
 
 // Fetches the manifest (and the stylesheet when its digest changed) and publishes them; load thread only.
@@ -1252,7 +1270,18 @@ void load() {
                 std::unique_lock<std::mutex> l(mutex);
                 changed.wait(l, [] { return manifestRefreshWanted; });
             }
-            if (!refreshService(sheetDigest)) return;
+            bool renewed = false;
+            try { renewed = refreshService(sheetDigest); }
+            catch (const std::exception& e) { fail(std::string("version list: ") + e.what()); }
+            if (renewed) continue;
+            // Keep drawing with the versions already loaded: every tile worker waits while manifestRefreshWanted is set, and
+            // this thread is the only one that renews. The next refusal or app open tries again.
+            diag::log("map update: refresh failed, keeping the loaded map versions");
+            std::lock_guard<std::mutex> l(mutex);
+            manifestRefreshWanted = false;
+            stage = "drawing";
+            publishStatusLocked();
+            changed.notify_all();
         }
     } catch (const std::exception& e) {
         fail(std::string("load: ") + e.what());
@@ -1710,6 +1739,7 @@ std::set<TileKey> flyEmptySet;
 std::deque<TileKey> flyEmptyOrder;
 std::vector<std::shared_ptr<flyover::Tile>> flyBuilt;
 std::size_t flyPendingBytes = 0;
+bool flyFlush = false;             // a new Flyover version is out: drop every loaded Flyover tile once (mapUpdate)
 constexpr std::size_t kFlyPendingBytes = 96u << 20;    // OURS: decoded tiles waiting for upload
 constexpr std::size_t kFlyEmptyMax = 4096;             // OURS: remembered empty tiles (oldest dropped)
 constexpr std::size_t kFlyGpuBudget = 400u << 20;      // LiveFlyover GPU_BUDGET_MB (owner-approved 2026-12-01)
@@ -2556,6 +2586,14 @@ void renderLoop() {
                 std::lock_guard<std::mutex> l(mutex);
                 for (auto& t : flyBuilt) fly.arrived.push_back(std::move(t));
                 flyBuilt.clear();
+                if (flyFlush) {   // tiles of the old version, on screen or waiting: the plan below asks for them again
+                    flyFlush = false;
+                    fly.arrived.clear(); flyPendingBytes = 0;
+                    flyEmptySet.clear(); flyEmptyOrder.clear();
+                    diag::log("map update: dropping %zu Flyover tiles of the old version", renderer->flyoverTiles());
+                    renderer->evictFlyover({}, 0, cam.cx, cam.cy);
+                    flyRoom.notify_all();
+                }
             }
             const auto u0 = Clock::now();
             int uploadedNow = 0;
@@ -3574,6 +3612,26 @@ void setResumed(bool value) {
     changed.notify_all();
     statusChanged.notify_one();
     diag::log("lifecycle resumed=%d seq=%llu", value ? 1 : 0, static_cast<unsigned long long>(seq));
+}
+
+void mapUpdate(std::uint64_t street, std::uint64_t satellite, const std::string& sheetName, bool flyoverChanged) {
+    const auto number = [](const apple::Tileset& t) { return std::strtoull(t.version.c_str(), nullptr, 10); };
+    bool renew = false;
+    std::string have = "not loaded yet";   // the first load fetches the newest list itself
+    {
+        std::lock_guard<std::mutex> l(mutex);
+        if (flyoverChanged) { flyFlush = true; dirty = true; }
+        if (service) {
+            have = service->base.version + " satellite " + service->satellite.version + " " + service->stylesheetName;
+            renew = number(service->base) < street || (!service->satellite.version.empty() && number(service->satellite) < satellite) ||
+                    (number(service->base) == street && !sheetName.empty() && service->stylesheetName != sheetName);
+            if (renew) manifestRefreshWanted = true;
+        }
+    }
+    changed.notify_all();
+    diag::log("map update: file street=%llu satellite=%llu %s flyoverChanged=%d; loaded %s; %s", static_cast<unsigned long long>(street),
+              static_cast<unsigned long long>(satellite), sheetName.c_str(), flyoverChanged ? 1 : 0, have.c_str(),
+              renew ? "fetching the new version list" : "nothing newer");
 }
 
 void textRasterReady(){

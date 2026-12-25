@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 02:17 — New map data arrives by itself: each time you open the app it checks for a new version of Apple's map, satellite photos and 3D buildings and loads it, with no app update. 3D places you had already looked at now get the new version too.
 - 2026-12-25 02:07 — Lakes and ponds lie at their own height in the 3D view, level with their shore, instead of far below the land.
 - 2026-12-25 02:07 — Pieces of ground and lane lines that were left out before are drawn now, in Apple's own colours.
 - 2026-12-25 02:07 — In the 3D view a tap finds the place under your finger also where the ground is high, and on a trip the camera looks at the car on the raised road.
