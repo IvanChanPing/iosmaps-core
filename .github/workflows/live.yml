@@ -1,0 +1,37 @@
+# An emulator a person drives by hand, one action at a time. Starts when this branch is pushed; holds only this tool, never merge it into main.
+# Uses the APK of an earlier "Build" run, named in tools/live_run_id (run id, space, run number).
+name: Live emulator
+on:
+  push:
+    branches: ["live/offline-emu"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          read -r ID NUMBER < tools/live_run_id
+          gh run download "$ID" -n "iosmaps-core-$NUMBER" -D apks
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          LIVE_BOX: ${{ secrets.LIVE_BOX }}
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7_pro
+          ram-size: 3072M
+          disable-animations: false
+          emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim
+          script: python3 tools/live_session.py apks/iosmaps-core.apk
