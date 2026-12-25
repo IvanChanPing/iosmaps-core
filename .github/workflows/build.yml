@@ -2,7 +2,8 @@
 # (cert SHA-256 546d860d..., secret NATIVE_TEST_DEBUG_KEYSTORE_BASE64), so every build installs over the last one.
 # Each push build is published as its OWN release build-<run>-<sha7> (never replaced); its notes list only the
 # core-app/CHANGELOG.md lines added since the previous release. The public APK has no logging and no log address (-PnoLogs); the same
-# commit with logs is kept as a DRAFT release log-<run>-<sha7>, which only people who can push see (owner 2026-12-24). Emulator test suite: still in
+# commit with logs is kept as a DRAFT release log-<run>-<sha7>, which only people who can push see (owner 2026-12-24). Two jobs side by side: the public version is
+# out as soon as it is made and does not wait for the one with logs (owner 2026-12-25). Emulator test suite: still in
 # IvanChanPing/iosmaps-native-test (.github/workflows/core-app.yml) until it is moved here.
 name: Build
 
@@ -12,7 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # only the release step writes
+  contents: write   # only the release steps write
 
 concurrency:
   group: build-${{ github.ref }}
@@ -22,12 +23,13 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    env:
+    env: &settings
       NATIVE_TEST_DIAGNOSTIC_URL: ${{ secrets.NATIVE_TEST_DIAGNOSTIC_URL }}
       NAV_TTS_TOKEN: ${{ secrets.NAV_TTS_TOKEN }}
       IOSMAPS_BUILD_NUMBER: ${{ github.run_number }}   # same N as the release tag; the app compares it (Updater.kt)
     steps:
-      - name: Check out
+      - &checkout
+        name: Check out
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: 0
@@ -75,13 +77,15 @@ jobs:
           g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/label_keep_check.cpp "$c"/{globe,camera}.cpp -o "$RUNNER_TEMP/label_keep_check"
           "$RUNNER_TEMP/label_keep_check"
 
-      - name: Set up Java
+      - &java
+        name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Gradle
+      - &gradle
+        name: Set up Gradle
         uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
         # Owner 2026-12-21 "we shouldn't download the dependencies each time": setup-gradle only SAVES its cache from
         # the default branch (docs/setup-gradle.md); all our runs are on port/rea-ui, so new libraries were re-fetched from
@@ -89,15 +93,21 @@ jobs:
         with:
           cache-read-only: false
 
-      - name: Install the Android toolchain
+      - &toolchain
+        name: Install the Android toolchain
         timeout-minutes: 3
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.2" "build-tools;36.0.0" "cmake;3.22.1" "ndk;28.2.13676358"
-          # Nav camera maths (core-app/navcam) is Rust: latest stable compiler, its tests, and the Android targets CMake builds for.
+          # Our Rust library (core-app/navcam): latest stable compiler and the Android targets CMake builds for.
           rustup update --no-self-update stable && rustup default stable
           rustup target add aarch64-linux-android x86_64-linux-android
+
+      - name: Rust tests and camera check
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
           CARGO_TARGET_DIR="$RUNNER_TEMP/navcam" cargo test --release --locked --manifest-path core-app/navcam/Cargo.toml
           # The same camera through the app's own map camera: the car must land where it was put (core-app/hostcheck/nav_camera_check.cpp).
           CARGO_TARGET_DIR="$RUNNER_TEMP/navcam" cargo build --release --locked --manifest-path core-app/navcam/Cargo.toml
@@ -110,7 +120,8 @@ jobs:
             "$RUNNER_TEMP/navcam/release/libnavcam.a" -lpthread -ldl -o "$RUNNER_TEMP/route_drape_check"
           "$RUNNER_TEMP/route_drape_check"
 
-      - name: Prepare fixed signing keystore
+      - &keystore
+        name: Prepare fixed signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.NATIVE_TEST_DEBUG_KEYSTORE_BASE64 }}
         run: |
@@ -143,24 +154,11 @@ jobs:
           SYM=$(find core-app/app/build/intermediates -path '*merged_native_libs*' -path '*arm64-v8a/libiosmapscore.so' | head -1)
           if [ -n "$SYM" ]; then cp "$SYM" iosmaps-core-arm64-symbols.so; fi
 
-      - name: Build the version with logs
-        timeout-minutes: 3
-        run: |
-          set -euo pipefail
+          # The log server's address must be nowhere in the public APK.
           test -n "$NATIVE_TEST_DIAGNOSTIC_URL" || { echo 'Missing NATIVE_TEST_DIAGNOSTIC_URL repository secret'; exit 1; }
-          bash ./gradlew --no-daemon --max-workers=2 \
-            -Dorg.gradle.jvmargs=-Xmx4g \
-            -Pkotlin.compiler.execution.strategy=in-process \
-            -PnativeAbis=arm64-v8a,x86_64 \
-            -p core-app :app:assembleRelease
-          cp core-app/app/build/outputs/apk/release/app-release.apk iosmaps-core-log.apk
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs iosmaps-core-log.apk > signature-log.txt
-          grep -q 'certificate SHA-256 digest: 546d860da2ea86704965aedc65fdf95a2e5cdbf6c0ff8aa365a8cbd006910154' signature-log.txt
-          # The log server's address must be in this APK and nowhere in the public one.
           HOST=$(printf '%s' "$NATIVE_TEST_DIAGNOSTIC_URL" | cut -d/ -f3)
-          holds() { rm -rf "$RUNNER_TEMP/apk"; unzip -q "$1" -d "$RUNNER_TEMP/apk"; grep -raqF "$HOST" "$RUNNER_TEMP/apk"; }
-          holds iosmaps-core-log.apk || { echo 'The version with logs has no log address'; exit 1; }
-          if holds iosmaps-core.apk; then echo 'The public APK contains the log address'; exit 1; fi
+          unzip -q iosmaps-core.apk -d "$RUNNER_TEMP/apk"
+          if grep -raqF "$HOST" "$RUNNER_TEMP/apk"; then echo 'The public APK contains the log address'; exit 1; fi
 
       - name: Publish this build as its own release
         timeout-minutes: 2
@@ -182,8 +180,6 @@ jobs:
           if [ -f iosmaps-core-arm64-symbols.so ]; then ASSETS+=(iosmaps-core-arm64-symbols.so); fi
           gh release create "build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" "${ASSETS[@]}" \
             --title "iOS Maps Core build ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" --notes-file notes.md --latest
-          gh release create "log-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" iosmaps-core-log.apk --draft --target "$GITHUB_SHA" \
-            --title "Build ${GITHUB_RUN_NUMBER} with logs" --notes "Same code as build ${GITHUB_RUN_NUMBER}, with logs. Stays a draft."
 
       - name: Keep the APK
         if: always()
@@ -195,3 +191,42 @@ jobs:
             iosmaps-core-arm64-symbols.so
           if-no-files-found: warn
           retention-days: 7
+
+  # The same commit with logs, made at the same time on a machine of its own; the tests run in the job above. Its APK is never kept as an artifact:
+  # those are public.
+  with-logs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env: *settings
+    steps:
+      - *checkout
+      - *java
+      - *gradle
+      - *toolchain
+      - *keystore
+      - name: Build the version with logs
+        timeout-minutes: 13
+        run: |
+          set -euo pipefail
+          test -n "$NATIVE_TEST_DIAGNOSTIC_URL" || { echo 'Missing NATIVE_TEST_DIAGNOSTIC_URL repository secret'; exit 1; }
+          bash ./gradlew --no-daemon --max-workers=2 \
+            -Dorg.gradle.jvmargs=-Xmx4g \
+            -Pkotlin.compiler.execution.strategy=in-process \
+            -PnativeAbis=arm64-v8a,x86_64 \
+            -p core-app :app:assembleRelease
+          cp core-app/app/build/outputs/apk/release/app-release.apk iosmaps-core-log.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs iosmaps-core-log.apk > signature-log.txt
+          grep -q 'certificate SHA-256 digest: 546d860da2ea86704965aedc65fdf95a2e5cdbf6c0ff8aa365a8cbd006910154' signature-log.txt
+          # The log server's address must be in this APK.
+          HOST=$(printf '%s' "$NATIVE_TEST_DIAGNOSTIC_URL" | cut -d/ -f3)
+          unzip -q iosmaps-core-log.apk -d "$RUNNER_TEMP/apk"
+          grep -raqF "$HOST" "$RUNNER_TEMP/apk" || { echo 'The version with logs has no log address'; exit 1; }
+
+      - name: Keep it as a hidden draft
+        timeout-minutes: 2
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "log-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" iosmaps-core-log.apk --draft --target "$GITHUB_SHA" \
+            --title "Build ${GITHUB_RUN_NUMBER} with logs" --notes "Same code as build ${GITHUB_RUN_NUMBER}, with logs. Stays a draft."
