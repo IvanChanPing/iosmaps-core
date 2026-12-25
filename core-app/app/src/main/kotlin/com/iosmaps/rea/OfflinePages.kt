@@ -53,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -191,7 +192,9 @@ private const val PANEL_FROM = 1.04f
 @Composable
 internal fun OfflinePages() {
     val maps = OfflineMaps
+    SideEffect { android.util.Log.i("DBGOFF", "compose pages=${maps.pages} aside=${maps.aside}") }
     if (maps.pages.isEmpty()) return
+    DisposableEffect(Unit) { android.util.Log.i("DBGOFF", "enter"); onDispose { android.util.Log.i("DBGOFF", "leave pages=${maps.pages}") } }
     val ctx = LocalContext.current; val scope = rememberCoroutineScope()
     val all = remember { Animatable(0f) }                                   // 0 = below the screen, 1 = in place
     val over = remember { Animatable(if (maps.pages.size > 1) 1f else 0f) }   // the second page over the list
@@ -206,9 +209,10 @@ internal fun OfflinePages() {
     var ask by remember { mutableStateOf<Ask?>(null) }
     val open = remember { arrayOfNulls<OfflineMaps.Area>(1) }   // stays on its page while that slides away after Delete
     val dim by animateFloatAsState(if (maps.overProfile && !maps.aside) 0f else 1f, tween(150), label = "dim")   // the profile sheet has its own
-    LaunchedEffect(Unit) { maps.refresh(); all.animateTo(1f, tween(RISE_MS, easing = Rise)) }
+    LaunchedEffect(Unit) { maps.refresh(); android.util.Log.i("DBGOFF", "rise start"); all.animateTo(1f, tween(RISE_MS, easing = Rise)); android.util.Log.i("DBGOFF", "rise end ${all.value}") }
     LaunchedEffect(maps.pages.size) { if (maps.pages.size > 1) over.animateTo(1f, tween(RISE_MS, easing = Rise)) else over.snapTo(0f) }
     fun back() {
+        android.util.Log.i("DBGOFF", "back moving=$moving pages=${maps.pages}" + " by " + Throwable().stackTrace.drop(1).take(14).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" })
         if (moving) return
         moving = true
         scope.launch {
@@ -223,13 +227,14 @@ internal fun OfflinePages() {
         scope.launch { away.animateTo(0f, tween(RISE_MS, easing = Rise)); crop = null; maps.arrived(); moving = false }
     }
     fun cancel() { if (!moving) { maps.stopPicking(); putBack(); rise(false) } }
-    Dialog(onDismissRequest = { if (ask != null) ask = null else if (crop != null) cancel() else back() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = { android.util.Log.i("DBGOFF", "dismiss request" + " by " + Throwable().stackTrace.drop(1).take(14).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }); if (ask != null) ask = null else if (crop != null) cancel() else back() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { window?.run { setDimAmount(0f); clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setWindowAnimations(0) } }
         val keyboard = LocalSoftwareKeyboardController.current; val focus = LocalFocusManager.current; val density = LocalDensity.current
         val rest = WindowInsets.statusBars.getTop(density) + with(density) { 10.dp.toPx() }            // top of a page in place
         val low = WindowInsets.navigationBars.getBottom(density) + with(density) { (8.dp + PANEL_HIGH).toPx() }   // from the lower edge to the panel's top
         val choose: (OfflineMaps.Pick) -> Unit = { p ->
+            android.util.Log.i("DBGOFF", "choose moving=$moving")
             if (!moving) {
                 moving = true; into = true; keyboard?.hide(); focus.clearFocus()
                 before[0] = NativeCore.mapCamera().takeIf { it.size > 5 && it[0] != 0.0 }

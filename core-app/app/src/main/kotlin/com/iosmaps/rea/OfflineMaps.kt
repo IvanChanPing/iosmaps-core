@@ -54,17 +54,17 @@ object OfflineMaps {
     var shown by mutableStateOf<Long?>(null); private set
     /** The profile sheet lies under the pages; else they were opened from the label on the map. */
     var overProfile by mutableStateOf(false); private set
-    fun openPages(fromProfile: Boolean = false) { overProfile = fromProfile; pages = listOf(Page.List); DiagLog.post("offline page open") }
+    fun openPages(fromProfile: Boolean = false) { android.util.Log.i("DBGOFF", "openPages pages=$pages" + " by " + Throwable().stackTrace.drop(1).take(14).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }); overProfile = fromProfile; pages = listOf(Page.List); DiagLog.post("offline page open") }
     fun openSearch() { message = null; pages = listOf(Page.List, Page.Search); DiagLog.post("offline search open") }
     fun openMap(a: Area) { message = null; shown = a.number; pages = listOf(Page.List, Page.Map) }
-    fun closePage() { pages = pages.dropLast(1) }
+    fun closePage() { android.util.Log.i("DBGOFF", "closePage pages=$pages" + " by " + Throwable().stackTrace.drop(1).take(14).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }); pages = pages.dropLast(1) }
     /** The frame over the map (OfflineAreaPicker): where it starts, the place it was opened for, and the map it takes the place of (Resize). */
     class Pick(val region: AppleSearch.Region, val name: String?, val at: Pair<Double, Double>?, val replaces: Area? = null)
     var pick by mutableStateOf<Pick?>(null); private set
     val picking get() = pick != null
     /** Profile sheet and search card stay away from the moment a place was chosen until a page covers the map again ([arrived]). */
     var aside by mutableStateOf(false); private set
-    fun arrived() { aside = false }
+    fun arrived() { android.util.Log.i("DBGOFF", "arrived"); aside = false }
     /** The map itself (MainActivity), for the small picture of an area. */
     var surface: java.lang.ref.WeakReference<android.view.SurfaceView>? = null
     /** Counts up when a picture was saved, so the rows read it again. */
@@ -145,7 +145,7 @@ object OfflineMaps {
     }
 
     fun startPicking(p: Pick) { clearOffer(); pick = p; aside = true; DiagLog.post("offline picker open resize=${p.replaces != null}") }
-    fun stopPicking() { pick = null; clearOffer() }
+    fun stopPicking() { android.util.Log.i("DBGOFF", "stopPicking"); pick = null; clearOffer() }
     fun say(text: String) { message = text }
 
     fun folder(c: Context) = File(c.filesDir, "offline")
