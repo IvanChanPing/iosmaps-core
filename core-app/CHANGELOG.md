@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 23:00 — While zooming, old map tiles now always stay in one piece until the new ones have faded in, the way that lagged least. The choice under Preferences > Map while zooming is gone.
 - 2026-12-25 22:40 — Zooming out fast no longer leaves the buildings standing in one spot while the map around it has none; the whole screen changes together.
 - 2026-12-25 21:20 — New in Profile > Preferences: Map while zooming. Choose how the map changes to other pieces while you zoom. New standard is Fade whole tiles: old tiles stay in one piece until the new ones are there, and a fast zoom skips the steps in between. The others: the way it was before, all together once every new tile is there, like Google Maps, or one by one as they arrive, like MapLibre. All of them fade.
 - 2026-12-25 20:05 — Zooming on after a pinch now eases out softly, with the slow-down of Google Maps, instead of ending after a third of a second. Gentle pinches and fingers lifted one after the other go on too.

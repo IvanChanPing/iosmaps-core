@@ -97,59 +97,47 @@ int main(){try{
     pan.select({west},camera,0,totals);pan.advance(camera,1/60.);pan.presented();
     pan.select({west,east},camera,1,totals);pan.advance(camera,1/60.);unsigned whole2=0;pan.each([&](const Item& i){whole2+=i.opacity==1;});
     require(whole2==2,"a square coming in at the edge faded in from the background");
-    // The ways to change while zooming (Preferences > Map while zooming). One tile gives way to the four in it.
+    // One tile gives way to the four in it.
     {std::vector<Item> kids;for(unsigned k=0;k<4;++k)kids.push_back(source({4,8+k%2,8+k/2}));
-     const auto begin=[&](TileFades<Item>& t,ZoomChange how){t.style(how,true);t.select({coarse},camera,0,totals);for(int i=0;i<40;++i)t.advance(camera,1/60.);t.presented();};
+     const auto begin=[&](TileFades<Item>& t){t.select({coarse},camera,0,totals);for(int i=0;i<40;++i)t.advance(camera,1/60.);t.presented();};
      struct Seen{unsigned old=0,fresh=0,cut=0;float least=1;};
      const auto look=[&](const TileFades<Item>& t){Seen s;float strong[4]{};t.each([&](const Item& i){
          if(i.id.key==parent){++s.old;s.cut+=!(i.region==parent);}else s.fresh+=i.opacity==1;
          for(unsigned k=0;k<4;++k)if(tileContains(i.region,kids[k].region))strong[k]=std::max(strong[k],i.opacity);});
          for(const float o:strong)s.least=std::min(s.least,o);return s;};
-     TileFades<Item> whole;begin(whole,ZoomChange::Whole);whole.select(kids,camera,2,totals);int frames=0;std::size_t most=0;
+     TileFades<Item> whole;begin(whole);whole.select(kids,camera,2,totals);int frames=0;std::size_t most=0;
      for(;whole.active()||!frames;++frames){whole.advance(camera,1/60.);const auto s=look(whole);std::size_t n=0;whole.each([&](const Item&){++n;});most=std::max(most,n);
          require(s.old<=1&&!s.cut&&s.least>.9999f,"a whole old tile was cut or let the background through");whole.presented();require(frames<60,"a whole tile never left");}
      require(frames>=28&&frames<=32&&look(whole).old==0&&look(whole).fresh==4&&most==5,"whole tiles: wrong time, or more pieces than tiles");
      // Back again half way: still one piece, nothing pale.
-     TileFades<Item> back;begin(back,ZoomChange::Whole);back.select(kids,camera,2,totals);for(int i=0;i<8;++i)back.advance(camera,1/60.);back.presented();
+     TileFades<Item> back;begin(back);back.select(kids,camera,2,totals);for(int i=0;i<8;++i)back.advance(camera,1/60.);back.presented();
      back.select({coarse},camera,2.2,totals);for(int i=0;i<40;++i){back.advance(camera,1/60.);require(look(back).least>.9999f,"whole tiles: a change of direction let the background through");back.presented();}
      require(look(back).old==1&&look(back).fresh==0,"whole tiles: the way back did not end");
      // A fast zoom keeps its tile, and changes when it slows down or has gone far.
      for(const bool far:{false,true}){
-         TileFades<Item> fast;auto cam=camera;begin(fast,ZoomChange::Whole);double now=2;
+         TileFades<Item> fast;auto cam=camera;begin(fast);double now=2;
          for(int i=0;i<8;++i){cam.zoom+=.1;fast.advance(cam,1/60.);fast.presented();}   // 6 levels a second
          for(int i=0;i<(far?16:5);++i){now+=1/60.;cam.zoom+=.1;fast.select(kids,cam,now,totals);fast.advance(cam,1/60.);fast.presented();
              require(look(fast).least>.9999f,"a fast zoom let the background through");}
          require(fast.holding()!=far,"a fast zoom must keep its tiles for 1.6 levels and no longer");
          for(int i=0;i<60;++i){now+=1/60.;fast.select(kids,cam,now,totals);fast.advance(cam,1/60.);fast.presented();}
          require(!fast.holding()&&!fast.active()&&look(fast).fresh==4&&!look(fast).old,"the new tiles did not come after a fast zoom");}
-     {TileFades<Item> fast;auto cam=camera;begin(fast,ZoomChange::Whole);for(int i=0;i<8;++i){cam.zoom+=.1;fast.advance(cam,1/60.);fast.presented();}
+     {TileFades<Item> fast;auto cam=camera;begin(fast);for(int i=0;i<8;++i){cam.zoom+=.1;fast.advance(cam,1/60.);fast.presented();}
       fast.select(kids,cam,2,totals);fast.advance(cam,1/60.);require(fast.holding()&&look(fast).old==1&&!look(fast).cut&&fast.size()==1,"a fast zoom changed its tiles on the way");
       auto edge=kids;edge.push_back(source({4,10,8}));fast.presented();fast.select(edge,cam,2.02,totals);fast.advance(cam,1/60.);bool there=false;
       fast.each([&](const Item& i){there|=i.id.key==(TileKey{4,10,8})&&i.opacity==1;});
       require(fast.holding()&&there==pieceInView({4,10,8},cam),"a square that came on screen during a fast zoom stayed empty");}
      // A fast zoom out never shows two levels of detail side by side (owner 2026-12-25: buildings stayed in one spot until the zoom stopped).
-     for(const auto how:{ZoomChange::Whole,ZoomChange::Together}){TileFades<Item> wide;auto cam=camera;cam.zoom=18.4;cam.cx=.3;cam.cy=.4;double now=0;int held=0;
+     {TileFades<Item> wide;auto cam=camera;cam.zoom=18.4;cam.cx=.3;cam.cy=.4;double now=0;int held=0;
          for(int i=0;i<40;++i){const int level=int(cam.zoom)-1;const double n=std::exp2(level);std::vector<Item> given;
              const long mx=long(cam.cx*n),my=long(cam.cy*n);
              for(long y=my-6;y<=my+6;++y)for(long x=mx-6;x<=mx+6;++x)if(const TileKey k{level,std::uint32_t(x),std::uint32_t(y)};pieceInView(k,cam))given.push_back(source(k));
-             wide.style(how,i<3);wide.select(given,cam,now,totals);wide.advance(cam,1/60.);wide.presented();held+=wide.holding();
+             wide.select(given,cam,now,totals);wide.advance(cam,1/60.);wide.presented();held+=wide.holding();
              int least=99,most=0;wide.each([&](const Item& i){if(!i.leaving){least=std::min(least,i.id.key.z);most=std::max(most,i.id.key.z);}});
              require(least==most,"a fast zoom out shows two levels of detail side by side");
              now+=1/60.;cam.zoom-=.1;}
          std::cout<<"fast zoom out: kept its tiles in "<<held<<" of 40 pictures, one level at a time\n";}
-     // All together: nothing changes before all are there, or after a second; then all fade in one go, over an old tile that stays in one piece.
-     const auto finish=[&](TileFades<Item>& t,const char* what){int n=0;for(;t.active()||!n;++n){t.advance(camera,1/60.);const auto s=look(t);
-         float low=2,high=-1;t.each([&](const Item& i){if(!(i.id.key==parent)){low=std::min(low,i.opacity);high=std::max(high,i.opacity);}});
-         require(s.old<=1&&!s.cut&&s.least>.9999f&&high-low<1e-5f,what);t.presented();require(n<60,what);}
-         require(n>=28&&n<=32&&look(t).fresh==4&&!look(t).old,what);};
-     for(const bool late:{false,true}){TileFades<Item> google;begin(google,ZoomChange::Together);google.style(ZoomChange::Together,false);
-         google.select(kids,camera,2,totals);google.advance(camera,1/60.);google.presented();require(google.holding()&&look(google).old==1&&google.size()==1,"all together: changed too early");
-         if(!late)google.style(ZoomChange::Together,true);
-         google.select(kids,camera,late?3.1:2.1,totals);require(!google.holding(),"all together: still waiting");finish(google,"all together: not one fade of whole tiles");}
-     // One by one: starts at once, also in a fast zoom.
-     {TileFades<Item> lone;auto cam=camera;begin(lone,ZoomChange::Single);for(int i=0;i<8;++i){cam.zoom+=.1;lone.advance(cam,1/60.);lone.presented();}
-      lone.select(kids,cam,2,totals);require(!lone.holding()&&lone.size()==5,"one by one: a new tile waited");finish(lone,"one by one: not a fade of whole tiles");}
-     std::cout<<"map while zooming: whole tiles at most "<<most<<" pieces, "<<frames<<" pictures; fast zoom, all together and one by one passed\n";}
+     std::cout<<"map while zooming: whole tiles at most "<<most<<" pieces, "<<frames<<" pictures; fast zoom passed\n";}
     // joinPieces: every square in use shows the same tiles, equally strong and in the same order, with fewer pieces. 4000 made-up screens.
     std::size_t pieces=0,joined=0,most=0;std::uint32_t seed=1;const auto roll=[&](std::uint32_t n){seed=seed*1664525u+1013904223u;return (seed>>16)%n;};
     double ms=0;

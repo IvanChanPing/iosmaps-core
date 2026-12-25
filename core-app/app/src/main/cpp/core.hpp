@@ -45,7 +45,6 @@ void trimMemory(int level);
 // Contract: atomic display flag and existing bounded uploader; Verification: Actions real UI off/on captures.
 void setMarkingsVisible(bool visible);
 void setExactGlobe(bool on);               // "New land position": off = the big pieces of the globe as they were before 2026-12-25
-void setZoomChange(int change);            // how old tiles give way while zooming, ZoomChange in tile_fade.hpp
 void setBuildingLines(bool on);            // outlines around flat buildings, off = as on the iPhone
 // Indoor maps (indoor.hpp). indoorFloors: "place\tshown ordinal\n", then per floor, highest first, "ordinal\tshort name\tname\n" for the place in the middle of
 // the map; empty = no floor button. setFloor: every building of the place shows that floor from now on. Any thread.

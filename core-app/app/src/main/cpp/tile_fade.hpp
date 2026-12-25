@@ -84,13 +84,10 @@ inline bool pieceInView(const TileKey& key,const CameraState& camera){
     const double dx=std::abs((double(r[0])+r[2])/2-w),dy=std::abs((double(r[1])+r[3])/2-camera.heightPx/2);
     return dx<half+x&&dy<half+y;
 }
-// How the map changes to other tiles while zooming (Preferences > Map while zooming, owner 2026-12-25 "Maybe switch between an se which bes").
-// Pieces: as until build 200, every old tile is cut along the new ones and each part fades by itself.
-// Whole: an old tile stays in one piece and goes when everything on top of it is there; a fast zoom keeps the tiles it has while they fill the screen (OURS).
-// Together: the old tiles stay, in the colours of the new zoom, until all new ones are there, then all fade in one go (Google waits like this,
-// US8937627, but does not fade). Single: each new tile fades in the moment it is there, as Whole without waiting in a fast zoom (MapLibre
-// changes its vector tiles like this, without a fade). Owner 2026-12-25: "I want that but with a fad", "Again wit f".
-enum class ZoomChange{Pieces,Whole,Together,Single};
+// An old tile stays in one piece under the new ones and goes when everything on top of it is there; a fast zoom keeps the tiles it has while they
+// fill the screen, so the steps in between are not shown (OURS). Until build 200 every old tile was cut along the new ones and each part faded by
+// itself: up to 464 pieces in a picture. Also tried: all together once every new tile is there, and one by one without waiting; the owner chose
+// this one (2026-12-25 "Keep the standar one"), which also had the fewest late pictures in the phone log.
 template<class Item> class TileFades {
     static constexpr std::size_t none=std::numeric_limits<std::size_t>::max();
     struct Group { TileKey family;std::uint64_t revision,stage;double started;float p; };   // p = 0..1 of kSeconds
@@ -98,9 +95,9 @@ template<class Item> class TileFades {
     std::vector<Group> groups_;
     std::vector<Item> wanted_,asked_;   // asked_: as the core chose them; wanted_: what of it is shown, with the tiles that are kept for now
     std::vector<std::size_t> covers_;
-    ZoomChange change_=ZoomChange::Pieces;bool complete_=true,holding_=false;
-    double speed_=0,zoomBefore_=0,chosenAt_=0,heldSince_=0;bool zoomKnown_=false;   // speed_: zoom levels a second
-    static constexpr double kFast=2,kFar=1.6,kPatience=1;   // OURS: levels a second, levels, seconds
+    bool holding_=false,zoomKnown_=false;
+    double speed_=0,zoomBefore_=0,chosenAt_=0;   // speed_: zoom levels a second
+    static constexpr double kFast=2,kFar=1.6;   // OURS: levels a second, levels
     std::vector<Paint> paint_,shown_;
     std::uint64_t stage_=0;
     bool haveShown_=false,begun_=false;
@@ -108,9 +105,6 @@ template<class Item> class TileFades {
     static bool same(const Item& a,const Item& b){return a.id==b.id&&a.family==b.family&&a.region==b.region;}
 public:
     static constexpr float kSeconds=.5f;
-    // Every frame before select(). complete: every tile the core wants is there, no stand-ins.
-    void style(ZoomChange change,bool complete){change_=change;complete_=complete;}
-    ZoomChange style()const{return change_;}
     bool holding()const{return holding_;}
     bool changed(const std::vector<Item>& items)const{
         if(items.size()!=asked_.size())return true;
@@ -147,8 +141,8 @@ public:
     void select(const std::vector<Item>& given,const CameraState& camera,double now,FadeTotals& totals){
         const bool fresh=changed(given);
         if(!fresh&&!holding_)return;
-        const bool may=haveShown_&&!wanted_.empty()&&!given.empty()&&given.front().id.revision==wanted_.front().id.revision&&std::abs(camera.zoom-chosenAt_)<kFar;
-        bool hold=may&&((change_==ZoomChange::Whole&&std::abs(speed_)>kFast)||(change_==ZoomChange::Together&&!complete_&&(!holding_||now-heldSince_<kPatience)));
+        bool hold=haveShown_&&!wanted_.empty()&&!given.empty()&&given.front().id.revision==wanted_.front().id.revision&&
+            std::abs(speed_)>kFast&&std::abs(camera.zoom-chosenAt_)<kFar;
         std::vector<TileKey> empty;
         if(hold){
             empty=open(given,camera);
@@ -157,7 +151,6 @@ public:
             if(!empty.empty()&&camera.zoom<chosenAt_)hold=false;
             else if(!fresh&&empty.empty())return;
         }
-        if(hold&&!holding_)heldSince_=now;
         asked_=given;
         std::vector<Item> items=hold?kept(given,empty,camera):given;
         if(!hold)chosenAt_=camera.zoom;
@@ -211,7 +204,7 @@ public:
             if(continuing)continue;
             // Uncut, unless the same tile goes on in a part of its square or a part of the square has nothing new yet.
             const auto touches=[&](const Item& i){return tileContains(i.region,old.item.region)||tileContains(old.item.region,i.region);};
-            if(change_!=ZoomChange::Pieces&&std::none_of(items.begin(),items.end(),[&](const auto& i){return i.id==old.item.id&&touches(i);})&&
+            if(std::none_of(items.begin(),items.end(),[&](const auto& i){return i.id==old.item.id&&touches(i);})&&
                 pieceInView(old.item.region,camera)&&filled(old.item.region,items,camera)){
                 const auto at=covers.size();bool waiting=false;
                 for(const auto& i:items)if(touches(i)&&pieceInView(i.region,camera)){

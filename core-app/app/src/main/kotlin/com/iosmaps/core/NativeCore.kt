@@ -80,8 +80,6 @@ object NativeCore {
     external fun setMarkingsVisible(visible: Boolean)
     /** The map's own place icons with their names (Preferences > Map > "Place Icons"). */
     external fun setPlaceIcons(on: Boolean)
-    /** How the map changes to other tiles while zooming: the place in MapDisplay.zoomChanges. */
-    external fun setZoomChange(change: Int)
     /** Outlines around the buildings of the flat map. */
     external fun setBuildingLines(on: Boolean)
     /** "New land position": false = the big pieces of the far zoomed-out globe as they were before 2026-12-25. */

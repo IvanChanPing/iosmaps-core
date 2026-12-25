@@ -2573,9 +2573,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         }
         if (!slowPictures_.empty()) {
             const double n = double(std::max<std::size_t>(goodPictures_, 1));
-            diag::log("vk slow pictures=%zu good=%zu good average gpu=%.2f setup=%.2f label=%.2f map=%.2f draw=%.2f tiles=%.0f batches=%.0f vertices=%.0f solid=%.0f models=%.0f letters=%.0f letterBytes=%.0f fading=%.1f zoomChange=%d",
+            diag::log("vk slow pictures=%zu good=%zu good average gpu=%.2f setup=%.2f label=%.2f map=%.2f draw=%.2f tiles=%.0f batches=%.0f vertices=%.0f solid=%.0f models=%.0f letters=%.0f letterBytes=%.0f fading=%.1f",
                       slowPictures_.size(), goodPictures_, goodSum_.gpu / n, goodSum_.parts[0] / n, goodSum_.parts[1] / n, goodSum_.parts[2] / n, goodSum_.parts[3] / n, goodSum_.tiles / n,
-                      goodSum_.batches / n, goodSum_.vertices / n, goodSum_.solid / n, goodSum_.models / n, goodSum_.letters / n, goodSum_.letterBytes / n, goodSum_.fading / n, int(tileFades_.style()));
+                      goodSum_.batches / n, goodSum_.vertices / n, goodSum_.solid / n, goodSum_.models / n, goodSum_.letters / n, goodSum_.letterBytes / n, goodSum_.fading / n);
             for (const Picture& p : slowPictures_)
                 diag::log("vk slow picture gpu=%.2f setup=%.2f label=%.2f map=%.2f draw=%.2f tiles=%zu batches=%zu vertices=%zu solid=%zu models=%zu letters=%zu letterBytes=%zu fading=%zu zoom=%.2f moving=%d layout=%d scene=%d idleBeforeMs=%.1f",
                           p.gpu, p.parts[0], p.parts[1], p.parts[2], p.parts[3], p.tiles, p.batches, p.vertices, p.solid, p.models, p.letters, p.letterBytes, p.fading, p.zoom, p.moving ? 1 : 0, p.layout ? 1 : 0, p.scene ? 1 : 0, p.gapMs);
