@@ -50,7 +50,7 @@ jobs:
             adb push "$RUNNER_TEMP/frida-server" /data/local/tmp/frida-server
             adb shell chmod 755 /data/local/tmp/frida-server
             adb shell '/data/local/tmp/frida-server >/data/local/tmp/frida-server.log 2>&1 &'
-            if python3 .github/scripts/layer_flash.py; then rc=0; else rc=$?; fi; adb logcat -d -v threadtime > capture/logcat.txt; adb shell cat /data/local/tmp/frida-server.log > capture/frida-server.txt; exit "$rc"
+            if python3 .github/scripts/layer_flash.py; then rc=0; else rc=$?; fi; adb logcat -d -v threadtime > capture/logcat.txt; adb shell cat /data/local/tmp/frida-server.log > capture/frida-server.txt; adb pull /data/anr capture/anr > capture/anr-pull.txt 2>&1; exit "$rc"
       - name: Keep the original trace and recordings
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

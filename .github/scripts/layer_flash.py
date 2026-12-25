@@ -158,20 +158,25 @@ def capture(name):
 
 
 adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
-capture('untraced')
 device = frida.get_usb_device(timeout=20)
 pid = int(adb('shell', 'pidof', PACKAGE).strip())
 session = device.attach(pid)
 script = session.create_script(Path('.github/scripts/layer_flash.js').read_text())
 script.on('message', message)
 try:
-    script.load()
-    if not ready.wait(20):
-        raise RuntimeError('Frida observer did not acknowledge readiness')
-    capture('traced')
+    # Trace the original trigger first: a cold-start ANR in the control phase
+    # previously stopped execution before attachment. Both phases remain required;
+    # their explicit names/timestamps distinguish observed-first from control-last.
+    try:
+        script.load()
+        if not ready.wait(20):
+            raise RuntimeError('Frida observer did not acknowledge readiness')
+        capture('traced')
+    finally:
+        session.detach()
+        trace.close()
+    capture('untraced')
 finally:
-    session.detach()
-    trace.close()
     events.close()
 if failed.is_set() or presented == 0 or observed_pushes == 0:
     raise RuntimeError('Missing usable Vulkan presentation trace; inspect retained Frida output')
