@@ -20,6 +20,12 @@ constexpr int kDown = 0, kUp = 1, kMove = 2, kCancel = 3, kPointerDown = 5, kPoi
 constexpr double kDecelerationRate = 0.998;
 constexpr double kFlingThresholdPt = 0.1;
 constexpr double kFlingMinPtPerS = 100;
+// Zoom fling: MapLibre Android MapGestureDetector.java (BSD-2-Clause) onScaleEnd: at most 2.5 levels, lasting (ln(levels + 1/e^2) + 2) * 0.15 s,
+// DecelerateInterpolator 1 - (1 - t)^2, begun when the last finger lifts, within 0.15 s. OURS: how far. MapLibre takes the pixel speed of one
+// finger; here the levels are those whose curve starts at the speed the pinch had, so nothing jumps. Under 1.8 levels a second there are none.
+constexpr double kZoomFlingMax = 2.5, kZoomFlingS = 0.15, kLiftGapS = 0.15;
+constexpr double kSpeedS = 0.1, kStoppedS = 0.04;   // speed over the last 0.1 s; fingers still for 0.04 s have none (Android VelocityTracker)
+double zoomFlingTime(double levels) { return (std::log(levels + std::exp(-2.0)) + 2) * kZoomFlingS; }
 // Items 11/12. iOS VKMapGestureCameraController updatePitch:translation: 0x1b7003354 (VectorKit 24B156, JOURNAL 23:45Z):
 // newPitch = beganPitch - translation; past the limit a rubber band 1/(((max - p) 0.55)/4deg - 1) + 1 of a 4 deg band
 // (0x0.0698131701 rad), result clamped to [0, max + 4 deg]. The points -> radians scale lives in MapKit (forbidden):
@@ -121,7 +127,7 @@ void Camera::clamp() {
 
 bool Camera::setOblique(bool enabled) {
     std::lock_guard<std::mutex> l(mutex_);if(state_.oblique==enabled)return false;
-    state_.oblique=enabled;previous_.clear();two_=Two::None;settling_=false;
+    state_.oblique=enabled;previous_.clear();zoomLeft_=0;two_=Two::None;settling_=false;
     if(enabled){state_.pitch=0;state_.bearing=0;}   // the 3D button view is the flat 45-degree path: no tilt/heading
     return true;
 }
@@ -133,9 +139,9 @@ static double curveAt(double a, double b, double va, double vb, double t, double
     return a + t * (va + t * (c2 + t * c3));
 }
 
-bool Camera::touch(int action, int count, const int* ids, const float* xs, const float* ys) {
+bool Camera::touch(int action, int count, const int* ids, const float* xs, const float* ys, double nowS) {
     std::lock_guard<std::mutex> l(mutex_);
-    if (action == kDown || action == kPointerDown) { flingActive_ = false; animating_ = false; }   // a new touch catches the moving map
+    if (action == kDown || action == kPointerDown) { flingActive_ = false; animating_ = false; zoomLeft_ = 0; pinchSpeed_ = 0; }   // a new touch catches the moving map
     std::vector<Pointer> now;
     for (int i = 0; i < count; ++i) now.push_back({ids[i], xs[i], (ys[i]-state_.heightPx/2)/state_.groundCos()+state_.heightPx/2});
     std::sort(now.begin(), now.end(), [](const Pointer& a, const Pointer& b) { return a.id < b.id; });
@@ -144,6 +150,11 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
     bool moved = false;
     // Two-finger gesture state (items 11/12): a new pair starts Undecided; any other finger count ends it.
     if (!sameSet) {
+        if (action == kPointerUp && two_ == Two::PinchRotate && spreads_.size() > 1 && nowS - spreads_.back().at < kStoppedS) {
+            const double time = spreads_.back().at - spreads_.front().at;
+            pinchSpeed_ = time > 0.01 ? (spreads_.back().levels - spreads_.front().levels) / time : 0; pinchEnd_ = nowS;
+        }
+        spreads_.clear();
         if (now.size() == 2) {
             two_ = Two::Undecided; beganPitch_ = state_.pitch; settling_ = false;
             twoStart_[0] = now[0].x; twoStart_[1] = now[0].y; twoStart_[2] = now[1].x; twoStart_[3] = now[1].y;
@@ -179,6 +190,12 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
             before = now;
             before[0].x = twoStart_[0]; before[0].y = twoStart_[1]; before[1].x = twoStart_[2]; before[1].y = twoStart_[3];
         }
+    }
+    if (action == kMove && sameSet && now.size() == 2 && two_ == Two::PinchRotate && std::isfinite(nowS)) {
+        const double spread = std::hypot(now[0].x - now[1].x, now[0].y - now[1].y);
+        if (spread > 1) spreads_.push_back({nowS, std::log2(spread)});
+        while (!spreads_.empty() && nowS - spreads_.front().at > kSpeedS) spreads_.erase(spreads_.begin());
+        pinchX_ = (now[0].x + now[1].x) / 2; pinchY_ = (now[0].y + now[1].y) / 2;
     }
     if (action == kMove && sameSet && state_.widthPx > 0 && now.size() >= 2 && two_ == Two::Tilt) {
         // iOS updatePitch:translation: translation = common vertical finger movement (points, y down); up tilts away.
@@ -253,8 +270,39 @@ bool Camera::touch(int action, int count, const int* ids, const float* xs, const
     }
     // Any change of the pointer set (down, pointer down/up, up, cancel) re-anchors: no jump when a finger is added/lifted.
     previous_ = (action == kUp || action == kCancel) ? std::vector<Pointer>{} : now;
-    (void)kDown; (void)kPointerDown; (void)kPointerUp;
+    if (action == kUp) startZoomFling(nowS);
+    if (action == kUp || action == kCancel) pinchSpeed_ = 0;
     return moved;
+}
+
+void Camera::startZoomFling(double nowS) {
+    const double speed = std::abs(pinchSpeed_);
+    if (!(speed > 0) || !(nowS - pinchEnd_ <= kLiftGapS)) return;
+    double low = 0, high = kZoomFlingMax;   // 2 * levels / time = the speed at the start; it grows with the levels
+    for (int i = 0; i < 40; ++i) { const double m = (low + high) / 2; (2 * m / zoomFlingTime(m) < speed ? low : high) = m; }
+    if (low < 0.01) return;
+    zoomLeft_ = zoomWay_ = std::copysign(low, pinchSpeed_);
+    zoomStart_ = nowS; zoomTime_ = zoomFlingTime(low);
+}
+
+// Zoom with the ground under the screen point (x, y) staying there, as touch() does for two fingers.
+void Camera::zoomAbout(double by, double x, double y) {
+    const double to = std::clamp(state_.zoom + by, minZoomHere(), kMaxZoom);
+    if (!state_.oblique && (state_.perspective() || canRotate())) {
+        const auto ground = [&](double& gx, double& gy) {
+            return globe::groundPoint(globe::makeView(state_.cx, state_.cy, state_.zoom, state_.widthPx, state_.heightPx, state_.density, state_.bearing, state_.pitch),
+                                      float(x), float(y), gx, gy, groundHeight_); };
+        double ax, ay, bx, by1;
+        const bool held = ground(ax, ay);
+        state_.zoom = to;
+        if (held && ground(bx, by1)) moveCentre(state_.cx + wrapHalf(ax - bx), state_.cy + (ay - by1));
+    } else {
+        const double dx = x - state_.widthPx / 2, dy = y - state_.heightPx / 2, s0 = state_.pixelsPerWorld();
+        state_.zoom = to;
+        const double s1 = state_.pixelsPerWorld();
+        moveCentre(state_.cx + dx / s0 - dx / s1, state_.cy + dy / s0 - dy / s1);
+    }
+    clamp();
 }
 
 void Camera::fling(float vxPxPerS, float vyPxPerS, double nowS) {
@@ -312,6 +360,13 @@ bool Camera::step(double nowS) {
         if (t >= 1) animating_ = false;
         moved = true;
     }
+    if (zoomLeft_ != 0) {
+        const double t = std::clamp((nowS - zoomStart_) / zoomTime_, 0.0, 1.0), left = zoomWay_ * (1 - t) * (1 - t);
+        zoomAbout(zoomLeft_ - left, pinchX_, pinchY_);
+        zoomLeft_ = left;
+        if ((zoomWay_ > 0 && state_.zoom >= kMaxZoom) || (zoomWay_ < 0 && state_.zoom <= minZoomHere())) zoomLeft_ = 0;   // at the end of the zoom range
+        moved = true;
+    }
     if (!flingActive_) return moved;
     const double dt = std::clamp(nowS - flingLast_, 0.0, 0.1);   // OURS: a stalled frame never jumps further than 100 ms
     flingLast_ = nowS;
@@ -331,7 +386,7 @@ bool Camera::step(double nowS) {
     return true;
 }
 
-bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_ || settling_ || animating_; }
+bool Camera::flinging() const { std::lock_guard<std::mutex> l(mutex_); return flingActive_ || settling_ || animating_ || zoomLeft_ != 0; }
 
 double Camera::restS(double nowS) const {
     std::lock_guard<std::mutex> l(mutex_);
@@ -350,7 +405,7 @@ double Camera::restS(double nowS) const {
 
 void Camera::animateTo(double cx, double cy, double zoom, double bearing, double pitch, double durationS, double nowS, bool lowView, Glide glide) {
     std::lock_guard<std::mutex> l(mutex_);
-    flingActive_ = false;
+    flingActive_ = false; zoomLeft_ = 0;
     const bool same = glide == Glide::Follow && entering_ && animating_ && nowS < animStart_ + animDuration_;   // start, time and place it came from stay
     double speed[5] = {};   // of the running curve, per second
     // A running curve goes on from the last picture and its time (as Compose Animatable does): from now it would stand still for one picture.

@@ -9,6 +9,7 @@
 // antimeridian, no bearing/fling; optional45degree orthographic pitch
 // is app policy, not established iOS intrinsics. Kotlin forwards raw pointers; Camera applies the one view inverse.
 // Thread safety: Camera has its own mutex; touch() runs on the UI thread, snapshot() on the render thread.
+#include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -69,7 +70,11 @@ public:
     double groundMetres() const { std::lock_guard<std::mutex> l(mutex_); return groundHeight_; }
     // MotionEvent: action = getActionMasked(); the arrays hold the pointers that are DOWN after this event (Java leaves out
     // the pointer lifted by ACTION_POINTER_UP; ACTION_UP / ACTION_CANCEL send none). Returns true when the camera moved.
-    bool touch(int action, int count, const int* ids, const float* xs, const float* ys);
+    // nowS (the clock of step()) is for the zoom fling; without it there is none.
+    bool touch(int action, int count, const int* ids, const float* xs, const float* ys, double nowS = NAN);
+    // Zoom fling (owner 2026-12-25 "Google has fling for zoom in an out"; not iOS): a pinch let go while it moves zooms on around its middle and
+    // slows down. Zoom levels still to come, 0 = none.
+    double zoomFling() const { std::lock_guard<std::mutex> l(mutex_); return zoomLeft_; }
     // Fling (2026-12-17, owner "Sling velocit"): after a one-finger pan lifts, the map keeps sliding and slows down with
     // the published UIScrollView deceleration model (d = 0.998 per ms, ends 0.1 pt from the end; camera.cpp). fling() starts it from the platform release speed (px/s,
     // Android VelocityTracker); step() advances it on the render thread and returns true while it moved; any new
@@ -103,6 +108,13 @@ private:
     double lowPitch_ = 0;   // pitch limit of a lowView move, 0 = the zoom's
     double flingVx_ = 0, flingVy_ = 0, flingLast_ = 0;   // points per ms, seconds
     bool flingActive_ = false;
+    struct Spread { double at, levels; };   // seconds, log2 of the finger distance
+    std::vector<Spread> spreads_;           // of the running pinch, the last 0.1 s
+    double pinchX_ = 0, pinchY_ = 0;        // its middle, as Pointer
+    double pinchSpeed_ = 0, pinchEnd_ = 0;  // zoom levels a second when the first finger went up, and when that was
+    double zoomLeft_ = 0, zoomWay_ = 0, zoomStart_ = 0, zoomTime_ = 0;
+    void startZoomFling(double nowS);
+    void zoomAbout(double by, double x, double y);
     double globeMaxZoom_ = 0;
     double groundHeight_ = 0;
     double (*globeScale_)(double) = nullptr;
