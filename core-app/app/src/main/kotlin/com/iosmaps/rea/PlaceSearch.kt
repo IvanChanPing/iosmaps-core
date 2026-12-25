@@ -564,6 +564,8 @@ object PlaceSearch {
         onResultsShown(prev, false)
     }
 
+    /** The text changed: no answer to the old one may arrive any more. Nothing on screen changes. */
+    fun dropPending() { generation++; lastSearchQuery = null }
     fun clear() {
         generation++; lastSearchQuery = null; MapChromeState.showSearchHere = false
         suggestions.clear(); results.clear(); selectedId = null; status = null

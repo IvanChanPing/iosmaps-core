@@ -77,7 +77,7 @@ ShadeLook shadeLook(const style::Sheet& sheet, int zoom) {
     if (style < 0) return out;
     const auto v = sheet.resolve(style, attrs, zoom);
     if (v.has(91) && !v.integer(91)) return out;
-    if (!v.colour(438, out.dark) || !v.colour(92, out.bright) || !v.number(194, out.strength)) out.strength = 0;
+    if (v.colour(438, out.dark) && v.colour(92, out.bright)) out.strength = float(std::min(v.integer(194), 255u)) / 255;   // one byte: 204 = 0.8
     return out;
 }
 Shade shade(const std::vector<std::uint8_t>& raw) {
