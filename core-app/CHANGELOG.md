@@ -4,6 +4,8 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 19:30 — Closing a place: its pin shrinks back into the place's icon, a dropped pin shrinks away, as on the iPhone. Before they only faded or were gone at once.
+- 2026-12-25 19:30 — The line under the search card no longer names Google; it now reads as on the iPhone.
 - 2026-12-25 18:50 — Tilted and turned maps are lighter work for the phone: streets behind you and beside the screen are no longer drawn, also where the ground is raised.
 - 2026-12-25 18:10 — Much less work for the phone with trees on the map: far trees are drawn simpler, trees and special buildings outside the screen are skipped
 - 2026-12-25 17:50 — Offline maps, with the page of the iPhone: Profile > Offline Maps > Download New Map, draw a frame around your area and use it without internet, streets and 3D buildings included. Places in the area can be searched too. The app now also starts without internet. Directions and street addresses still need it

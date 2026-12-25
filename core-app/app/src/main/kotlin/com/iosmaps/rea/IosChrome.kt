@@ -475,10 +475,9 @@ internal fun MapModesPanel(
             layout(details.width, height) { if (height > 0) details.placeRelative(0, 0) }
         }
         Column {
-        // mapDataCredit — small grey line at the bottom (recording shows Apple's "© OpenStreetMap and other data
-        // providers"; our map data is Google's, so the credit says so)
+        // mapDataCredit — small grey line at the bottom, the words of iPhone Maps (recording): the map is Apple's.
         Spacer(Modifier.height(12.dp))
-        BasicText("Map data © Google", Modifier.fillMaxWidth(), style = TextStyle(fontFamily = MapsTypography.family, color = ChromeGlass.gray, fontSize = 11.sp, textAlign = TextAlign.Center))
+        BasicText("© OpenStreetMap and other data providers", Modifier.fillMaxWidth(), style = TextStyle(fontFamily = MapsTypography.family, color = ChromeGlass.gray, fontSize = 11.sp, textAlign = TextAlign.Center))
         }
         },
     ) { measurables, constraints ->

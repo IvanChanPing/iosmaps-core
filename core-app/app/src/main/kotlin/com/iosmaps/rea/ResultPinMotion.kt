@@ -30,7 +30,7 @@ import kotlin.math.roundToInt
  * md::IconLabelPart::layoutForDisplay 0x1b67ee67c. See poseIn / poseOut. It replaces a trace of Apple's website.
  * Contract: map calls are main-thread only; one worker prepares bitmap pixels. Identity retains unchanged pins.
  * Generations guard animations/publication; close removes the pending frame callback and stops the pixel worker.
- * Removed pins lose their tag/title immediately, fade for 200 ms, then remove only if still unwanted.
+ * Removed pins lose their tag/title immediately, leave as on iOS (see leave), then remove only if still unwanted.
  * Fixed-time curves, never a physics animation. Verification: compiled in CI; not seen on a phone.
  */
 internal class ResultPinMotion(private val map: GoogleMap, private val density: Float, private val res: android.content.res.Resources) {
@@ -44,6 +44,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         var time = 0f   // seconds into the balloon's entrance
         var from = 0f   // size of the icon it grows out of, relative to the balloon; 0 = no icon there (dropped pin)
         var tilt = 0f   // degrees
+        var turn = 0f   // degrees it leans right now
+        var size = 1f   // of a small badge that is going away
     }
     /** The other pieces of a selected balloon: tail + picture, dot on the place, name, and the small badge it grew out of. */
     private class Parts(val front: Marker, val dot: Marker, val label: Marker?, var old: Marker?) {
@@ -108,15 +110,15 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                 val (id, entry) = retiring.next()
                 count++
             if (id !in wanted && !entry.retiring) {
-                // Purpose/Contract: replacement/removal is immediate for a mark, so two marked pins never coexist.
+                // Purpose/Contract: replacing a mark is immediate, so two marked pins never coexist; without a new one it leaves like every pin.
                 // Invocation: same reconciliation as results; Visual: one red mark. Verification: source/PSI.
-                if (isMarkedId(id)) { stop(entry); entries.remove(id); drop(entry); entry.marker.remove(); continue }
+                if (isMarkedId(id) && wanted.keys.any(::isMarkedId)) { stop(entry); entries.remove(id); drop(entry); entry.marker.remove(); continue }
                 entry.retiring = true
+                val hasIcon = (entry.marker.tag as? PlaceResult)?.poiType != null
                 entry.marker.hideInfoWindow(); entry.marker.tag = null; entry.marker.title = null
                 entry.parts?.all?.forEach { it.tag = null }
                 if (entry.small) entry.parts?.old?.icon?.let { settleSmall(entry, it) }
-                val alpha = entry.marker.alpha
-                animate(entry, FADE_MS, { p -> if (entry.small) entry.marker.alpha = alpha * (1f - p) else poseIn(entry, entry.time, 1f - p) }) {
+                leave(entry, hasIcon) {
                     if (entry.retiring && entries[id] === entry && id !in wantedIds) {
                         entries.remove(id); drop(entry); entry.marker.remove()
                     }
@@ -135,8 +137,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                 if (!old.retiring && old.small != wantSmall) { if (wantSmall) toSmall(old, place, badgeDp) else grow(old) }
                 if (old.retiring && old.small) {
                     old.retiring = false
-                    val alpha = old.marker.alpha
-                    animate(old, FADE_MS, { p -> old.marker.alpha = alpha + (1f - alpha) * p })
+                    val alpha = old.marker.alpha; val size = old.size
+                    animate(old, FADE_MS, { p -> old.size = size + (1f - size) * p; old.marker.pose(old.size, 0f, 0f, alpha + (1f - alpha) * p) })
                 } else if (old.retiring) {
                     old.retiring = false
                     if (old.parts == null) grow(old) else whenInSight(old) { play(old, old.time, 0f) }   // null: it left before its pictures were drawn
@@ -246,6 +248,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val swing = (t - 0.2f) / 1.5f
         val turn = if (swing <= 0f || swing >= 1f) 0f
             else entry.tilt * Math.pow(2.0, -6.0 * swing).toFloat() * kotlin.math.sin(4.0 * Math.PI * swing).toFloat()
+        entry.turn = turn
         entry.marker.pose(scale, shift, turn, quadOut(t / 0.1f) * fade)
         parts.front.pose(scale, shift, turn, quadOut((t - 0.2f) / 0.1f) * fade)
         parts.dot.pose(over((t - 0.3f) / 0.2f), 0f, 0f, if (t > 0.3f) fade else 0f)
@@ -263,11 +266,36 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val scale = 1f + (entry.from - 1f) * size
         val shift = -(height - scale) * art.centre * density
         val swap = quadOut((t - 0.2f) / 0.1f)
-        entry.marker.pose(scale, shift, 0f, 1f - swap)
-        parts.front.pose(scale, shift, 0f, 1f - quadOut(t / 0.1f))
+        val turn = entry.turn * (1f - quadOut(t / 0.1f))   // OURS: closed while it still swings, it straightens up first
+        entry.marker.pose(scale, shift, turn, 1f - swap)
+        parts.front.pose(scale, shift, turn, 1f - quadOut(t / 0.1f))
         parts.dot.pose(1f, 0f, 0f, 1f - quadOut(t / 0.1f))
         parts.label?.pose(1f, 0f, 0f, 1f - quadOut(t / 0.3f))
         parts.old?.pose(1f / entry.from + (1f - 1f / entry.from) * size, -height * art.centre * density, 0f, swap)
+    }
+
+    /** A pin goes away (card closed, search cleared). iOS 26 (24B156): deselecting keeps the label and turns the balloon back into the place's own icon
+     * (Label::setSelected 0x1b6b3ae98, setupBalloonAnimation "out"), 0.4 s = poseOut; the map draws that icon itself, so the balloon only shrinks onto
+     * it. A label with nothing to turn into (cross fade type 8 in AnimatedCrossFadeLabelPart 0x1b6afeec8) shrinks and fades within 0.2 s: "out" of
+     * types 16 (icon) and 15 (text). INFERRED: which places have an icon = Apple gave a POI type. A balloon that is still growing fades as it is. */
+    private fun leave(entry: Entry, hasIcon: Boolean, end: () -> Unit) {
+        val art = entry.art; val parts = entry.parts; val alpha = entry.marker.alpha
+        DiagLog.post("pin leaves small=${entry.small} icon=$hasIcon t=${entry.time}")
+        when {
+            entry.small || art == null || parts == null -> animate(entry, FADE_MS, { p ->
+                entry.size = 1f - quadOut(p); entry.marker.pose(entry.size, 0f, 0f, alpha * entry.size) }, end)
+            entry.time < 0.5f -> animate(entry, FADE_MS, { p -> poseIn(entry, entry.time, 1f - p) }, end)
+            hasIcon -> {
+                parts.old?.let { it.tag = null; it.remove() }; parts.old = null
+                entry.from = IOS_POI_CIRCLE_PT / art.ring
+                animate(entry, 400L, { p -> poseOut(entry, p * 0.4f) }, end)
+            }
+            else -> animate(entry, FADE_MS, { p ->
+                val left = 1f - quadOut(p)
+                entry.marker.pose(left, 0f, entry.turn, left); parts.front.pose(left, 0f, entry.turn, left)
+                parts.dot.pose(left, 0f, 0f, left); parts.label?.pose(1f, 0f, 0f, left)
+            }, end)
+        }
     }
 
     /** iOS EaseOvershootOut 0x1b71bfa78: bezier (0.47, 0.86, 0.39, 1.28). */
