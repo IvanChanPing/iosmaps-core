@@ -172,7 +172,8 @@ void colorOf(std::uint32_t argb, float out[4]) {
 }
 }  // namespace
 
-struct VkRenderer::Live { const GpuTile* tile;const DrawItem* item;VkRect2D scissor;const std::vector<DrawBatch>* batches;const DrawCullingGrid* visibility;float step,part; };   // step, part: scene.hpp lookAt
+struct VkRenderer::Live { GpuTile* tile;const DrawItem* item;VkRect2D scissor;const std::vector<DrawBatch>* batches;const DrawCullingGrid* visibility;float step,part;
+    std::shared_ptr<const PreparedBatches> prepared;int styleKey,fadeStyleKey;double styleAt;bool held; };   // step, part: scene.hpp lookAt
 VkRenderer::VkRenderer(ANativeWindow*window,FadeTotals& fades):window_(window),fades_(fades){}
 
 // Purpose: retire the render session. Invocation: render-owner destruction.
@@ -1499,6 +1500,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Each item uses its tile's batches for this style zoom, or the nearest style zoom it has (restyle still on its way):
         // a tile never disappears because its colours for the new zoom are not computed yet.
         auto& live=live_;live.clear();live.reserve(paintItems_.size());
+        const bool geometryFading = tileFades_.active() > 0;
         std::uint32_t frameStyles = 0;   // style zooms base/road tiles drew this frame (per-second consistency line)
         // Target the camera's style on every tile, using the nearest prepared style only
         // while that tile catches up. A cache majority can vote roads out of existence
@@ -1556,26 +1558,38 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 return pick;
             };
             auto pick = nearest(frameZoom);
+            // Tile replacement already fades the old picture into the new one. Independently changing the old geometry's style during that
+            // fade produces a third picture (road edges flash dark). Keep its last presented look; incoming pieces fade to the target look once.
+            // Widths still follow the camera. Ordinary style-only changes keep their existing clock. Verify with the real-tile zoom replay.
+            const bool outgoing = item.leaving || (item.id.layer == 2 && !layerFades_[0].present) || (item.id.layer == 3 && !layerFades_[1].present);
+            const bool held = outgoing && it->second.shownStyle;
+            // A reversal can return an already opaque old tile; keep its target look instead of taking the other clock's intermediate colour.
+            const bool returning = geometryFading && it->second.shownStyleAt == frameZoom % kLookKeys;
+            const bool coordinated = !outgoing && (item.opacity < 1 || returning || (it->second.fadeStyleKey == frameZoom && styleBusy_));
+            auto prepared = held ? it->second.shownStyle : pick->second;
+            int pickedKey = held ? it->second.shownStyleKey : pick->first;
+            const double itemStyleAt = held ? it->second.shownStyleAt : coordinated ? frameZoom % kLookKeys : styleAt_;
             // Navigation changes the street detail only (styleMesh), the transit look the whole map except traffic, train lines and house numbers.
             const bool transitLook = frameZoom / kLookKeys == kLookTransit || lookFrom_ == kLookTransit;
             const bool oneLook = item.id.layer >= 7 || (item.id.layer != 2 && !transitLook);
-            const bool hasLook = oneLook || pick->first / kLookKeys == frameZoom / kLookKeys;
+            const bool hasLook = oneLook || pickedKey / kLookKeys == frameZoom / kLookKeys;
             lookMissing = lookMissing || !hasLook;
-            const std::vector<DrawBatch>* batches = &pick->second->batches;
+            const std::vector<DrawBatch>* batches = &prepared->batches;
             if (lookFrom_ >= 0 && !oneLook) {
                 const auto before = nearest(lookFrom_ * kLookKeys + frameZoom % kLookKeys);
-                if (before->first / kLookKeys == lookFrom_ && before != pick) {
-                    if (lookMix_ <= 0 || !hasLook) { pick = before; batches = &pick->second->batches; }
-                    else if (lookMix_ < 1) { auto& m = mixed_[mixedCount++]; mixBatches(before->second->batches, pick->second->batches, lookMix_, m); if (item.id.layer != 3 || m.size() == batches->size()) batches = &m; }   // buildings are picked by their number in the list
+                if (before->first / kLookKeys == lookFrom_ && before->second != prepared) {
+                    if (lookMix_ <= 0 || !hasLook) { prepared = before->second; pickedKey = before->first; batches = &prepared->batches; }
+                    else if (lookMix_ < 1) { auto& m = mixed_[mixedCount++]; mixBatches(before->second->batches, prepared->batches, lookMix_, m); if (item.id.layer != 3 || m.size() == batches->size()) batches = &m; }   // buildings are picked by their number in the list
                 }
             }
             it->second.lastFrame = frameNumber_; it->second.lastUsed = clock_.now;
-            if (item.id.layer <= 1 && pick->first >= 0 && pick->first < 32) frameStyles |= 1u << pick->first;
-            if (item.id.layer == 6 && pick->second->batches.empty() && emptyRoadDraws_++ == 0) {
-                emptyRoadKey_ = item.id.key; emptyRoadPicked_ = pick->first; emptyRoadFrame_ = frameZoom;
+            if (item.id.layer <= 1 && pickedKey >= 0 && pickedKey < 32) frameStyles |= 1u << pickedKey;
+            if (item.id.layer == 6 && prepared->batches.empty() && emptyRoadDraws_++ == 0) {
+                emptyRoadKey_ = item.id.key; emptyRoadPicked_ = pickedKey; emptyRoadFrame_ = frameZoom;
             }
-            const int listZoom = pick->first % kLookKeys;
-            live.push_back({&it->second, &item, sc, batches, &pick->second->visibility, float(std::clamp(styleAt_ - listZoom, -1.0, 1.0)), float(std::clamp(exactZoom - listZoom, 0.0, 1.0))});
+            const int listZoom = pickedKey % kLookKeys;
+            live.push_back({&it->second, &item, sc, batches, &prepared->visibility, float(std::clamp(itemStyleAt - listZoom, -1.0, 1.0)), float(std::clamp(exactZoom - listZoom, 0.0, 1.0)),
+                            prepared, pickedKey, coordinated ? frameZoom : -1, itemStyleAt, held});
             ++stats.tiles;
         }
         lookReady_ = !lookMissing;
@@ -2437,6 +2451,11 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     }
     // First-visible label cost receipts are emitted only after the actual successful presentation.
     labels_->presented();tileFades_.presented();
+    // Commit style history only after successful presentation, alongside TileFades. Retry/recreate/failed frames never become the old picture.
+    for (const auto& l : live_) if (!l.held) {
+        l.tile->shownStyle = l.prepared; l.tile->shownStyleKey = l.styleKey;
+        l.tile->shownStyleAt = l.styleAt; l.tile->fadeStyleKey = l.fadeStyleKey;
+    }
     const auto activeFades=tileFades_.active()+labels_->activeCount();fades_.peak=std::max(fades_.peak,std::uint64_t(activeFades));
     if(completedTiles)diag::log("tile shown count=%zu fadeMs=500",completedTiles);
     const bool countersChanged=fades_.shows!=loggedFades_.shows||fades_.hides!=loggedFades_.hides||fades_.tiles!=loggedFades_.tiles||
