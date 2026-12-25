@@ -224,7 +224,7 @@ jobs:
 
       - name: Keep it as a hidden draft
         timeout-minutes: 2
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/lag30-20261225')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
