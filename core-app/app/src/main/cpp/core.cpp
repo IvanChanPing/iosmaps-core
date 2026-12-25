@@ -269,6 +269,7 @@ struct MarkLineState { std::vector<double> latLon; float width = 0; std::uint32_
 float markMinZoom = 15, markLiftPx = 0;
 std::vector<GlassPiece> glassPieces; float glassSaturation = 1;   // under mutex: what setGlass last asked for
 LocationPuck puck;                                       // under mutex: the location dot (setUserLocation / setUserHeading / hideUser)
+std::atomic<int> maxPictures{0};   // pictures a second at most, 0 = as many as the display shows (MapSurface: battery saver)
 Clock::time_point glideDue = Clock::time_point::max();   // under mutex: when a slow camera move has shifted the picture (Camera::restS)
 Clock::time_point puckDue = Clock::time_point::max();    // under mutex: when its picture changes by itself (pulse, glide, fades)
 double steadyS() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
@@ -2525,6 +2526,7 @@ void renderLoop() {
     Thermal thermal;
     double lastCpuSeconds = processCpuSeconds();
     auto lastCpuAt = Clock::now();
+    Clock::time_point pictureDue{};   // with maxPictures: not before this
     std::map<int, double> threadLast;
     auto lastThreadAt = Clock::now();
     threadCpu(threadLast, 0);   // establish a counter baseline without reporting an invented first interval
@@ -2553,6 +2555,16 @@ void renderLoop() {
                               lastPending, touching.load() ? 1 : 0);
                 if (Clock::now() >= trafficDue) { trafficDue = Clock::time_point::max(); dirty = true; }   // plan a frame: it asks for new speeds
                 continue;
+            }
+            // Battery saver on a display that still runs faster than 60 Hz (owner 2026-12-25 "60 FPS max wit bat sav on"). The next moment counts from
+            // the last one, not from now, so a 90 Hz display shows 60 on average and not 45. Surface changes do not wait.
+            if (const int most = maxPictures.load(); most > 0 && resumed && currentWindow) {
+                const auto urgent = [&] { return pendingWindow || resized || goneRequested || trimRequest > 0 || !resumed; };
+                if (!changed.wait_until(l, pictureDue, urgent)) {
+                    const auto gap = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / most));
+                    const auto now = Clock::now();
+                    pictureDue = pictureDue + gap > now ? pictureDue + gap : now + gap;
+                } else if (!resumed) continue;
             }
             newWindow = pendingWindow; pendingWindow = nullptr;
             // Handed over in the same locked step: at every moment the window this thread may use is currentWindow, so
@@ -4785,6 +4797,9 @@ void setMarkingsVisible(bool visible) {
     {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
     diag::log("map markings visible=%d",visible?1:0);
     changed.notify_all();
+}
+void setMaxPictures(int perSecond) {
+    if (maxPictures.exchange(perSecond) != perSecond) diag::log("map pictures a second at most=%d", perSecond);
 }
 void setTraffic(bool on) {
     if (trafficOn.exchange(on) == on) return;

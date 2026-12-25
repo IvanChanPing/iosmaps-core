@@ -117,6 +117,8 @@ object NativeCore {
     external fun userLocationLost()
     /** Map Modes > Traffic: Apple's live speeds as coloured lines on the roads (not in Satellite). */
     external fun setTraffic(on: Boolean)
+    /** At most this many map pictures a second; 0 = as many as the display shows. */
+    external fun setMaxPictures(perSecond: Int)
     /** Map Modes > Transit: Apple's train and bus lines, side by side in their own colours. */
     external fun setTransit(on: Boolean)
     /** Flyover (item 13c-S2, FlyoverLoader background threads only). Waits up to 1 s for a plan other than [lastId];

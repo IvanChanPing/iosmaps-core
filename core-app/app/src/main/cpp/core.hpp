@@ -74,6 +74,7 @@ void setOblique(bool enabled);
 // Satellite map mode (Apple style-7 imagery only, iOS mode 3): no vector map, labels or ground while on.
 void setSatellite(bool enabled);
 // Traffic switch: Apple's live speeds as coloured lines on the roads, new every 2 minutes while visible.
+void setMaxPictures(int perSecond);       // 0 = as many as the display shows
 void setTraffic(bool on);
 void setTransit(bool on);   // Map Modes > Transit: train and bus lines
 // Flyover (item 13c-S2) loader boundary, FlyoverLoader.kt background threads only:

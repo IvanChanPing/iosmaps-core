@@ -215,6 +215,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_userLocationL
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setTransit(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setTransit(on == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setMaxPictures(JNIEnv*, jobject, jint perSecond) {
+    iosmaps::core::setMaxPictures(perSecond);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setTraffic(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setTraffic(on == JNI_TRUE);
 }

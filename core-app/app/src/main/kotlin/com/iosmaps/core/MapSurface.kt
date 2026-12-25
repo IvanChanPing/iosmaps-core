@@ -63,6 +63,9 @@ internal class MapSurface(context: Context,private val firstMapReady: () -> Unit
         frameReady = false
         observer = viewTreeObserver.also { it.addOnPreDrawListener(beforeWindowDraw) }
         displays.registerDisplayListener(displayChanged, null)
+        saver = power.isPowerSaveMode
+        context.registerReceiver(saverChanged, android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+        saveWindow()
         current = java.lang.ref.WeakReference(this)
     }
 
@@ -70,6 +73,9 @@ internal class MapSurface(context: Context,private val firstMapReady: () -> Unit
         ++generation
         frameReady = false
         displays.unregisterDisplayListener(displayChanged)
+        context.unregisterReceiver(saverChanged)
+        saver = false
+        saveWindow()
         observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(beforeWindowDraw)
         observer = null
         super.onDetachedFromWindow()
@@ -84,14 +90,35 @@ internal class MapSurface(context: Context,private val firstMapReady: () -> Unit
 
     // Pictures a second (owner 2026-12-24 "90 hz shoul be max", then "allow variabl fps"): up to 90 from the touch until the map stands still
     // again, otherwise the phone chooses (OnePlus: 60) and a still map draws nothing. A display that runs faster than 90 is asked for 90.
+    // Battery saver on (owner 2026-12-25 "60 FPS max wit bat sav on"): 60 for the whole app. Android itself mostly holds the display at 60 then;
+    // where it does not, the window asks for 60 and the map draws no more than 60 (core.cpp maxPictures).
     private var asked = 0f
+    private var saver = false
+    private val power = context.getSystemService(android.os.PowerManager::class.java)
+    private val saverChanged = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: android.content.Intent) {
+            saver = power.isPowerSaveMode
+            NativeCore.log("battery saver on=$saver")
+            saveWindow()
+            chooseRate()
+        }
+    }
+    /** The window's own wish: the display's 60 Hz while battery saver is on, else none (0, as Android sets it). */
+    private fun saveWindow() {
+        var c: Context? = context
+        while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
+        val window = (c as? android.app.Activity)?.window ?: return
+        val want = if (saver) display?.supportedModes?.map { it.refreshRate }?.firstOrNull { it in 59f..61f } ?: 0f else 0f
+        if (window.attributes.preferredRefreshRate != want) window.attributes = window.attributes.apply { preferredRefreshRate = want }
+    }
     private var handMoves = false
     private var fastDisplay = false
     private fun chooseRate() {
         val rate = display?.refreshRate ?: return
+        NativeCore.setMaxPictures(if (saver && rate > 61f) 60 else 0)
         val surface = holder.surface
         if (rate > 91f) fastDisplay = true
-        val want = if (handMoves || fastDisplay) 90f else 0f   // 0 = no wish
+        val want = if (saver) 60f else if (handMoves || fastDisplay) 90f else 0f   // 0 = no wish
         if (want == asked || !surface.isValid) return
         asked = want
         surface.setFrameRate(want, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
