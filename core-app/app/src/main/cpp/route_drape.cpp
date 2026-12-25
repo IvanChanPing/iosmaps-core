@@ -25,14 +25,14 @@ DrapedLine drapeLine(const std::vector<double>& latLon, const std::vector<float>
     const std::size_t capacity = 3 * n + kMaxExtra;
     std::vector<double> points(3 * capacity);
     const std::size_t count = drape_points(latLon.data(), n, area, kSpacingM, kMaxExtra, points.data(), capacity);
-    std::vector<float> metres(count);
+    const bool own = route.size() == n;
+    std::vector<float> metres(count, NAN);
     out.latLon.resize(2 * count); out.metres.resize(count);
     for (std::size_t i = 0; i < count; ++i) {
         const double lat = points[3 * i], lon = points[3 * i + 1];
         out.latLon[2 * i] = lat; out.latLon[2 * i + 1] = lon;
-        metres[i] = lat >= area[0] && lat <= area[2] && lon >= area[1] && lon <= area[3] ? ground(lat, lon) : NAN;
+        if (!own) metres[i] = lat >= area[0] && lat <= area[2] && lon >= area[1] && lon <= area[3] ? ground(lat, lon) : NAN;
     }
-    const bool own = route.size() == n;
     drape_heights(points.data(), count, own ? route.data() : nullptr, own ? n : 0, metres.data(), out.metres.data());
     return out;
 }

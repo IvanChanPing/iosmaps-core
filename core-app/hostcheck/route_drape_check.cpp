@@ -1,5 +1,5 @@
 // route_drape_check.cpp — host check: a route line and the car on hilly raised ground must not be hidden by that ground (owner 2026-12-23
-// "route line is under the map"), must follow its height, stay up on a bridge, and still be hidden by something 12 m tall in front.
+// "route line is under the map"), must follow its height, stay on its road over another road, and still be hidden by something 12 m tall in front.
 // Uses the app's own code: the Rust rules through route_drape.cpp and the camera / depth maths of globe.cpp. The ground's true depth at a
 // pixel is found by walking that pixel's ray to the hilly surface. The depth of a stroke edge is computed as marks_gpu.cpp does.
 // Build: see .github/workflows/build.yml.
@@ -49,14 +49,17 @@ int main() {
     const double area[4] = {latAt(-3000), lonAt(-3000), latAt(3000), lonAt(3000)};
     const auto ground = [](double la, double lo) { return float(hill((lo - kLon) * kPerLat * std::cos(kLat * kRad), (la - kLat) * kPerLat)); };
 
-    // Route points 60 m apart like Apple's walking routes (driving: about 25 m, saved replies 2026-12-23), heights only there: the line must take the hills between them.
+    // Route points about 25 m apart like Apple's driving routes (saved replies 2026-12-23), at the height of the road.
     std::vector<double> route;
     std::vector<float> own;
-    for (int n = -600; n <= 1500; n += 60) { route.insert(route.end(), {latAt(n), lonAt(n * 0.3)}); own.push_back(float(hill(n * 0.3, n))); }
+    for (int n = -600; n <= 1500; n += 24) { route.insert(route.end(), {latAt(n), lonAt(n * 0.3)}); own.push_back(float(hill(n * 0.3, n))); }
     const auto line = drapeLine(route, own, area, ground);
     double off = 0;
     for (std::size_t i = 0; i < line.metres.size(); ++i) off = std::max(off, double(std::fabs(line.metres[i] - ground(line.latLon[2 * i], line.latLon[2 * i + 1]))));
-    need(line.metres.size() > 200 && off < 0.01, "line does not follow the hills");
+    need(line.metres.size() > 200 && off < 0.2, "line does not follow the hills");
+    // For 30 m the raster shows a road 5 m lower that runs under this one: the line must not sink towards it (owner 2026-12-25).
+    const auto over = drapeLine(route, own, area, [&](double la, double lo) { const double n = (la - kLat) * kPerLat; return ground(la, lo) - (n > 100 && n < 130 ? 5 : 0); });
+    need(over.metres == line.metres, "line sinks where it crosses over another road");
     // The same road on a bridge above the hills: the line and the car stay on it.
     const auto bridge = drapeLine(route, std::vector<float>(own.size(), 40.f), area, ground);
     need(std::all_of(bridge.metres.begin(), bridge.metres.end(), [](float m) { return m == 40; }), "bridge height lost");

@@ -17,7 +17,7 @@ import android.location.LocationRequest
 import android.os.IBinder
 import android.text.format.DateFormat
 import com.iosmaps.core.MainActivity
-import com.iosmaps.rea.DiagLog
+import com.iosmaps.core.NativeCore
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
@@ -34,7 +34,7 @@ import kotlin.math.roundToLong
  * GPS: fused provider (GPS + Wi-Fi + cell, high accuracy, 1 s, 0 m) when precise location is granted — GPS alone gave no
  *   fix at all in 5-43 s on the phone (test app imelog 2026-12-06); else network. A cached fix < 30 s old starts the route
  *   request at once. Approximate-only permission -> NavTrip.setPrecise(false) (iOS "Precise Location: Off").
- * Started by NavTrip.start / retry, stopped when the C++ state says the trip ended. Logging: DiagLog "iosnav service ...".
+ * Started by NavTrip.start / retry, stopped when the C++ state says the trip ended. Logging: core log "iosnav service ...".
  * Status: compile-only on CI; phone UNVERIFIED.
  */
 class NavService : Service() {
@@ -56,8 +56,8 @@ class NavService : Service() {
     private var callbacks = 0L
     private val gps = object : LocationListener {   // all four overridden: below Android 11 they are abstract (B01)
         override fun onLocationChanged(l: Location) { onGps(l, "callback") }
-        override fun onProviderEnabled(p: String) { DiagLog.post("iosnav service provider $p on") }
-        override fun onProviderDisabled(p: String) { DiagLog.post("iosnav service provider $p off"); NavTrip.serviceFailed("Location Services Is Off") }
+        override fun onProviderEnabled(p: String) { NativeCore.log("iosnav service provider $p on") }
+        override fun onProviderDisabled(p: String) { NativeCore.log("iosnav service provider $p off"); NavTrip.serviceFailed("Location Services Is Off") }
         @Deprecated("Deprecated in Java") override fun onStatusChanged(p: String?, status: Int, extras: android.os.Bundle?) {}
     }
 
@@ -75,26 +75,25 @@ class NavService : Service() {
         try {
             startForeground(NOTIFICATION_ID, build("Directions", "Locating"), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         } catch (e: RuntimeException) {   // e.g. location permission missing -> Android refuses a location foreground service
-            DiagLog.post("iosnav service startForeground failed ${e.javaClass.simpleName}: ${e.message}")
+            NativeCore.log("iosnav service startForeground failed ${e.javaClass.simpleName}: ${e.message}")
             NavTrip.serviceFailed("Navigation could not start in the background (${e.javaClass.simpleName}).")
             stopSelf()
             return START_NOT_STICKY
         }
-        val s = NavTrip.state.value
-        if (s != null && s.ended) {   // restarted without a live trip (process death): MainActivity offers Resume Route
-            DiagLog.post("iosnav service started without a trip -> stop")
+        if (!NavTrip.wantsService) {   // no trip any more: MainActivity offers Resume Route. (Until 2026-12-25 this looked at the last trip's state: GO after an ended trip could stop its own GPS.)
+            NativeCore.log("iosnav service started without a trip -> stop")
             stopSelf()
             return START_NOT_STICKY
         }
         if (!running) { running = true; instance = this; startGps() }
-        DiagLog.post("iosnav service started startId=$startId")
+        NativeCore.log("iosnav service started startId=$startId")
         return START_NOT_STICKY
     }
 
     private fun startGps() {
         val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        DiagLog.post("iosnav service permissions fine=$fine coarse=$coarse")
+        NativeCore.log("iosnav service permissions fine=$fine coarse=$coarse")
         NavTrip.setPrecise(fine)
         if (!fine && !coarse) { NavTrip.serviceFailed("Location permission is off"); return }
         val m = getSystemService(LocationManager::class.java); lm = m
@@ -102,7 +101,7 @@ class NavService : Service() {
         val provider = if (fused) LocationManager.FUSED_PROVIDER else if (fine) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
         try {
             if (!m.isProviderEnabled(provider)) {
-                DiagLog.post("iosnav service provider $provider is OFF (Location Services off?)")
+                NativeCore.log("iosnav service provider $provider is OFF (Location Services off?)")
                 NavTrip.serviceFailed("Location Services Is Off")
             }
             m.requestLocationUpdates(provider, LocationRequest.Builder(1000L).setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
@@ -113,16 +112,16 @@ class NavService : Service() {
                 if (g != null && (last == null || g.elapsedRealtimeNanos > last.elapsedRealtimeNanos)) last = g
             }
             val wallAgeMs = if (last != null) System.currentTimeMillis() - last.time else -1
-            DiagLog.post("iosnav service gps on provider=$provider cache=${last != null} wallAgeMs=$wallAgeMs")
+            NativeCore.log("iosnav service gps on provider=$provider cache=${last != null} wallAgeMs=$wallAgeMs")
             if (last != null && wallAgeMs < 30_000) onGps(last, "cache")
         } catch (e: SecurityException) {
-            DiagLog.post("iosnav service gps refused ${e.message}")
+            NativeCore.log("iosnav service gps refused ${e.message}")
             NavTrip.serviceFailed("Location permission is off")
         }
     }
 
     private fun onGps(l: Location, source: String) {
-        if (source == "callback" && ++callbacks <= 4) DiagLog.post("iosnav service fix source=$source n=$callbacks")
+        if (source == "callback" && ++callbacks <= 4) NativeCore.log("iosnav service fix source=$source n=$callbacks")
         NavTrip.onLocation(l)
     }
 
@@ -154,7 +153,7 @@ class NavService : Service() {
         running = false
         if (instance === this) instance = null
         lm?.removeUpdates(gps)
-        DiagLog.post("iosnav service destroyed callbacks=$callbacks")
+        NativeCore.log("iosnav service destroyed callbacks=$callbacks")
         super.onDestroy()
     }
 

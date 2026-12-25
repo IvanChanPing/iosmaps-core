@@ -3585,8 +3585,8 @@ void renderLoop() {
                 const RouteArrows* arrows = arrowsAt != arrowSnap.end() && item.to == 1 ? &arrowsAt->second : nullptr;
                 // Allow the round cap and antialias fringe to finish outside the viewport.
                 const float margin = arrows ? 3 * arrows->width + 10 * arrows->point : o.halfWidth + 2.f;   // the end of an arrow that begins off screen
-                // Terrain on (G > 0, last frame's): the line follows the raised map between its points too, hills and bridges
-                // (route_drape.hpp; owner 2026-12-23). The 3D-button view projects each point at height * G with its own depth
+                // Terrain on (G > 0, last frame's): the line runs at the height Apple gives the route, over and under other roads
+                // (route_drape.hpp). The 3D-button view projects each point at height * G with its own depth
                 // for the depth pass; the flat 3D view lifts it on screen like map.vert (metres * G * px per metre * sin 45).
                 // Lines without Apple point heights (Google routes, other overlays) lie on the ground (iOS DrapingLogic).
                 DrapedLine d;
@@ -4597,6 +4597,21 @@ void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::u
         }
         if (known == 0) ln.heights.clear();
         else {
+            // A line cut at the car (or at the end of the driven part) has a point of its own between two route points: the height of the road there.
+            const auto cutEnd = [&](std::size_t end, std::size_t next, int step) {   // next: the first point of the line that is one of the route's
+                const std::pair<double, double> k{ln.latLon[2 * next], ln.latLon[2 * next + 1]};
+                for (auto r = routeHeightRoutes.rbegin(); r != routeHeightRoutes.rend(); ++r) {
+                    const auto at = std::find(r->begin(), r->end(), k);
+                    if (at == r->end() || (step < 0 ? at == r->begin() : at + 1 == r->end())) continue;
+                    const auto& o = *(at + step);
+                    const auto h = routeHeightAt.find(o);
+                    if (h == routeHeightAt.end()) continue;
+                    ln.heights[end] = route_height_between(o.first, o.second, h->second.first, k.first, k.second, ln.heights[next], ln.latLon[2 * end], ln.latLon[2 * end + 1]);
+                    return;
+                }
+            };
+            if (n > 1 && std::isnan(ln.heights[0]) && !std::isnan(ln.heights[1])) cutEnd(0, 1, -1);
+            if (n > 1 && std::isnan(ln.heights[n - 1]) && !std::isnan(ln.heights[n - 2])) cutEnd(n - 1, n - 2, 1);
             std::size_t prev = n;
             for (std::size_t i = 0; i < n; ++i) {
                 if (std::isnan(ln.heights[i])) continue;

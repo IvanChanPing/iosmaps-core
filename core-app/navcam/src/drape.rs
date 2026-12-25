@@ -1,19 +1,12 @@
 //! drape: puts a route line on the raised map (owner 2026-12-23: "not pinned to map height changes though", "if you go over a bridge or
 //! up a hill the line would have to change with it"). Called every frame through app/src/main/cpp/route_drape.cpp.
 //!
-//! A route only has heights at its own points. add_points() adds points every few metres inside the loaded map; heights() then gives
-//! every point its height from two sources in the same datum (metres above sea level): the map's ground there, and the route's own height
-//! (straight between its points):
-//!  - within NEAR of each other: the ground, so the line follows every rise the map draws;
-//!  - route well above the ground: the route's height (bridge, flyover);
-//!  - route well below: the route's height only if one of its own points says so too (tunnel); otherwise it is a hill between two points
-//!    and the line goes over it;
-//!  - in between the two blend, so the line never jumps. Ground not loaded (NaN): the route's height.
-
-const NEAR: f64 = 3.0;
-
-/// 0 while route and ground agree (within NEAR), 1 from twice that on.
-fn apart(metres: f64) -> f64 { ((metres - NEAR) / NEAR).clamp(0.0, 1.0) }
+//! A route only has heights at its own points. add_points() adds points every few metres inside the loaded map; heights() then gives every
+//! point its height: straight between the route's own points, as iOS does (RouteElevationSource::shouldDrapeOnTerrain = 0). The ground is
+//! only for lines without heights. Until 2026-12-25 route and ground were mixed while less than 6 m apart; the ground raster does not know
+//! bridges, so at every overpass the line sank up to 3 m under the road (owner: "at points where it would go over a road that was over
+//! another road"). Checked with Apple's data (tools-notes/bridges/routedeck.py): the route's height is within 0.3 m of the drawn street,
+//! the raster up to 7.5 m off.
 
 /// Points of `line` (lat, lon pairs) with extra ones about every `spacing` metres where a segment touches `area` (south, west, north,
 /// east). Each result is (lat, lon, position): position 3.25 = a quarter of the way from route point 3 to 4.
@@ -52,22 +45,20 @@ fn heights(points: &[[f64; 3]], route: &[f32], ground: &[f32], out: &mut [f32]) 
         for (o, g) in out.iter_mut().zip(ground) { if g.is_finite() { last = *g; } *o = last; }
         return;
     }
-    // How far each route point is below the ground there (tunnel); unknown ground counts as "could be".
-    let mut below = vec![1.0f64; route.len()];
-    for (p, g) in points.iter().zip(ground) {
-        let i = p[2] as usize;
-        if p[2].fract() == 0.0 && i < route.len() && g.is_finite() { below[i] = apart((*g - route[i]) as f64); }
-    }
-    for ((o, p), g) in out.iter_mut().zip(points).zip(ground) {
+    for (o, p) in out.iter_mut().zip(points) {
         let i = (p[2] as usize).min(route.len() - 1);
         let j = (i + 1).min(route.len() - 1);
-        let own = route[i] as f64 + (route[j] as f64 - route[i] as f64) * p[2].fract();
-        if !g.is_finite() { *o = own as f32; continue; }
-        let gap = own - *g as f64;
-        let end = if p[2].fract() == 0.0 { below[i] } else { below[i].max(below[j]) };
-        let keep = if gap >= 0.0 { apart(gap) } else { apart(-gap).min(end) };
-        *o = (*g as f64 + gap * keep) as f32;
+        *o = (route[i] as f64 + (route[j] as f64 - route[i] as f64) * p[2].fract()) as f32;
     }
+}
+
+/// Height at `at` (lat, lon) between two neighbouring route points (lat, lon, metres): the line is cut where the car is, between them.
+fn between(a: [f64; 3], b: [f64; 3], at: [f64; 2]) -> f64 {
+    let east = a[0].to_radians().cos();
+    let (n, e) = (b[0] - a[0], (b[1] - a[1]) * east);
+    let long = n * n + e * e;
+    let t = if long > 0.0 { (((at[0] - a[0]) * n + (at[1] - a[1]) * east * e) / long).clamp(0.0, 1.0) } else { 0.0 };
+    a[2] + (b[2] - a[2]) * t
 }
 
 unsafe fn list<'a, T>(p: *const T, n: usize) -> &'a [T] { if p.is_null() || n == 0 { &[] } else { std::slice::from_raw_parts(p, n) } }
@@ -84,6 +75,11 @@ pub unsafe extern "C" fn drape_points(line: *const f64, points: usize, area: *co
     if found.len() > capacity { return 0; }
     std::ptr::copy_nonoverlapping(found.as_ptr() as *const f64, out, 3 * found.len());
     found.len()
+}
+
+#[no_mangle]
+pub extern "C" fn route_height_between(a_lat: f64, a_lon: f64, a_metres: f64, b_lat: f64, b_lon: f64, b_metres: f64, lat: f64, lon: f64) -> f32 {
+    between([a_lat, a_lon, a_metres], [b_lat, b_lon, b_metres], [lat, lon]) as f32
 }
 
 /// # Safety
@@ -112,19 +108,23 @@ mod tests {
         p.iter().zip(h).map(|(q, h)| (q[0] / M, h)).collect()
     }
 
-    #[test] fn follows_a_hill_between_two_route_points() {
-        let hill = |m: f64| (15.0 + 20.0 * (m / 400.0 * std::f64::consts::PI).sin()) as f32;
-        for (m, h) in run(&[0.0, 400.0], &[15.0, 15.0], hill) { assert!((h - hill(m)).abs() < 0.01, "{m} {h}"); }
+    #[test] fn stays_on_the_road_over_another_road() {
+        // A street at 9 m over a road that lies 5 m lower for 30 m: the raster shows the lower road, the line must not dip.
+        let r = run(&[0.0, 25.0, 50.0, 75.0], &[9.0, 9.2, 9.2, 9.0], |m| if (20.0..50.0).contains(&m) { 4.0 } else { 9.0 });
+        assert!(r.iter().all(|q| (9.0..=9.21).contains(&q.1)), "{r:?}");
     }
-    #[test] fn stays_up_on_a_bridge_over_a_valley_and_does_not_jump() {
-        let valley = |m: f64| if (200.0..400.0).contains(&m) { (20.0 - 18.0 * ((m - 200.0) / 200.0 * std::f64::consts::PI).sin()) as f32 } else { 20.0 };
-        let r = run(&[0.0, 200.0, 400.0, 600.0], &[20.0, 21.0, 21.0, 20.0], valley);
-        assert!(r.iter().filter(|q| (250.0..350.0).contains(&q.0)).all(|q| (q.1 - 21.0).abs() < 0.01));
-        assert!(r.windows(2).all(|w| (w[1].1 - w[0].1).abs() < 3.0));
+    #[test] fn under_a_bridge_it_stays_on_its_own_road() {
+        assert!(run(&[0.0, 25.0, 50.0], &[4.0, 4.0, 4.0], |m| if (10.0..40.0).contains(&m) { 9.0 } else { 4.0 }).iter().all(|q| q.1 == 4.0));
     }
     #[test] fn elevated_road_keeps_its_height_and_tunnel_stays_down() {
         assert!(run(&[0.0, 100.0], &[24.0, 24.0], |_| 15.0).iter().all(|q| q.1 == 24.0));
         assert!(run(&[0.0, 100.0], &[-10.0, -10.0], |_| 15.0).iter().all(|q| q.1 == -10.0));
+        for (m, h) in run(&[0.0, 100.0], &[0.0, 10.0], |_| 15.0) { assert!((h as f64 - m / 10.0).abs() < 0.01); }
+    }
+    #[test] fn the_line_cut_at_the_car_has_the_height_of_the_road_there() {
+        let (a, b) = ([40.0, -80.0, 10.0], [40.0 + 20.0 * M, -80.0, 12.0]);
+        for (m, h) in [(-5.0, 10.0), (0.0, 10.0), (5.0, 10.5), (20.0, 12.0), (30.0, 12.0)] { assert!((between(a, b, [40.0 + m * M, -80.0]) - h).abs() < 1e-6); }
+        assert_eq!(between(a, a, [40.0, -80.0]), 10.0);
     }
     #[test] fn unknown_ground_uses_the_route_and_plain_lines_use_the_ground() {
         assert!(run(&[0.0, 100.0], &[7.0, 7.0], |_| f32::NAN).iter().all(|q| q.1 == 7.0));

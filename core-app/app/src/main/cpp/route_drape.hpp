@@ -1,4 +1,4 @@
-// route_drape.hpp — route lines on the raised map: they follow hills between the route's points and stay up on bridges.
+// route_drape.hpp — route lines on the raised map, at the height Apple gives the route: on its own road, over and under others.
 // The rules live in Rust (core-app/navcam/src/drape.rs); this is the C++ door to them. Used by core.cpp for every line while the map
 // is raised, and for the height of the navigation car. Checks: cargo test (rules), hostcheck/route_drape_check.cpp (depth on screen).
 #pragma once
@@ -15,6 +15,8 @@ DrapedLine drapeLine(const std::vector<double>& latLon, const std::vector<float>
 // Height of the line at the spot nearest to lat/lon, NaN when it is further than `withinM` away: the car stands on its route
 // (up on a bridge too), not on the ground below it.
 float lineHeightNear(const DrapedLine& line, double lat, double lon, double withinM);
+// Metres at lat/lon between two neighbouring route points: a line that is cut at the car starts there.
+extern "C" float route_height_between(double aLat, double aLon, double aMetres, double bLat, double bLon, double bMetres, double lat, double lon);
 // Slow traffic on a route line (core-app/navcam/src/route_traffic.rs). parts: Apple's class and the metre it begins at, in pairs. Adds a point
 // wherever a colour starts or stops changing; along = metres from the route's start per point (startM = those of the first one).
 struct RouteTraffic { double startM = 0; std::vector<std::int32_t> parts; bool operator==(const RouteTraffic&) const = default; };
