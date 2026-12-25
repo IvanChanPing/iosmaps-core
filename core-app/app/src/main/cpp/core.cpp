@@ -4186,7 +4186,7 @@ void textRasterReady(){
 void touch(int action, int count, const int* ids, const float* xs, const float* ys) {
     static int events = 0;
     static int maxPointers = 0;
-    const bool moved = camera.touch(action, count, ids, xs, ys);
+    const bool moved = camera.touch(action, count, ids, xs, ys, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
     touching.store(action != 1 && action != 3);   // ACTION_UP / ACTION_CANCEL end the gesture
     if (action == 0) { events = 0; maxPointers = 0; diag::log("gesture start"); }
     ++events;
@@ -4201,6 +4201,7 @@ void touch(int action, int count, const int* ids, const float* xs, const float* 
         const CameraState c = camera.snapshot();
         diag::log("gesture end events=%d pointers max=%d camera zoom=%.3f centre=%.7f,%.7f data z=%d", events, maxPointers, c.zoom,
                   c.cx, c.cy, selectorLevel(c.zoom) - 1);
+        if (const double levels = camera.zoomFling(); levels != 0) diag::log("zoom fling levels=%+.2f", levels);
     }
 }
 
