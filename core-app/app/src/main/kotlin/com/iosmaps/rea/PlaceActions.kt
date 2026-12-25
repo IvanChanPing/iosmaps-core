@@ -23,10 +23,14 @@ object PlaceActions {
     fun open(place: PlaceResult) { morePlace = place }
     fun close() { morePlace = null }
     /** Purpose/Invocation: header, marked-card Share and More/Copy link share the same coordinate URL.
-     * Contract: marked locations use Apple ll=; regular places retain their existing Google link.
+     * Contract: Apple links round-trip through MapLinks; preserve a place's MUID when available.
      * Verification: source/PSI; actual Android Sharesheet pending. */
-    fun link(place: PlaceResult) = if (isMarkedId(place.id)) "https://maps.apple.com/?ll=${place.lat},${place.lon}"
-        else "https://maps.google.com/?q=${place.lat},${place.lon}"
+    fun link(place: PlaceResult): String = android.net.Uri.parse("https://maps.apple.com/").buildUpon()
+        .appendQueryParameter("ll", "${place.lat},${place.lon}")
+        .apply { if (!isMarkedId(place.id)) {
+            appendQueryParameter("q", place.name)
+            AppleSearch.muidOf(place.id)?.let { appendQueryParameter("auid", it.toULong().toString()) }
+        } }.build().toString()
 
     fun share(context: Context, place: PlaceResult) {
         DiagLog.post(if (isMarkedId(place.id)) "mark: share" else "place share")

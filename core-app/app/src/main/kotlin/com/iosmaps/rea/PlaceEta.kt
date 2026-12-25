@@ -4,16 +4,14 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableStateMapOf
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * PlaceEta — driving time from the user to an opened place, for the place card's Directions button
  * (iOS shows car + "5 min" a moment after the card opens: user screenshots 2026-12-05 Tartine, sim DETAILS.md T3).
- * Invocation: PlaceBodyTop LaunchedEffect(place.id, has location). Contract: ONE Routes API computeRoutes per place
- * per ~500 m of user movement (cached), DRIVE + TRAFFIC_AWARE, no alternatives, field mask routes.duration only;
+ * Invocation: PlaceBodyTop LaunchedEffect(place.id, has location). Contract: existing native Apple directions per place
+ * per ~500 m of user movement (cached), using the first driving route's expectedTime;
  * worker thread, result posted to main state. Failure -> no entry -> button keeps the "Directions" label.
- * Logs "eta <ok|http|fail>" via DiagLog (auto-upload). Cost: one billed Routes request per new place open.
+ * Logs "eta <ok|fail>" via DiagLog (auto-upload). No Google API key is required.
  */
 internal object PlaceEta {
     val seconds = mutableStateMapOf<String, Long>()
@@ -31,28 +29,13 @@ internal object PlaceEta {
             if (d[0] < 500f) return
         }
         asked[place.id] = from
-        val key = PlaceSearch.apiKeyForRoutes()
-        if (key.isEmpty()) { DiagLog.post("eta no key"); return }
         loading[place.id] = true
         Thread({
-            val body = JSONObject()
-                .put("origin", JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", from.first).put("longitude", from.second))))
-                .put("destination", if (isCoordinateId(place.id)) // Mark My Location: no place ID -> its coordinates
-                    JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", place.lat).put("longitude", place.lon)))
-                    else JSONObject().put("placeId", place.id))
-                .put("travelMode", "DRIVE").put("routingPreference", "TRAFFIC_AWARE")
             val secs = try {
-                val c = URL("https://routes.googleapis.com/directions/v2:computeRoutes").openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.connectTimeout = 10_000; c.readTimeout = 15_000; c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/json")
-                c.setRequestProperty("X-Goog-Api-Key", key)
-                c.setRequestProperty("X-Goog-FieldMask", "routes.duration")
-                c.outputStream.use { it.write(body.toString().toByteArray()) }
-                try {
-                    if (c.responseCode != 200) { DiagLog.post("eta http ${c.responseCode}"); null }
-                    else JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optJSONArray("routes")?.optJSONObject(0)
-                        ?.optString("duration")?.removeSuffix("s")?.toDoubleOrNull()?.toLong()
-                } finally { c.disconnect() }
+                val reply = JSONObject(com.iosmaps.core.NativeCore.directions(from.first, from.second, place.lat, place.lon,
+                    "drive", RoutePrefs.avoidTolls, RoutePrefs.avoidHighways, -1.0))
+                if (reply.has("error")) null else reply.optJSONArray("routes")?.optJSONObject(0)
+                    ?.takeIf { it.has("expectedTime") }?.getLong("expectedTime")
             } catch (e: Exception) { DiagLog.post("eta fail ${e.javaClass.simpleName}"); null }
             main.post {
                 if (asked[place.id] != from) return@post // a newer origin owns its ETA/loading state

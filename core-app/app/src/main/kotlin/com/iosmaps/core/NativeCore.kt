@@ -32,6 +32,11 @@ object NativeCore {
     }
     private external fun awaitStatus(previous: String): String
 
+    /** SmallIssues delegates counted value policies to Rust; no Activity, network or rendering state crosses this boundary.
+     * Contract: operation IDs and numeric layouts are defined in navcam/small_issues.rs; public external naming matches the JNI symbol.
+     * Verification: host Rust ABI tests and Kotlin syntax; Android linking is a separate build check. */
+    external fun uiPolicy(kind: Int, values: DoubleArray): DoubleArray
+
     /** Starts the core once per process: log upload, CA bundle from assets, then the tile load on a native thread.
      *  [tileCacheDir]: folder where built tiles are stored so they are never built twice (the app's cache folder). */
     external fun start(assets: AssetManager, device: String, diagUrl: String, buildId: String, tileCacheDir: String)

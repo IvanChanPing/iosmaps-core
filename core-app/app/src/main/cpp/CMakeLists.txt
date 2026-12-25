@@ -192,6 +192,7 @@ add_custom_command(OUTPUT "${IOSMAPS_NAVCAM_LIB}"
             "${IOSMAPS_CARGO}" build --release --locked --target ${IOSMAPS_RUST_TARGET} --manifest-path "${IOSMAPS_NAVCAM}/Cargo.toml"
     DEPENDS "${IOSMAPS_NAVCAM}/Cargo.toml" "${IOSMAPS_NAVCAM}/Cargo.lock" "${IOSMAPS_NAVCAM}/src/lib.rs" "${IOSMAPS_NAVCAM}/src/table.rs" "${IOSMAPS_NAVCAM}/src/drape.rs" "${IOSMAPS_NAVCAM}/src/traffic.rs"
             "${IOSMAPS_NAVCAM}/src/traffic_join.rs" "${IOSMAPS_NAVCAM}/src/puck.rs" "${IOSMAPS_NAVCAM}/src/route_match.rs" "${IOSMAPS_NAVCAM}/src/alerts.rs" "${IOSMAPS_NAVCAM}/src/sun.rs" "${IOSMAPS_NAVCAM}/src/heights.rs" "${IOSMAPS_NAVCAM}/src/transit.rs" "${IOSMAPS_NAVCAM}/src/transit_layout.rs" "${IOSMAPS_NAVCAM}/src/venues.rs" "${IOSMAPS_NAVCAM}/src/contours.rs" "${IOSMAPS_NAVCAM}/src/packed.rs" "${IOSMAPS_NAVCAM}/src/regions.rs"
+            "${IOSMAPS_NAVCAM}/src/small_issues.rs"
     VERBATIM)
 add_custom_target(iosmaps_navcam DEPENDS "${IOSMAPS_NAVCAM_LIB}")
 add_dependencies(iosmapscore iosmaps_navcam)

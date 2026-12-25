@@ -27,6 +27,26 @@ std::string text(JNIEnv* env, jstring s) {
 jobject assetsRef = nullptr;   // keeps the Java AssetManager alive for AAssetManager use (process lifetime)
 }  // namespace
 
+extern "C" std::size_t ui_policy(std::uint32_t kind, const double* input, std::size_t length, double* output, std::size_t capacity);
+
+// SmallIssues.kt -> Rust value policies. Copies counted numeric data only; never holds JNI references.
+// Contract: current policies return at most four doubles; verification: Rust FFI capacity tests and JNI signature review.
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_uiPolicy(JNIEnv* env, jobject, jint kind, jdoubleArray values) {
+    if (!values) return env->NewDoubleArray(0);
+    std::vector<double> input(static_cast<std::size_t>(env->GetArrayLength(values)));
+    if (!input.empty()) env->GetDoubleArrayRegion(values, 0, static_cast<jsize>(input.size()), input.data());
+    if (env->ExceptionCheck()) return nullptr;
+    double output[4]{};
+    const auto count = ui_policy(static_cast<std::uint32_t>(kind), input.data(), input.size(), output, 4);
+    if (count > 4) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Rust UI policy result exceeds ABI capacity");
+        return nullptr;
+    }
+    auto result = env->NewDoubleArray(static_cast<jsize>(count));
+    if (result && count) env->SetDoubleArrayRegion(result, 0, static_cast<jsize>(count), output);
+    return result;
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_start(JNIEnv* env, jobject, jobject assets, jstring device,
                                                                           jstring diagUrl, jstring buildId, jstring tileCacheDir) {
     if (!assetsRef) assetsRef = env->NewGlobalRef(assets);
