@@ -28,6 +28,7 @@ pub mod puck;
 pub mod regions;
 pub mod route_match;
 pub mod route_tiles;
+mod route_arrows;
 mod route_traffic;
 pub mod small_issues;
 pub mod sun;

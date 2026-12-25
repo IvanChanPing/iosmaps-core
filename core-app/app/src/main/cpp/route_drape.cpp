@@ -8,7 +8,12 @@ void drape_heights(const double* points, std::size_t count, const float* route, 
 // core-app/navcam/src/route_traffic.rs
 std::size_t route_traffic_points(const double* line, std::size_t points, double start, const std::int32_t* parts, std::size_t count, double* out, std::size_t capacity);
 void route_traffic_colours(const std::int32_t* parts, std::size_t count, std::uint32_t own, const float* along, std::size_t n, std::uint32_t* out);
+// core-app/navcam/src/route_arrows.rs
+iosmaps::core::ArrowCorner* route_arrows(const float* xy, const float* along, std::size_t points, const double* spans, std::size_t steps, std::size_t current, bool all,
+                                         double width, double point, std::size_t* count);
+void route_arrows_free(iosmaps::core::ArrowCorner* p, std::size_t count);
 }
+static_assert(sizeof(iosmaps::core::ArrowCorner) == 20, "Corner in route_arrows.rs");
 namespace iosmaps::core {
 DrapedLine drapeLine(const std::vector<double>& latLon, const std::vector<float>& route, const double area[4],
                      const std::function<float(double, double)>& ground) {
@@ -61,6 +66,14 @@ void trafficPoints(const RouteTraffic& traffic, std::vector<double>& latLon, std
 std::vector<std::uint32_t> trafficColours(const RouteTraffic& traffic, std::uint32_t own, const std::vector<float>& along) {
     std::vector<std::uint32_t> out(along.size());
     route_traffic_colours(traffic.parts.data(), traffic.parts.size() / 2, own, along.data(), along.size(), out.data());
+    return out;
+}
+std::vector<ArrowCorner> routeArrows(const RouteArrows& a, const std::vector<float>& xy, const std::vector<float>& along) {
+    if (a.spans.size() < 6 || along.size() * 2 != xy.size()) return {};
+    std::size_t n = 0;
+    ArrowCorner* p = route_arrows(xy.data(), along.data(), along.size(), a.spans.data(), a.spans.size() / 2, std::size_t(std::max(a.current, 0)), a.all, a.width, a.point, &n);
+    std::vector<ArrowCorner> out(p, p + n);
+    route_arrows_free(p, n);
     return out;
 }
 }  // namespace iosmaps::core

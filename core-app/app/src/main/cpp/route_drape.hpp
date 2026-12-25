@@ -20,4 +20,9 @@ float lineHeightNear(const DrapedLine& line, double lat, double lon, double with
 struct RouteTraffic { double startM = 0; std::vector<std::int32_t> parts; bool operator==(const RouteTraffic&) const = default; };
 void trafficPoints(const RouteTraffic& traffic, std::vector<double>& latLon, std::vector<float>& metres, std::vector<float>& along);
 std::vector<std::uint32_t> trafficColours(const RouteTraffic& traffic, std::uint32_t own, const std::vector<float>& along);
+// The arrows at the turns of a trip (core-app/navcam/src/route_arrows.rs). spans: metres from the route's start where the turn of each step starts and
+// ends, in pairs; current: the step being driven; colours ARGB: inside and edge, then the same for the step being driven; picture: see NavMapLayer.
+struct RouteArrows { std::vector<double> spans; int current = -1, picture = 0; bool all = true; float width = 0, point = 1; std::uint32_t colours[4]{}; };
+struct ArrowCorner { float x, y, u, v, current; };
+std::vector<ArrowCorner> routeArrows(const RouteArrows& arrows, const std::vector<float>& xy, const std::vector<float>& along);   // triangles, screen pixels
 }  // namespace iosmaps::core

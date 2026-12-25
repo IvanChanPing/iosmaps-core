@@ -12,7 +12,7 @@ struct TrafficRoads { const float* xy; std::size_t points; const TrafficRange* s
 struct TrafficStroke { std::uint32_t speed, side, road; TrafficRange points; };
 struct TrafficStrokes;
 TrafficStrokes* traffic_join(const std::uint8_t* skeleton, std::size_t skeletonBytes, const std::uint8_t* live, std::size_t liveBytes, const TrafficRoads* roads, std::size_t* misfits);
-std::uint32_t traffic_look(std::uint32_t speed, std::uint32_t roadType, std::uint32_t zoom, bool raised, float* width);
+std::uint32_t traffic_look(std::uint32_t speed, std::uint32_t roadType, std::uint32_t zoom, bool raised, float* width, float* side);
 const TrafficStroke* traffic_strokes(const TrafficStrokes*, const float** xy, const float** z, std::size_t* points, std::size_t* count);
 void traffic_free(TrafficStrokes*);
 struct TrafficIncidentIn { double lat, lon; std::uint32_t kind, from, to; std::int64_t changed; };   // traffic.rs Incident
@@ -55,14 +55,17 @@ Strokes join(const ShapeLayer& roads, const std::vector<std::uint8_t>& skeleton,
     return out;
 }
 namespace { constexpr std::uint32_t kSpeed = 1000, kRaised = 1001; }   // our own attribute numbers on kind-7 features, never sent to the stylesheet
-std::vector<StrokeRun> runs(const Strokes& strokes) {
-    std::map<std::tuple<int, std::uint32_t>, StrokeRun> groups;   // (3 - speed, road type)
+std::vector<OffsetRun> runs(const Strokes& strokes, std::vector<float>& offset) {
+    std::map<std::tuple<int, std::uint32_t>, OffsetRun> groups;   // (3 - speed, road type)
+    offset.assign(strokes.xy.size() / 2, 0.f);
     for (const auto& s : strokes.list) {
         auto& g = groups[{3 - int(s.speed), s.roadType}];
         if (g.attrs.empty()) g.attrs = {{1, s.roadType}, {kSpeed, s.speed}, {kRaised, strokes.z.empty() ? 0u : 1u}};
-        g.shapes.push_back({s.first, s.count});
+        g.strips.push_back({s.first, s.count, {}});
+        // Which side of the road; how far is the batch's sideOffset. Driving side 0 = right (New York tiles), else left.
+        std::fill_n(offset.begin() + s.first, s.count, s.side ? -kOffsetRange : kOffsetRange);
     }
-    std::vector<StrokeRun> out;
+    std::vector<OffsetRun> out;
     for (auto& [key, g] : groups) out.push_back(std::move(g));
     return out;
 }
@@ -73,12 +76,13 @@ static StyledTile styleAtZoom(const MeshStyle& mesh, int zoom) {
     for (const auto& f : mesh.features) {
         const auto& a = mesh.attrs[f.attrs];
         const auto *road = attrValue(a, 1), *speed = attrValue(a, kSpeed), *raised = attrValue(a, kRaised);
-        float width = 0;
-        const auto argb = road && speed ? traffic_look(*speed, *road, std::uint32_t(zoom < 0 ? 0 : zoom), raised && *raised, &width) : 0u;
+        float width = 0, side = 0;
+        const auto argb = road && speed ? traffic_look(*speed, *road, std::uint32_t(zoom < 0 ? 0 : zoom), raised && *raised, &width, &side) : 0u;
         ++order;
         if (!argb || !f.indexCount) { ++out.invisible; continue; }
         out.batches.push_back({DrawBatch::Kind::Line, f.firstIndex, f.indexCount, argb, width / 2, order, 7});
         out.batches.back().once = true;
+        out.batches.back().sideOffset = side;
     }
     return out;
 }

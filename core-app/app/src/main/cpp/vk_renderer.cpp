@@ -1921,7 +1921,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // Lane lines: dash periods over the stored distance, and the shift of one half of a double line in the unit of line.z.
             push.extra[2] = line ? b.runPeriods : 0.f;
             const bool alongLine = push.extra[2] != 0;
-            push.extra[3] = line ? look.side * (globeOn_ ? 1.f : units) : 0.f;
+            push.extra[3] = line ? look.side * (!globeOn_ ? units : b.widthInTileUnits ? 1.f : density_ / globeTilePx) : 0.f;
             const float* q = current->tile->quant;
             push.stripe[0] = b.stripe[0] * q[0]; push.stripe[1] = b.stripe[1] * q[1];
             push.stripe[2] = b.stripe[0] * q[2] + b.stripe[1] * q[3] + b.stripe[2];

@@ -182,6 +182,10 @@ object NativeCore {
     fun markLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int = 0, traffic: IntArray? = null, trafficStart: Double = 0.0) =
         nativeMarkLine(id, latLon, width, argb, z, hidden, traffic, trafficStart)
     private external fun nativeMarkLine(id: Long, latLon: DoubleArray, width: Float, argb: Int, z: Float, hidden: Int, traffic: IntArray?, trafficStart: Double)
+    /** The arrows at the turns of a trip on [line]: [spans] = metres from the route's start where the turn of each step starts and ends, in pairs (empty = none);
+     *  [current] = the step being driven; [all] = every arrow, else only the next ones; [width] of the blue line and one [point] in pixels; [picture] = a
+     *  markImage with the shape in its left half and the inside in its right half; [colours] = inside, edge, then both for the step being driven. */
+    external fun markArrows(line: Long, spans: DoubleArray, current: Int, all: Boolean, picture: Int, width: Float, point: Float, colours: IntArray)
     external fun markRemove(id: Long)
     /** iOS Maps' routes from Apple's directions server (C++ apple_directions.cpp: iOS's own request, decoded into the compact
      *  route JSON {status, routes:[{name, label, distanceMeters, expectedTime, polyline, steps, arrival, signals ...}]}).

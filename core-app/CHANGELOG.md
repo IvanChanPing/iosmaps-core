@@ -4,6 +4,10 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 18:00 — Trips: light blue arrows on the route line show every turn, bending with the road, and the next one is brighter and larger, as on the iPhone. Further out only the next turns have one, on the overview none
+- 2026-12-25 18:00 — Live traffic: the two directions of a road are drawn next to each other instead of on top of each other, each on the side people drive on; close up they move to the middle of the road
+- 2026-12-25 18:00 — Place names keep Apple's own distance to their icon on every side, and have the iPhone's soft shadow, which makes them easier to read on busy ground
+- 2026-12-25 18:00 — Names of trails and the numbers on height lines repeat at Apple's own distance
 - 2026-12-25 17:25 — Roads no longer flash dark at their edges while you zoom: the old piece of map keeps its look until the new one has faded in
 - 2026-12-25 16:35 — Hiking map from Apple's own data: height lines with their heights (brown on rock, green in the woods), shaded mountains and trails. It comes up by itself while a place in one of Apple's hiking areas is open, such as Yosemite, as on the iPhone. To keep it on: Profile > Preferences > Map > Hiking map.
 - 2026-12-25 16:35 — Trails now look as on the iPhone: a thin white line with a soft dark edge and a grey name.

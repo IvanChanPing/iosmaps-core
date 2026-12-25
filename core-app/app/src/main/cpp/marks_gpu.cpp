@@ -361,6 +361,15 @@ bool VkMarks::prepare(VkCommandBuffer cmd, std::uint32_t slotIndex, const MarkFr
         queue(l.fading ? test ? visibleOnce_ : once_ : test ? visible_ : pipe_, first);
         if (test) queue(covered_, first, premultiplied(l.hidden));
     }
+    for (const auto& strip : frame.strips) {
+        const auto it = images_.find(strip.image);
+        if (it == images_.end() || !it->second.placed) continue;
+        const auto first = std::uint32_t(verts.size());
+        const Image& img = it->second;
+        for (const auto& c : strip.corners)
+            verts.push_back({c.x, c.y, (float(img.x) + c.u * float(img.w)) / kSheet, (float(img.y) + c.v * float(img.h)) / kSheet, premultiplied(c.argb), 0.f, 0.f, -1.f});
+        queue(pipe_, first);
+    }
     for (const auto& pin : frame.pins) {
         const auto first = std::uint32_t(verts.size());
         addPin(verts, pin);

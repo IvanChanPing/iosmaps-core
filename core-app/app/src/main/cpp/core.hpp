@@ -127,6 +127,8 @@ void markPin(std::int64_t id, int image, double lat, double lon, float anchorU, 
 // markLine: lat/lon pairs, stroke width in pixels, colour ARGB, round caps/joins; higher z on top (pins above all lines).
 // traffic: slow parts of a route in Apple's colours (route_drape.hpp RouteTraffic); none = argb all along.
 void markLine(std::int64_t id, std::vector<double> latLon, float widthPx, std::uint32_t argb, float z, std::uint32_t hidden, RouteTraffic traffic = {});
+// The arrows at the turns, on that line (route_drape.hpp RouteArrows); no spans = none. They go with the line.
+void markArrows(std::int64_t id, RouteArrows arrows);
 // routeHeights: one Apple route polyline (lat/lon pairs, the exact doubles of the directions JSON) and each point's height in
 // metres above sea level (elevationCm / 100), the same zero as our ground (no geoid term: that sank the line 32.7 m, phone log 2026-12-23). Kept for the last few routes so markLine can raise a route line onto the raised roads in the
 // terrain-on 3D views (iOS RouteLineLogic + StandardRouteElevationSource 0x1b6b20c0c: the route point's own altitude).

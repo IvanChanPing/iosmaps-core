@@ -18,8 +18,9 @@ struct Strokes {
 };
 // roads: decodeVectorTile(style-20 tile, or style 66 where streets are raised).lines; skeleton: style 22, same z/x/y; live: style 12, the zoom 8 or 12 tile above it.
 Strokes join(const ShapeLayer& roads, const std::vector<std::uint8_t>& skeleton, const std::vector<std::uint8_t>& live);
-// The strokes as groups of equal look for buildStrokeMesh (kind 7), free roads first so slow ones end up on top (order is OURS).
-std::vector<StrokeRun> runs(const Strokes& strokes);
+// The strokes as groups of equal look for buildOffsetStrokeMesh (kind 7), free roads first so slow ones end up on top (order is OURS).
+// offset: per point of strokes.xy the side of the road it lies on.
+std::vector<OffsetRun> runs(const Strokes& strokes, std::vector<float>& offset);
 // Colours and widths of a kind-7 tile at a style zoom (Apple's table, traffic_join.rs look). The styleMesh of this layer.
 StyledTile style(const MeshStyle& mesh, int zoom);
 // Accidents, roadwork and closures inside a map tile, from the same live tile; sizes and first zoom from the stylesheet (iOS

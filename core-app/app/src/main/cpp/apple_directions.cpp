@@ -796,7 +796,8 @@ Json compact(const Json& j, const std::map<const Json*, EventLines>& ph, bool li
                          {"exit", opt(object(s, "exitNumber"), "name")}, {"toFreeway", value(s, "toFreeway", false)},
                          {"endsOnFreeway", value(s, "endsOnFwy", false)}, {"maneuverNumber", maneuverNumber(value(s, "maneuverType", ""))},
                          {"distanceMeters", value(s, "distanceMeters", 0)}, {"expectedTime", value(s, "expectedTime", 0)},
-                         {"endIndex", value(s, "pathEndIndex", opt(s, "maneuverEndBasicIndex"))}, {"signposts", opt(s, "signposts")}};
+                         {"endIndex", value(s, "pathEndIndex", opt(s, "maneuverEndBasicIndex"))}, {"signposts", opt(s, "signposts")},
+                         {"maneuverStartCm", opt(s, "maneuverStartPointOffsetCm")}};   // from the start of the route: where the turn begins
             const auto it = ph.find(sp);
             merge(step, events(s, it == ph.end() ? nullptr : &it->second));
             steps.push_back(std::move(step));

@@ -1,12 +1,18 @@
 #version 450
 // Purpose: colour RG8 coverage/SDF without expanding text storage; RGBA pages hold Apple artwork/colour glyphs.
 // Invocation: fresh VkLabels pass. Contract: premultiplied output with ONE/ONE_MINUS_SRC_ALPHA blending;
-// fill.a=-1 selects separate colour artwork. Text colour/height changes never alter its raster.
+// fill.a=-1 selects separate colour artwork; fill.a=-2 the shadow behind a line of text (Apple's Icon::shadow_fragment): a box of half size
+// sdf.zw pixels in halo's colour, full up to sdf.x pixels from its rim, gone at the rim; uv runs 0..1 across it. Text colour/height changes never alter its raster.
 layout(set=0,binding=0) uniform sampler2D atlas;
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
 layout(push_constant) uniform Push {vec4 rotation;vec4 fill;vec4 halo;vec4 sdf;vec4 retained;} pc;
 void main() {
+    if(pc.fill.a<-1.5) {
+        vec2 out2=max(abs(uv*2.0-1.0)*pc.sdf.zw-(pc.sdf.zw-pc.sdf.x),0.0);
+        float strength=(1.0-min(length(out2)/pc.sdf.x,1.0))*pc.halo.a*pc.sdf.y;
+        color=vec4(pc.halo.rgb*strength,strength); return;
+    }
     vec4 coverage=texture(atlas,uv);
     if(pc.fill.a<0.0) { color=vec4(coverage.rgb*coverage.a,coverage.a)*pc.sdf.y; return; }
     float fill=coverage.r*pc.fill.a;
