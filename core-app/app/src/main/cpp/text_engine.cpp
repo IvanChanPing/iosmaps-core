@@ -315,8 +315,7 @@ std::shared_ptr<const TextLooks> looks(JNIEnv* e,const style::Sheet& sheet,int s
                 for(auto& v:m)if(v>=0)v=std::min(v,64.f);}
             if(values.colour(147,out->shadow[z])&&(out->shadow[z]>>24)&&values.has(307)){
                 float at[2]={0,0};for(const auto& [pid,bytes]:values.raw)if(pid==146&&bytes.size()==8)std::memcpy(at,bytes.data(),8);
-                // One byte with three binary places, as the other one-byte lengths of the sheet (243, 262). Unproven for this one: Apple's table of units was not read.
-                const float blur=float(values.integer(307))/8;
+                const float blur=float(values.integer(307))/4;   // fixedPoint6_2Decoder in VectorKit's table of settings (0x1e5e54da8)
                 if(std::isfinite(at[0])&&std::isfinite(at[1]))out->shadowAt[z]={std::clamp(at[0],-32.f,32.f),std::clamp(at[1],-32.f,32.f),blur};}
             float room=0;values.number(193,room);out->room[z]=std::isfinite(room)?std::clamp(room,0.f,64.f):0.f;
             // Unmatched place points keep the previous type rule (2/187); every matched style decides by PID111.
