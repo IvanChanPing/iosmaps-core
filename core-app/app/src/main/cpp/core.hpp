@@ -41,6 +41,7 @@ void trimMemory(int level);
 // Purpose: immediate persisted UI option -> next demanded frame, no tile work. Invocation: NativeCore switch.
 // Contract: atomic display flag and existing bounded uploader; Verification: Actions real UI off/on captures.
 void setMarkingsVisible(bool visible);
+void setExactGlobe(bool on);               // "New land position": off = the big pieces of the globe as they were before 2026-12-25
 void setBuildingLines(bool on);            // outlines around flat buildings, off = as on the iPhone
 void setPlaceIcons(bool on);               // the map's own place icons with their names
 void setPinnedPlace(std::uint64_t place);  // Apple place id whose map icon hides under the selected pin, 0 = none

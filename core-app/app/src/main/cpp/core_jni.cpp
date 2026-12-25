@@ -88,6 +88,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setNavColours
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setPlaceIcons(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setPlaceIcons(on == JNI_TRUE);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setExactGlobe(JNIEnv*, jobject, jboolean on) {
+    iosmaps::core::setExactGlobe(on == JNI_TRUE);
+}
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setBuildingLines(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setBuildingLines(on == JNI_TRUE);
 }

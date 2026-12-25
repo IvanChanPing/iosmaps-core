@@ -34,6 +34,14 @@ object MapDisplay {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("buildingLines", on).apply()
         NativeCore.setBuildingLines(on)
     }
+    /** "New land position" (owner 2026-12-25): far zoomed out the land stays in place while zooming; off = as it was before. Prefs key "exactGlobe". */
+    var exactGlobe by mutableStateOf(true); private set
+    fun restoreExactGlobe(on: Boolean) { exactGlobe = on; NativeCore.setExactGlobe(on) }
+    fun setExactGlobe(ctx: Context, on: Boolean) {
+        exactGlobe = on
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("exactGlobe", on).apply()
+        NativeCore.setExactGlobe(on)
+    }
     /** "Status box" (owner 2026-12-23: "a setting to turn off the floating box that shows the error"): the small black
      *  status/error text box at the top left of the map (MainActivity CoreStatus). Off = hidden. Prefs key "statusBox". */
     var statusBox by mutableStateOf(false); private set

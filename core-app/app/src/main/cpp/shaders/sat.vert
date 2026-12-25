@@ -27,6 +27,18 @@ layout(set = 3, binding = 0) uniform sampler2D heights;   // metres above the el
 layout(location = 0) in vec3 position;   // tile-local 0..1, y up (north); z = 1 on the lower rim of the edge skirt
 layout(location = 0) out vec2 uv;
 layout(location = 1) out float night;   // 0 day .. 1 night here
+layout(location = 2) out float haze;    // 0 clear .. 1 at the horizon
+layout(location = 3) flat out float twice;   // 1 = squares of iOS' FlyoverNight shader
+
+// Exact place on the globe for the big pieces (levels 0 to 4, TileRecord::scaleCoeffs.w > 0). Apple bends every piece with one cubic patch, which is up to 29
+// pixels off on level 1, so the land jumped whenever the level changed (owner 2026-12-25). x, y = the piece's south-west corner in the world (-0.5 .. 0.5,
+// y north), w = its size; controls 0 to 2 turn Earth's axes into the piece's own. exp instead of atan: some phone chips are imprecise there (MapLibre).
+vec3 earthAxes(TileRecord r, vec2 p) {
+    vec2 a = 6.283185307 * (r.scaleCoeffs.xy + p * r.scaleCoeffs.w);
+    float t = exp(a.y), c = 2.0 * t / (t * t + 1.0), s = (t * t - 1.0) / (t * t + 1.0), n = inversesqrt(1.0 - 0.00669437999014 * s * s);
+    return n * vec3(c * cos(a.x), c * sin(a.x), 0.99330562000986 * s);
+}
+vec3 onGlobe(TileRecord r, vec3 e) { return r.controls[0].xyz * e.x + r.controls[1].xyz * e.y + r.controls[2].xyz * e.z + r.earthCentreLocal.xyz; }
 
 vec4 bernstein(float t) {
     float s = 1.0 - t;
@@ -35,6 +47,12 @@ vec4 bernstein(float t) {
 
 // iOS FlyoverNight::flyoverNight_vertex: clamp(dot(place, -5 * sun), 0, 1) * strength, so dusk reaches a fifth of the radius past the edge.
 float nightAt(vec3 place) { return clamp(-5.0 * dot(normalize(place), pc.sun.xyz), 0.0, 1.0) * pc.sun.w; }
+
+// iOS Flyover::flyover_vertex with createAtmosphereLookupTexture 0x1b71ca5f4: the square of the distance beyond the camera's height, 1 at the horizon.
+float hazeAt(TileRecord r, vec3 place) {
+    float far = clamp(length(place * r.boundsScale.w - vec3(r.controls[0].w, r.controls[1].w, r.controls[2].w)) - r.controls[3].w, 0.0, 1.0);
+    return far * far;
+}
 
 // Bilinear like iOS md::ElevationRaster (whole samples 0 .. size - 1 across the tile).
 float metresAt(vec2 at) {
@@ -48,6 +66,8 @@ float metresAt(vec2 at) {
 
 void main() {
     night = 0.0;
+    haze = 0.0;
+    twice = 0.0;
     uv = pc.crop.xy + vec2(position.x, 1.0 - position.y) * pc.crop.zw;
     vec4 clip;
     if (pc.view.y > 1.5) {
@@ -59,7 +79,10 @@ void main() {
         vec3 P = normalize(pc.view.y < 3.0 ? vec3(-q.x, -q.y, 1.0) : vec3(q.y, q.x, -1.0));
         uv = position.xy;
         clip = records[int(pc.view.x)].mvp * vec4(P, 1.0);
-        if (pc.sun.w > 0.0) night = nightAt(P * records[int(pc.view.x)].boundsScale.xyz);
+        vec3 place = P * records[int(pc.view.x)].boundsScale.xyz;
+        if (pc.sun.w > 0.0) night = nightAt(place);
+        haze = hazeAt(records[int(pc.view.x)], place);
+        twice = records[int(pc.view.x)].scaleCoeffs.z;
         clip.z = clip.w - dot(horizon, clip);
     } else if (pc.view.y > 0.5) {
         TileRecord r = records[int(pc.view.x)];
@@ -72,6 +95,7 @@ void main() {
                        bv.z * r.controls[4 * i + 2].xyz + bv.w * r.controls[4 * i + 3].xyz;
             P += bu[i] * row;
         }
+        if (r.scaleCoeffs.w > 0.0) P = onGlobe(r, earthAxes(r, position.xy));
         clip = r.mvp * vec4(P, 1.0);
         vec3 place = (P - r.earthCentreLocal.xyz) * r.boundsScale.xyz;
         if (pc.sun.w > 0.0) night = nightAt(place);
@@ -80,9 +104,12 @@ void main() {
                 vec3 up = normalize(place + 0.00673949674228 * dot(place, pc.sun.xyz) * pc.sun.xyz);
                 float h = (metresAt(pc.area.xy + vec2(position.x, 1.0 - position.y) * pc.area.z) - pc.relief.y) * pc.relief.x - position.z * pc.area.w;
                 clip += r.mvp * vec4(up * h * pc.relief.z / r.boundsScale.xyz, 0.0);
+                place += up * h * pc.relief.z;
             }
             clip.z = clip.w - pc.relief.w;
         } else clip.z = clip.w - dot(horizon, clip);
+        haze = hazeAt(r, place);
+        twice = r.scaleCoeffs.z;
     } else {
         vec2 p = position.xy * pc.transform.xy + pc.transform.zw;
         p.y *= pc.view.z;

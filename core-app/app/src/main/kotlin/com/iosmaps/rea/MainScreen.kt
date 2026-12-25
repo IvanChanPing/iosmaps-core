@@ -612,6 +612,7 @@ fun MainScreen(
             Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = statusBarTop + Verified.controlEdgeInset),
+            onPhotos = mapMode == MapMode.Satellite,
         )
         // weatherBadge — small white rounded box top-left: condition icon + temperature, AQI + dot below.
         WeatherBadge(

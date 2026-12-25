@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
@@ -293,10 +294,11 @@ internal fun SearchHerePill(modifier: Modifier) {
  * zoom changes and for [ChromeProvisional.scaleHideDelayMs] after. Metres per dp = 156543.03392·cos(lat)/2^zoom
  * (Web-Mercator, 256-dp world at zoom 0). Invocation: map chrome. Contract: DistanceUnits supplies the
  * same imperial choice as route/place text; existing 1/2/5 sizing and scale geometry are unchanged.
+ * [onPhotos] (satellite view): white with a dark edge, readable on the night side and on snow (owner 2026-12-25; the look is OURS).
  * Verification: source/syntax review; real locale/zoom acceptance pending.
  */
 @Composable
-internal fun MapScaleBar(modifier: Modifier) {
+internal fun MapScaleBar(modifier: Modifier, onPhotos: Boolean) {
     var visible by remember { mutableStateOf(false) }
     // Shown from the first zoom change until the zoom has rested for scaleHideDelayMs. While it is shown it only looks four times a second:
     // restarting a timer with every picture was part of the heat (owner 2026-12-25).
@@ -323,7 +325,7 @@ internal fun MapScaleBar(modifier: Modifier) {
         val valid by remember { derivedStateOf { metresPerDp().let { it.isFinite() && it > 0 } } }
         if (!valid) return@AnimatedVisibility
         val (label, metres) = nice
-        val ink = MapsAppearance.foreground
+        val ink = if (onPhotos) Color.White else MapsAppearance.foreground
         // The bar's length in whole pixels, so a zoom too small to see draws nothing. Only drawn and shifted, never laid out: a new width in
         // layout made Compose record the whole home screen again with every picture.
         val density = androidx.compose.ui.platform.LocalDensity.current
@@ -332,13 +334,18 @@ internal fun MapScaleBar(modifier: Modifier) {
         } }
         // scaleBar — distance label over a thin bar with end ticks, centred at the top of the map; a layer of its own.
         Column(Modifier.width(ChromeProvisional.scaleMaxWidth).graphicsLayer { translationX = (size.width - length) / 2 }) {
-            BasicText(label, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ink))
+            BasicText(label, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ink,
+                shadow = if (onPhotos) Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 6f) else null))
             Spacer(Modifier.height(2.dp))
             Spacer(Modifier.width(ChromeProvisional.scaleMaxWidth).height(6.dp).graphicsLayer().drawBehind {
                 val t = 2.dp.toPx()
-                drawRect(ink, topLeft = Offset(0f, size.height - t), size = Size(length, t))
-                drawRect(ink, topLeft = Offset(0f, 0f), size = Size(t, size.height))
-                drawRect(ink, topLeft = Offset(length - t, 0f), size = Size(t, size.height))
+                fun bar(color: Color, edge: Float) {
+                    drawRect(color, Offset(-edge, size.height - t - edge), Size(length + 2 * edge, t + 2 * edge))
+                    drawRect(color, Offset(-edge, -edge), Size(t + 2 * edge, size.height + 2 * edge))
+                    drawRect(color, Offset(length - t - edge, -edge), Size(t + 2 * edge, size.height + 2 * edge))
+                }
+                if (onPhotos) bar(Color.Black.copy(alpha = 0.35f), 1.dp.toPx())
+                bar(ink, 0f)
             })
         }
     }
