@@ -63,7 +63,7 @@ def tap_label(label, prefix=False, optional=False):
 
 
 def capture(name):
-    """Run actual input actions and retain video; never assert rendered correctness.
+    """Run real pans, supported camera links and menu taps; retain original video.
 
     Driver invokes warmup, baseline, observed phases. Recorder gets the entire
     gesture window, then SIGINT closes the MP4 before its bounded 20s join.
@@ -73,8 +73,8 @@ def capture(name):
     remote = '/sdcard/' + name + '.mp4'
     record = subprocess.Popen(['adb', 'shell', 'screenrecord', '--bit-rate', '12000000', '--time-limit', '90', remote])
     try:
-        # Public Maps URL opens the same camera view for each phase. Gestures below
-        # enter through Android input into the actual map window.
+        # Public Maps URL opens the same camera view for each phase. Pans enter
+        # through Android input; zoom links exercise the app's public camera path.
         adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d',
             "'https://maps.apple.com/frame?center=40.7520,-73.9755&z=16.95&heading=20&pitch=0'",
             '-n', PACKAGE + '/.MainActivity')
@@ -83,10 +83,16 @@ def capture(name):
             adb('shell', 'input', 'swipe', '480', '320', '180', '320', '1800')
             adb('shell', 'input', 'swipe', '180', '320', '480', '320', '1800')
             event(name + '-zoom-' + str(step))
-            # Native app supports double-tap-and-drag one-finger zoom.
-            adb('shell', 'input tap 360 320; input swipe 360 320 360 530 2400')
-            adb('shell', 'input tap 360 320; input swipe 360 320 360 160 2400')
-        for mode in ('Transit', 'Explore'):
+            for zoom in ('17.05', '16.95', '17.4', '16.6'):
+                adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.VIEW', '-d',
+                    "'https://maps.apple.com/frame?center=40.7520,-73.9755&z=" + zoom + "&heading=20&pitch=0'",
+                    '-n', PACKAGE + '/.MainActivity')
+                # Read the actual screen between requests; retain evidence while
+                # Android processes this camera transition instead of sleeping.
+                with OUT.joinpath(name + '-zoom-' + str(step) + '-' + zoom + '.png').open('wb') as f:
+                    subprocess.run(['adb', 'exec-out', 'screencap', '-p'], stdout=f, check=True, timeout=30)
+        # Actual build186 caption, from ui-1.xml and IosChrome.modeLabel().
+        for mode in ('Public Transport', 'Explore'):
             event(name + '-layer-' + mode)
             tap_label('Map modes:', prefix=True)
             tap_label(mode)
