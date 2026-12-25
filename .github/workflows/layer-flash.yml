@@ -10,11 +10,16 @@ permissions:
 jobs:
   capture:
     runs-on: ubuntu-24.04
+    # Unpublished release assets require push access, even for this GET-only fetch.
+    permissions:
+      contents: write
     timeout-minutes: 20
     env:
       FLASH_PROFILE: '1'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Fetch existing build186 diagnostics and matching Frida
         env:
           GH_TOKEN: ${{ github.token }}
@@ -22,6 +27,7 @@ jobs:
           set -euo pipefail
           mkdir -p capture
           gh api -H 'Accept: application/octet-stream' repos/IvanChanPing/iosmaps-core/releases/assets/941860410 > iosmaps-core.apk
+          unset GH_TOKEN
           echo 'ba1cce385fd45e110d438e46500be2a840179ab4e8ec0b5ab27136a35dc3b106  iosmaps-core.apk' > capture/apk.sha256
           sha256sum -c capture/apk.sha256
           echo 'source=57c4d684ac625fa1eb73b2c85748e4c0fec97183 variant=diagnostic native-libraries=public186-identical control-run=51842360806' > capture/identity.txt
