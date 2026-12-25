@@ -8,7 +8,7 @@
 using namespace iosmaps::core;
 struct V { std::int16_t x, y, nx, ny; };
 struct C { std::uint32_t first, count, vertexOffset; };
-struct M { std::vector<V> vertices; std::vector<std::uint32_t> indices; std::vector<C> chunks; };
+struct M { std::vector<V> vertices; std::vector<std::uint32_t> indices; std::vector<C> chunks; std::vector<std::int16_t> heights; };
 int main() {
     std::mt19937 r(7); M m; int bad = 0; std::size_t drawn = 0, all = 0;
     // 40000 small triangles in runs of neighbours, like streets, in two index domains

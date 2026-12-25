@@ -25,7 +25,7 @@ struct PieceBlocks {
             const auto& v = mesh.vertices[std::size_t(c.vertexOffset) + mesh.indices[i]]; auto& b = boxes[i / kIndices];
             b.x0 = std::min(b.x0, v.x); b.y0 = std::min(b.y0, v.y); b.x1 = std::max(b.x1, v.x); b.y1 = std::max(b.y1, v.y); }
         low = high = 0;
-        if constexpr (requires { mesh.heights[0]; }) if (!mesh.heights.empty()) {   // two numbers per corner, the first is the height
+        if (!mesh.heights.empty()) {   // two numbers per corner, the first is the height
             low = 1; high = -1;
             for (std::size_t i = 0; i < mesh.heights.size(); i += 2) { const float h = mesh.heights[i] / 32767.f; low = std::min(low, h); high = std::max(high, h); }
         }
