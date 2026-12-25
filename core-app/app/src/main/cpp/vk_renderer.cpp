@@ -1858,7 +1858,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             for(std::size_t sheet=0;sheet<sheets.size();++sheet){
                 VkClearAttachment depth{};depth.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depth.clearValue.depthStencil={1,0};
                 VkClearRect rectangle{full,0,1};vkCmdClearAttachments(f.cmd,1,&depth,1,&rectangle);
-                if(byDepth)for(const auto pass:below)drawPass(pass,sheet,1,Of::Streets,true);
+                // A fading piece blends every layer it paints: the ground first, then the street on it, so up to a quarter of the ground colour shone
+                // through every street for a moment (owner 2026-12-25 "a lot of flashes on the tiles as I zoom"). Its heights go in first, all of them:
+                // then only the uppermost surface passes the height test and is blended, once. Marks (4, 5) lie on top and stay out of it.
+                const bool fades=std::any_of(live.begin(),live.end(),[&](const Live& l){return l.item->paintStage==paintStage&&l.item->id.layer==2&&l.item->opacity>0&&l.item->opacity<1&&layerOf(l)==sheets[sheet];});
+                if(byDepth&&fades)for(const std::uint8_t pass:{0,6,1,3})drawPass(pass,sheet,1,Of::Streets,true);
+                else if(byDepth)for(const auto pass:below)drawPass(pass,sheet,1,Of::Streets,true);
                 for(const auto pass:passes)drawPass(pass,sheet,1,of);}
         };
         drawSheets({},{0},Of::Streets);

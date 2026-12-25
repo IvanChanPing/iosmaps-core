@@ -70,6 +70,7 @@ vec3 roofColour() {
     int slot = (n.y >> 8) & 255;
     return buildingColour(vec3(n.x & 255, (n.x >> 8) & 255, n.y & 255) / 255.0, slot == 0 ? pc.color.rgb : slot == 1 ? pc.lift.xyz : pc.stripe.xyz, 1.02).rgb;
 }
+invariant gl_Position;   // a fading street is drawn twice, heights then colour: both must agree to the last bit
 void main() {
     bool building = pc.extra.y < 0.0;   // flat buildings in their own colours; they have no heights and no width
     vec2 high = building ? vec2(0.0) : height;
