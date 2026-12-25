@@ -1,0 +1,53 @@
+# Build the upstream capture layer for the existing x86 emulator; no app rebuild.
+name: GFXReconstruct x86 capture layer
+on:
+  push:
+    branches: [codex/layer-reload-frida-20261225]
+    paths: [.github/workflows/gfxreconstruct-tools.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  layer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: LunarG/gfxreconstruct
+          ref: f051b2884fe9b949c96204d869d2dee4fade27aa
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          java-version: '17'
+          distribution: temurin
+      - name: Build the documented upstream x86 layer
+        working-directory: android
+        run: |
+          set -euo pipefail
+          sh gradlew :layer:assembleRelease -Px86_64 -PDisableOpenXR=true
+          test -s layer/build/outputs/aar/layer-release.aar
+      - name: Validate and identify the reusable layer
+        run: |
+          set -euo pipefail
+          mkdir -p retained
+          unzip -p android/layer/build/outputs/aar/layer-release.aar jni/x86_64/libVkLayer_gfxreconstruct.so > retained/libVkLayer_gfxreconstruct.so
+          test -s retained/libVkLayer_gfxreconstruct.so
+          readelf -h retained/libVkLayer_gfxreconstruct.so | tee retained/elf-header.txt
+          grep 'Advanced Micro Devices X86-64' retained/elf-header.txt
+          git rev-parse HEAD > retained/source.txt
+          test "$(cat retained/source.txt)" = f051b2884fe9b949c96204d869d2dee4fade27aa
+          git submodule status --recursive > retained/submodules.txt
+          cp -r LICENSE.md LICENSES retained/
+          cd retained
+          sha256sum libVkLayer_gfxreconstruct.so > layer.sha256
+          sha256sum -c layer.sha256
+      - name: Retain the completed layer independently of capture runs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gfxreconstruct-x86-f051-${{ github.run_id }}
+          path: retained/
+          if-no-files-found: warn
+          retention-days: 7
