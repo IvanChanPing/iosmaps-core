@@ -1,0 +1,26 @@
+# Where the map code reads each style setting: a number 91 to 515, or a constant holding one, that reaches the "which setting" argument of a reader.
+rules:
+  - id: setting-read
+    languages: [cpp]
+    severity: INFO
+    message: "setting $N wanted $X"
+    mode: taint
+    options:
+      taint_interfile: true
+    pattern-sources:
+      - patterns:
+          - pattern: $N
+          - metavariable-regex: { metavariable: $N, regex: '^(9[1-9]|[1-4][0-9][0-9]|50[0-9]|51[0-5]|(style::)?k[A-Z][A-Za-z0-9]*)$' }
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $V.has($X)
+              - pattern: $V.integer($X)
+              - pattern: $V.colour($X, ...)
+              - pattern: $V.number($X, ...)
+          - focus-metavariable: $X
+      - patterns:
+          - pattern-either:
+              - pattern: pid == $X
+              - pattern: pid != $X
+          - focus-metavariable: $X

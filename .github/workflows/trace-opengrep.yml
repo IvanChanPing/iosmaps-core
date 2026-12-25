@@ -1,0 +1,25 @@
+# Lists where the map code reads each style setting, with Opengrep. Builds and publishes no app. Runs only on the branch tools/trace-settings.
+name: Trace settings with Opengrep
+on:
+  push:
+    branches: [tools/trace-settings]
+    paths: ['tools/trace/opengrep/**', '.github/workflows/trace-opengrep.yml']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Get Opengrep
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release download v2.2.0 -R opengrep/opengrep -p opengrep_linux_x86 -O "$RUNNER_TEMP/opengrep" && chmod +x "$RUNNER_TEMP/opengrep" && "$RUNNER_TEMP/opengrep" --version
+      - name: Trace
+        run: |
+          mkdir code && rsync -a --exclude third_party core-app/app/src/main/cpp/ code/
+          "$RUNNER_TEMP/opengrep" scan --enable-interfile --interfile-dedup-by=source-sink --interfile-depth=-1 --dataflow-traces --no-git-ignore --max-target-bytes=0 --timeout=0 --json -o settings-opengrep.json -f tools/trace/opengrep/settings.yaml code
+          jq '{found: (.results|length), scanned: (.paths.scanned|length), errors: [.errors[]|{type, message: (.message[:160])}][:12]}' settings-opengrep.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: settings-opengrep, path: settings-opengrep.json }
