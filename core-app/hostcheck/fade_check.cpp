@@ -127,6 +127,16 @@ int main(){try{
       auto edge=kids;edge.push_back(source({4,10,8}));fast.presented();fast.select(edge,cam,2.02,totals);fast.advance(cam,1/60.);bool there=false;
       fast.each([&](const Item& i){there|=i.id.key==(TileKey{4,10,8})&&i.opacity==1;});
       require(fast.holding()&&there==pieceInView({4,10,8},cam),"a square that came on screen during a fast zoom stayed empty");}
+     // A fast zoom out never shows two levels of detail side by side (owner 2026-12-25: buildings stayed in one spot until the zoom stopped).
+     for(const auto how:{ZoomChange::Whole,ZoomChange::Together}){TileFades<Item> wide;auto cam=camera;cam.zoom=18.4;cam.cx=.3;cam.cy=.4;double now=0;int held=0;
+         for(int i=0;i<40;++i){const int level=int(cam.zoom)-1;const double n=std::exp2(level);std::vector<Item> given;
+             const long mx=long(cam.cx*n),my=long(cam.cy*n);
+             for(long y=my-6;y<=my+6;++y)for(long x=mx-6;x<=mx+6;++x)if(const TileKey k{level,std::uint32_t(x),std::uint32_t(y)};pieceInView(k,cam))given.push_back(source(k));
+             wide.style(how,i<3);wide.select(given,cam,now,totals);wide.advance(cam,1/60.);wide.presented();held+=wide.holding();
+             int least=99,most=0;wide.each([&](const Item& i){if(!i.leaving){least=std::min(least,i.id.key.z);most=std::max(most,i.id.key.z);}});
+             require(least==most,"a fast zoom out shows two levels of detail side by side");
+             now+=1/60.;cam.zoom-=.1;}
+         std::cout<<"fast zoom out: kept its tiles in "<<held<<" of 40 pictures, one level at a time\n";}
      // All together: nothing changes before all are there, or after a second; then all fade in one go, over an old tile that stays in one piece.
      const auto finish=[&](TileFades<Item>& t,const char* what){int n=0;for(;t.active()||!n;++n){t.advance(camera,1/60.);const auto s=look(t);
          float low=2,high=-1;t.each([&](const Item& i){if(!(i.id.key==parent)){low=std::min(low,i.opacity);high=std::max(high,i.opacity);}});

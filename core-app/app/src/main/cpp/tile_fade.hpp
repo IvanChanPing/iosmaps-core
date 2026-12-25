@@ -86,7 +86,7 @@ inline bool pieceInView(const TileKey& key,const CameraState& camera){
 }
 // How the map changes to other tiles while zooming (Preferences > Map while zooming, owner 2026-12-25 "Maybe switch between an se which bes").
 // Pieces: as until build 200, every old tile is cut along the new ones and each part fades by itself.
-// Whole: an old tile stays in one piece and goes when everything on top of it is there; a fast zoom keeps the tiles it has (OURS).
+// Whole: an old tile stays in one piece and goes when everything on top of it is there; a fast zoom keeps the tiles it has while they fill the screen (OURS).
 // Together: the old tiles stay, in the colours of the new zoom, until all new ones are there, then all fade in one go (Google waits like this,
 // US8937627, but does not fade). Single: each new tile fades in the moment it is there, as Whole without waiting in a fast zoom (MapLibre
 // changes its vector tiles like this, without a fade). Owner 2026-12-25: "I want that but with a fad", "Again wit f".
@@ -129,13 +129,17 @@ public:
         for(unsigned y=0;y<2;++y)for(unsigned x=0;x<2;++x)if(!filled({square.z+1,square.x*2+x,square.y*2+y},pieces,camera))return false;
         return true;
     }
-    // The tiles shown now, with the new ones only where those leave the screen empty.
-    std::vector<Item> kept(const std::vector<Item>& items,const CameraState& camera)const{
-        std::vector<TileKey> squares,open;
+    // The new squares where the tiles shown now leave a part of the screen empty.
+    std::vector<TileKey> open(const std::vector<Item>& items,const CameraState& camera)const{
+        std::vector<TileKey> squares,out;
         for(const auto& i:items)if(std::find(squares.begin(),squares.end(),i.region)==squares.end())squares.push_back(i.region);
-        for(const auto& s:squares)if(pieceInView(s,camera)&&!filled(s,wanted_,camera))open.push_back(s);
+        for(const auto& s:squares)if(pieceInView(s,camera)&&!filled(s,wanted_,camera))out.push_back(s);
+        return out;
+    }
+    // The tiles shown now, with the new ones only in those squares.
+    std::vector<Item> kept(const std::vector<Item>& items,const std::vector<TileKey>& empty,const CameraState& camera)const{
         std::vector<Item> out;
-        const auto in=[&](const TileKey& region){return std::any_of(open.begin(),open.end(),[&](const auto& s){return tileContains(s,region);});};
+        const auto in=[&](const TileKey& region){return std::any_of(empty.begin(),empty.end(),[&](const auto& s){return tileContains(s,region);});};
         for(const auto& w:wanted_)if(pieceInView(w.region,camera)&&!in(w.region))out.push_back(w);
         for(const auto& i:items)if(in(i.region))out.push_back(i);
         return out;
@@ -144,11 +148,18 @@ public:
         const bool fresh=changed(given);
         if(!fresh&&!holding_)return;
         const bool may=haveShown_&&!wanted_.empty()&&!given.empty()&&given.front().id.revision==wanted_.front().id.revision&&std::abs(camera.zoom-chosenAt_)<kFar;
-        const bool hold=may&&((change_==ZoomChange::Whole&&std::abs(speed_)>kFast)||(change_==ZoomChange::Together&&!complete_&&(!holding_||now-heldSince_<kPatience)));
-        if(hold&&!fresh)return;
+        bool hold=may&&((change_==ZoomChange::Whole&&std::abs(speed_)>kFast)||(change_==ZoomChange::Together&&!complete_&&(!holding_||now-heldSince_<kPatience)));
+        std::vector<TileKey> empty;
+        if(hold){
+            empty=open(given,camera);
+            // Zooming out the old tiles soon cover only the middle of the screen: with new ones around them, buildings and small streets stood in
+            // that spot alone until the zoom stopped (owner 2026-12-25). So they are kept no longer than they fill the screen.
+            if(!empty.empty()&&camera.zoom<chosenAt_)hold=false;
+            else if(!fresh&&empty.empty())return;
+        }
         if(hold&&!holding_)heldSince_=now;
         asked_=given;
-        std::vector<Item> items=hold?kept(given,camera):given;
+        std::vector<Item> items=hold?kept(given,empty,camera):given;
         if(!hold)chosenAt_=camera.zoom;
         holding_=hold;
         if(items.size()==wanted_.size()&&std::equal(items.begin(),items.end(),wanted_.begin(),same))return;
