@@ -138,6 +138,15 @@ std::shared_ptr<const apple::Manifest> service;          // current manifest (ti
 std::shared_ptr<const style::Sheet> sheet;               // parsed stylesheet
 std::uint64_t serviceRevision = 1;   // content identity, not credentials or camera zoom
 std::uint64_t newestStreet = 0;                          // newest street version the map update file named (mapUpdate)
+// Offline areas (navcam/src/offline.rs, Profile > Offline Maps): the map pieces the user keeps on the phone. offlineDir is set before start().
+extern "C" { struct OfflineBytes { std::uint8_t* data; std::size_t size; };
+std::size_t offline_open(const char* dir, std::size_t size); OfflineBytes offline_tile(std::uint32_t style, std::uint32_t z, std::uint32_t x, std::uint32_t y);
+void offline_free(OfflineBytes b); std::size_t offline_count(); }
+std::string offlineDir;
+std::atomic<bool> noNetwork{false};   // the last request found no network: ask the kept areas first, until a request succeeds or Android reports a network
+std::atomic<std::uint64_t> offlineTiles{0};
+bool savedManifestUsed = false;       // started from the kept version list: ask for a new one when the network is back (guarded by mutex)
+bool offlineGaveUp = false;           // tiles that are not on the phone were given up without a network: asked again when it is back (guarded by mutex)
 bool manifestRefreshWanted = false;                      // a tile was refused kTileRefusalsBeforeNewManifest times in a row
 enum class Work : std::uint8_t { None, Load, Fetch, Build, Restyle, Text };
 const char* workName(Work w) {
@@ -371,9 +380,50 @@ void renewAfterGone(const char* what) {
     changed.notify_all();
 }
 
+std::vector<std::uint8_t> readWholeFile(const std::string& path);
+void writeWholeFile(const std::string& path, const std::vector<std::uint8_t>& bytes);
+// The version list and the stylesheet are kept beside the offline areas, so the app also starts without internet. "" = not one of them.
+std::string keptFile(const char* what) {
+    if (offlineDir.empty() || (std::strcmp(what, "manifest") && std::strcmp(what, "stylesheet"))) return {};
+    return offlineDir + "/" + what + ".kept";
+}
+// Without a network: the answer from what is kept on the phone. tileRequest (apple_tiles.cpp) puts the tile in its headers.
+bool fromPhone(const net::Headers& headers, const char* what, net::Response& r) {
+    if (const std::string file = keptFile(what); !file.empty()) {
+        r.body = readWholeFile(file);
+        if (r.body.empty()) return false;
+        if (!std::strcmp(what, "manifest")) { std::lock_guard<std::mutex> l(mutex); savedManifestUsed = true; }
+        diag::log("%s from the phone bytes=%zu", what, r.body.size());
+    } else {
+        std::uint32_t z = 99, x = 0, y = 0, style = 0;
+        for (const auto& [name, value] : headers) {
+            const auto number = [&](const std::string& s) { return static_cast<std::uint32_t>(std::strtoul(s.c_str(), nullptr, 10)); };
+            if (name == "Maps-Tile-Z") z = number(value);
+            else if (name == "Maps-Tile-X") x = number(value);
+            else if (name == "Maps-Tile-Y") y = number(value);
+            else if (name == "Maps-Tile-Style") { const auto at = value.find("style="); if (at != std::string::npos && value.find("&f=") == std::string::npos) style = number(value.substr(at + 6)); }
+        }
+        if (z > 30 || style == 0) return false;
+        const OfflineBytes tile = offline_tile(style, z, x, y);
+        if (!tile.data) return false;
+        r.body.assign(tile.data, tile.data + tile.size);
+        offline_free(tile);
+        if (const auto n = ++offlineTiles; n == 1 || n % 100 == 0) diag::log("offline area: %llu tiles from the phone, last style %u %u/%u/%u", static_cast<unsigned long long>(n), style, z, x, y);
+    }
+    r.status = 200; r.error.clear();
+    return true;
+}
+
+// The network is back (mutex held): a new version list if the kept one was used, and another try for the tiles given up meanwhile.
+void networkBackLocked() {
+    if (savedManifestUsed) { savedManifestUsed = false; manifestRefreshWanted = true; }
+    if (offlineGaveUp) { offlineGaveUp = false; for (auto& [id, e] : store) e.failed = false; dirty = true; }
+}
+
 net::Response getWithRetry(const std::string& url, const net::Headers& headers, const char* what, int maxRefusals = 0,
                            const std::function<bool()>& cancel = {}) {
     net::Response r;
+    if (noNetwork.load() && fromPhone(headers, what, r)) return r;
     int refusals = 0;
     for (int attempt = 1;; ++attempt) {
         if (cancel && cancel()) { r.cancelled = true; return r; }
@@ -386,7 +436,19 @@ net::Response getWithRetry(const std::string& url, const net::Headers& headers, 
         r = net::get(url, headers, cancel);
         if (!quiet || (r.status != 200 && !r.cancelled)) diag::log("%s attempt=%d status=%ld bytes=%zu ms=%.0f %s", what, attempt, r.status, r.body.size(), r.seconds * 1000,
                   r.error.c_str());
-        if (r.status == 200 || r.cancelled) return r;
+        if (r.cancelled) return r;
+        if (r.status != 0 && noNetwork.exchange(false)) {
+            { std::lock_guard<std::mutex> l(mutex); networkBackLocked(); }
+            changed.notify_all();
+        }
+        if (r.status == 200) { if (const std::string file = keptFile(what); !file.empty()) writeWholeFile(file, r.body); return r; }
+        if (r.status == 0 && r.retryable) {
+            noNetwork = true;
+            if (fromPhone(headers, what, r)) return r;
+            // Apple leaves some map kinds out of its offline areas (lanes, crosswalks). Waiting for those would keep all kFetchThreads busy and hold
+            // back the tiles that are on the phone: one try, then again when the network is back. Only the tile workers ("tile ...") share threads.
+            if (!std::strncmp(what, "tile ", 5) && offline_count() > 0) { std::lock_guard<std::mutex> l(mutex); offlineGaveUp = true; return r; }
+        }
         if (r.status == 410) renewAfterGone(what);
         const bool refused = r.status == 401 || r.status == 403 || r.status == 429 || r.status >= 500;
         if (refused && maxRefusals > 0 && ++refusals >= maxRefusals) return r;
@@ -1389,6 +1451,7 @@ void load() {
         // LabelManagerC2 scale0x1b68a74ec, renderer0x1b68a8160..8208. Android uses the same
         // physical-pixels/point scale as text height. Configure before any tile/raster worker exists.
         configureGlyphRaster(std::max(1,int(5*density)));
+        if (!offlineDir.empty()) diag::log("offline areas: %zu map tiles on the phone", offline_open(offlineDir.data(), offlineDir.size()));
         if (!refreshService(sheetDigest)) return;
         trimDisk();   // size of what earlier runs left on disk (and the LRU trim if over budget)
         for (int i = 0; i < kFetchThreads; ++i) std::thread(netWorker).detach();
@@ -3923,6 +3986,7 @@ void renderLoop() {
 }
 }  // namespace
 
+void setOfflineDir(const std::string& dir) { offlineDir = dir; }
 void start(AAssetManager* assets, const std::string& device, const std::string& diagUrl, const std::string& buildId,
            const std::string& tileCacheDir,const std::function<void()>& initializeText) {
     {
@@ -4447,6 +4511,8 @@ void networkChanged() {
     {
         std::lock_guard<std::mutex> l(mutex);
         epoch = ++networkEpoch;
+        noNetwork = false;
+        networkBackLocked();
     }
     changed.notify_all();
     if (epoch <= 20) diag::log("network: default network usable (event %llu)", static_cast<unsigned long long>(epoch));

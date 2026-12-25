@@ -40,6 +40,17 @@ object NativeCore {
     /** Starts the core once per process: log upload, CA bundle from assets, then the tile load on a native thread.
      *  [tileCacheDir]: folder where built tiles are stored so they are never built twice (the app's cache folder). */
     external fun start(assets: AssetManager, device: String, diagUrl: String, buildId: String, tileCacheDir: String)
+    /** Offline Maps (rea/OfflineMaps.kt), kept by navcam/src/offline.rs. [offlineFolder] before [start]; the others touch files: worker threads only.
+     *  Text is UTF-8 with tabs: a plan line = file, path, bytes to download, 1 when it is here already; an area line = number, bytes, 1 when complete, name. */
+    external fun offlineFolder(dir: String)
+    external fun offlineRequest(south: Double, west: Double, north: Double, east: Double): ByteArray?
+    external fun offlinePlan(answer: ByteArray): ByteArray?
+    /** Takes in "<piece>.part" from the folder; false = it was not whole (the part is gone then). */
+    external fun offlineAdopt(piece: ByteArray): Boolean
+    /** [area]: its name, then one piece per line. */
+    external fun offlineAreaSave(number: Long, area: ByteArray): Boolean
+    external fun offlineAreas(): ByteArray?
+    external fun offlineAreaRemove(number: Long): Boolean
     /** Surface created or resized (SurfaceHolder.surfaceChanged). */
     external fun surface(surface: Surface, width: Int, height: Int)
     /** Surface going away; returns after the render thread released it. */

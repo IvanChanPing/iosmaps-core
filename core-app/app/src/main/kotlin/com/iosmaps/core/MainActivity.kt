@@ -80,6 +80,7 @@ class MainActivity : com.iosmaps.rea.ReaActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Built tiles live in the app's cache folder (Android may clear it when storage is low; the map then downloads again).
+        NativeCore.offlineFolder(com.iosmaps.rea.OfflineMaps.folder(this).absolutePath)
         NativeCore.start(assets, Build.MODEL, if (BuildConfig.DIAG) BuildConfig.DIAG_URL else "off", BuildConfig.BUILD_ID, File(cacheDir, "tiles").absolutePath)
         NativeCore.observeStatus()
         FlyoverLoader.start(applicationContext)   // item 13c-S2: idle until satellite mode plans Flyover tiles

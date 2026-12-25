@@ -17,6 +17,7 @@ namespace iosmaps::core {
 namespace flyover { struct Tile; }
 struct TransitLineInfo; struct TrafficIncident;   // mesh.hpp
 // tileCacheDir: folder for built tiles (2026-12-10 build-once disk cache, created if missing); empty = no disk cache.
+void setOfflineDir(const std::string& dir);   // before start(): folder of the offline areas (navcam/src/offline.rs)
 void start(AAssetManager* assets, const std::string& device, const std::string& diagUrl, const std::string& buildId,
            const std::string& tileCacheDir,const std::function<void()>& initializeText);
 void surface(ANativeWindow* window, int width, int height);   // takes ownership of one window reference

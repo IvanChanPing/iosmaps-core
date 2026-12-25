@@ -117,7 +117,7 @@ private enum class ProfilePage { Main, Places, Reports, Offline, Preferences }
  *   default travel mode). Each row opens its page as its own sheet rising over the profile sheet (as on iOS):
  *   - Places: Pinned / Guides counts + the pinned places list (tap -> place card).
  *   - Reports: "No Reports" empty state (iOS also has "Report a New Issue"; no report backend here -> left out).
- *   - Offline Maps: "No Offline Maps" (the Google map SDK cannot download areas -> no Download button).
+ *   - Offline Maps: OfflinePage, the areas on the phone and "Download This Map Area" (OfflineMaps.kt).
  *   - Preferences: Directions default mode + Driving Avoid Tolls / Highways (RoutePrefs), then Appearance
  *     (Night/Day/Auto) and the developer "Search look" switch that used to be the only things in the old menu.
  * Sign in: Google sign-in is planned last (user decision) -> tapping shows a short "not available yet" note.
@@ -191,7 +191,7 @@ internal fun ProfileSheet(onDismiss: () -> Unit) {
                             ProfilePage.Main -> Unit
                             ProfilePage.Places -> PlacesPage { pl -> DiagLog.post("profile pinned place tap"); onDismiss(); PlaceSearch.openPlace(pl) }
                             ProfilePage.Reports -> EmptyPage("No Reports", "Problems you report about the map show up here.")
-                            ProfilePage.Offline -> EmptyPage("No Offline Maps", "Downloading map areas isn't available in this app yet.")
+                            ProfilePage.Offline -> OfflinePage(ctx)
                             ProfilePage.Preferences -> PreferencesPage(ctx)
                         }
                     }
@@ -271,6 +271,70 @@ private fun ColumnScope.EmptyPage(headline: String, body: String) {
     Spacer(Modifier.height(6.dp))
     BasicText(body, Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 24.dp), style = grey17.copy(fontSize = 15.sp))
     Spacer(Modifier.height(40.dp))
+}
+
+/** offlinePage — Profile > Offline Maps (OfflineMaps.kt): a grey rounded box with one row per area (name, size, blue "Continue" when it is not
+ * finished, red "Delete"), below it a box with the blue "Download This Map Area" for what the map shows now; it first tells the size, then
+ * "Download". While loading: "12 of 57 MB" and "Stop". Page not seen on a phone yet (2026-12-25). */
+@Composable
+private fun ColumnScope.OfflinePage(ctx: Context) {
+    val maps = OfflineMaps
+    LaunchedEffect(Unit) { maps.clearOffer(); maps.refresh() }
+    val running = maps.progress
+    if (maps.areas.isEmpty() && running == null) EmptyPage("No Offline Maps", "Download the area on your map to use it without internet.")
+    else {
+        GroupBox {
+            maps.areas.forEachIndexed { i, a ->
+                if (i > 0) RowDivider()
+                val loading = running?.number == a.number
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        BasicText(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = title17)
+                        BasicText(if (loading) loadingText(running) else if (a.whole) megabytes(a.bytes) else "Not finished",
+                            style = grey17.copy(fontSize = 15.sp))
+                    }
+                    if (loading) TextButton("Stop", ChromeGlass.blue) { maps.cancel() }
+                    else if (running == null) {
+                        if (!a.whole) TextButton("Continue", ChromeGlass.blue) { maps.resume(ctx, a) }
+                        TextButton("Delete", Color(0xFFFF3B30)) { maps.remove(a) }
+                    }
+                }
+            }
+            // A new area is in the list only after its first reading: until then its own row.
+            if (running != null && maps.areas.none { it.number == running.number }) {
+                if (maps.areas.isNotEmpty()) RowDivider()
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(loadingText(running), Modifier.weight(1f), style = title17)
+                    TextButton("Stop", ChromeGlass.blue) { maps.cancel() }
+                }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+    if (running == null) GroupBox {
+        val o = maps.offered
+        if (o == null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (maps.asking) BasicText("Checking the size…", Modifier.padding(14.dp), style = grey17)
+            else TextButton("Download This Map Area", ChromeGlass.blue) { maps.offer(ctx) }
+        } else Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                BasicText(o.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = title17)
+                BasicText(if (o.bytes == 0L) "Already on this phone" else megabytes(o.bytes), style = grey17.copy(fontSize = 15.sp))
+            }
+            TextButton(if (o.bytes == 0L) "Add" else "Download", ChromeGlass.blue) { maps.download(ctx, o) }
+        }
+    }
+    maps.message?.let { BasicText(it, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = grey17.copy(fontSize = 15.sp)) }
+    BasicText("Uses the area your map shows now. Keep the app open while it downloads. Satellite, search and directions still need internet.",
+        Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = grey17.copy(fontSize = 13.sp))
+}
+private fun megabytes(bytes: Long) = if (bytes < 1_000_000) "Less than 1 MB" else "${(bytes + 500_000) / 1_000_000} MB"
+private fun loadingText(p: OfflineMaps.Progress) = if (p.total <= 0) "Downloading…" else "${p.done / 1_000_000} of ${megabytes(p.total)}"
+/** textButton — coloured words, 50 pt high, no box around them. */
+@Composable
+private fun TextButton(text: String, color: Color, onClick: () -> Unit) {
+    BasicText(text, Modifier.height(50.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 14.dp).wrapContentHeight(Alignment.CenterVertically),
+        style = title17.copy(color = color))
 }
 
 /** Purpose/Invocation: profile Preferences includes the persisted blur comparison controls.

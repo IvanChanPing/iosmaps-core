@@ -6,13 +6,13 @@
 //! - Answer: 1 per layer {1 {1 layer, 2 version}, 2 per piece {1 id, 2 path, 3 bytes, 4 bytes to download}}.
 //! - A piece = a cpio archive ("070701"); the name of an entry is its key in hex. A value may be packed with LZFSE ("bvx").
 //! - Map tile (layer 9), _offlineDataKeyForTileKey: 0x19050b864: 4 bytes style, 8 bytes zoom << 59 | x << 29 | y, then a country version as text;
-//!   we use the version without a country. Styles seen: 1, 20, 37, 68, 83, 88.
+//!   we use the version without a country. Styles seen: 1, 20, 37, 53, 68, 73, 83, 88, 90 (zoom 1 to 17); not 58 (lanes) nor 7 (satellite).
 //!
 //! On disk (`dir`): "<layer>-<version>-<id>.cpio" per piece, "<number>.area" per area = its name, then one piece per line. Areas share pieces
 //! (the world's low zooms are one 45 MB piece), so a piece goes only with the last area that uses it.
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -151,15 +151,12 @@ impl Store {
         Ok(())
     }
     pub fn has(&self, piece: &str) -> bool { self.dir.join(piece).is_file() }
-    /// Written beside its place and moved there when whole, so a stop halfway never leaves a broken piece.
-    pub fn save(&mut self, piece: &str, data: &[u8]) -> io::Result<()> {
+    /// Takes in a piece the download wrote as "<piece>.part". It gets its name only when it is whole, so a stop halfway never leaves a broken one.
+    pub fn adopt(&mut self, piece: &str) -> io::Result<()> {
         if piece.contains(['/', '\\']) || !piece.ends_with(".cpio") { return Err(io::ErrorKind::InvalidInput.into()); }
-        entries(io::Cursor::new(data))?;
         let part = self.dir.join(format!("{piece}.part"));
-        let mut f = File::create(&part)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        fs::rename(&part, self.dir.join(piece))?;
+        if let Err(e) = File::open(&part).and_then(entries) { let _ = fs::remove_file(part); return Err(e); }
+        fs::rename(part, self.dir.join(piece))?;
         self.add(piece)
     }
     pub fn tile(&self, style: u32, z: u32, x: u32, y: u32) -> Option<Vec<u8>> {
@@ -237,6 +234,9 @@ pub unsafe extern "C" fn offline_open(dir: *const u8, size: usize) -> usize {
     if let Ok(mut store) = STORE.write() { *store = s; }
     n
 }
+/// Map tiles on the phone.
+#[no_mangle]
+pub extern "C" fn offline_count() -> usize { STORE.read().ok().and_then(|s| Some(s.as_ref()?.tiles.len())).unwrap_or(0) }
 #[no_mangle]
 pub extern "C" fn offline_tile(style: u32, z: u32, x: u32, y: u32) -> Bytes {
     give(STORE.read().ok().and_then(|s| s.as_ref()?.tile(style, z, x, y)))
@@ -259,11 +259,11 @@ pub unsafe extern "C" fn offline_plan(answer: *const u8, size: usize) -> Bytes {
     }).collect::<String>().into_bytes()))
 }
 /// # Safety
-/// Both are text / bytes of the given sizes.
+/// `piece` = `size` bytes of text.
 #[no_mangle]
-pub unsafe extern "C" fn offline_save(piece: *const u8, piece_size: usize, data: *const u8, size: usize) -> bool {
-    let (Ok(piece), Ok(mut store)) = (std::str::from_utf8(view(piece, piece_size)), STORE.write()) else { return false };
-    store.as_mut().is_some_and(|s| s.save(piece, view(data, size)).is_ok())
+pub unsafe extern "C" fn offline_adopt(piece: *const u8, size: usize) -> bool {
+    let (Ok(piece), Ok(mut store)) = (std::str::from_utf8(view(piece, size)), STORE.write()) else { return false };
+    store.as_mut().is_some_and(|s| s.adopt(piece).is_ok())
 }
 /// `text`: the area's name, then one piece per line.
 /// # Safety
@@ -306,6 +306,10 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         d
     }
+    fn save(s: &mut Store, piece: &str, data: &[u8]) -> io::Result<()> {
+        fs::write(s.dir.join(format!("{piece}.part")), data)?;
+        s.adopt(piece)
+    }
     // Real keys of Apple's Denver pieces: roads at zoom 10 (212, 389) and 12 (853, 1553).
     const Z10: &str = "000000145000001A80000185";
     const Z12: &str = "000000146000006AA0000611";
@@ -341,7 +345,7 @@ mod tests {
         let mut s = Store::open(&d).unwrap();
         let packed = [0x62, 0x76, 0x78, 0x2d, 4, 0, 0, 0, 0x74, 0x65, 0x73, 0x74, 0x62, 0x76, 0x78, 0x24];   // "test", the sample of lzfse_rust
         let country = format!("{Z10}5A5A5F404D58");   // the same tile as Mexico sees it
-        s.save("9-1-a.cpio", &cpio(&[(Z10, b"VMP4 one"), (Z12, &packed), (&country, b"other"), ("FFFFFFFF", b"list")])).unwrap();
+        save(&mut s, "9-1-a.cpio", &cpio(&[(Z10, b"VMP4 one"), (Z12, &packed), (&country, b"other"), ("FFFFFFFF", b"list")])).unwrap();
         for s in [&s, &Store::open(&d).unwrap()] {
             assert_eq!(s.tile(20, 10, 212, 389).as_deref(), Some(&b"VMP4 one"[..]));
             assert_eq!(s.tile(20, 12, 853, 1553).as_deref(), Some(&b"test"[..]));
@@ -353,8 +357,8 @@ mod tests {
         let d = folder("cut");
         let mut s = Store::open(&d).unwrap();
         let whole = cpio(&[(Z10, b"VMP4 one")]);
-        assert!(s.save("9-1-a.cpio", &whole[..whole.len() - 8]).is_err() && !s.has("9-1-a.cpio"));
-        assert!(s.save("../9-1-a.cpio", &whole).is_err());
+        assert!(save(&mut s, "9-1-a.cpio", &whole[..whole.len() - 8]).is_err() && !s.has("9-1-a.cpio"));
+        assert!(s.adopt("../9-1-a.cpio").is_err() && !d.join("9-1-a.cpio.part").exists());
         fs::write(d.join("9-1-b.cpio"), &whole[..60]).unwrap();
         assert!(Store::open(&d).unwrap().tiles.is_empty() && !d.join("9-1-b.cpio").exists());
         fs::remove_dir_all(d).unwrap();
@@ -362,8 +366,8 @@ mod tests {
     #[test] fn removing_an_area_keeps_what_another_one_uses() {
         let d = folder("areas");
         let mut s = Store::open(&d).unwrap();
-        s.save("9-1-world.cpio", &cpio(&[(Z10, b"VMP4 world")])).unwrap();
-        s.save("9-1-city.cpio", &cpio(&[(Z12, b"VMP4 city")])).unwrap();
+        save(&mut s, "9-1-world.cpio", &cpio(&[(Z10, b"VMP4 world")])).unwrap();
+        save(&mut s, "9-1-city.cpio", &cpio(&[(Z12, b"VMP4 city")])).unwrap();
         s.save_area(1, "One\nline", &["9-1-world.cpio", "9-1-city.cpio"]).unwrap();
         s.save_area(2, "Two", &["9-1-world.cpio", "9-1-missing.cpio"]).unwrap();
         let a = s.areas();
