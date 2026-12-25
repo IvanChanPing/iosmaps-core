@@ -385,6 +385,22 @@ class CoreMap internal constructor(private val context: Context) {
         NativeCore.unproject(x, y)?.let { clickListener?.onMapClick(LatLng(it[0], it[1])) }
     }
 
+    /** Two quick taps: one zoom level closer, the tapped spot stays under the finger. iOS -[VKDaVinciCameraController tapZoom:levels:]
+     *  0x1b7287b2c: 0.25 s, ease in and out, eye height straight down to 2^-levels around the tapped point = the centre moves the same share of
+     *  the way to it, which is what flyTo does. OURS: levels = 1 (its caller was not read). */
+    internal fun doubleTap(x: Float, y: Float) {
+        val at = NativeCore.unproject(x, y) ?: return
+        val c = NativeCore.mapCamera()
+        val zoom = min(c[3] + 1.0, MAX_ZOOM)
+        if (zoom <= c[3]) return
+        val left = Math.pow(2.0, c[3] - zoom)
+        val fx = mercX(at[1]); val fy = mercY(at[0])
+        var dx = mercX(c[2]) - fx; if (dx > 0.5) dx -= 1.0 else if (dx < -0.5) dx += 1.0
+        val to = latLonOf(fx + dx * left, fy + (mercY(c[1]) - fy) * left)
+        NativeCore.log("coremap double tap zoom ${"%.2f".format(c[3])} to ${"%.2f".format(zoom)}")
+        NativeCore.flyTo(to.latitude, to.longitude, zoom, Double.NaN, Double.NaN, 0.25)
+    }
+
     // Hit tests on a tap only: one NativeCore.project call with the presented frame (pins as the renderer placed them).
     private fun markerAt(x: Float, y: Float): Marker? {
         val shown = markers.filter { it.touchable && it.isVisible && it.alpha > 0f && it.icon != null }.sortedByDescending { it.zIndex }
@@ -434,6 +450,7 @@ class CoreMap internal constructor(private val context: Context) {
     companion object {
         const val MAP_TYPE_NONE = 0; const val MAP_TYPE_NORMAL = 1; const val MAP_TYPE_SATELLITE = 2; const val MAP_TYPE_HYBRID = 4
         private const val AUTO_MS = -1   // iOS duration from the distance (start())
+        private const val MAX_ZOOM = 20.99   // camera.cpp kMaxZoom
         internal fun mercX(lon: Double) = (lon + 180.0) / 360.0
         internal fun mercY(lat: Double): Double { val r = Math.toRadians(lat.coerceIn(-85.05112878, 85.05112878)); return 0.5 - ln(tan(Math.PI / 4 + r / 2)) / (2 * Math.PI) }
         internal fun latLonOf(x: Double, y: Double): LatLng {
@@ -447,7 +464,8 @@ class CoreMap internal constructor(private val context: Context) {
  * CoreMapEvents — map frames and map touches for CoreMap (no drawing, no View: pins and lines are drawn natively).
  * Camera listeners: every vsync it reads NativeCore.mapCamera's frame id; a new id = the map moved (onCameraMove), the same
  * id for IDLE_FRAMES vsyncs with no finger down = idle (onCameraIdle once); the first presented frame = onMapLoaded.
- * Touches: MainActivity's map touch handler forwards each event to [onTouch] (taps / long presses, 12 dp slop).
+ * Touches: MainActivity's map touch handler forwards each event to [onTouch] (taps / double taps / long presses, 12 dp slop). A tap counts
+ * once no second one followed it within Android's double-tap time (0.3 s), so a double tap zooms and opens nothing.
  * Invocation: MainActivity creates it, start() in onResume, stop() in onPause. UI thread only. Status: compile-only; phone
  * UNVERIFIED.
  */
@@ -457,7 +475,7 @@ class CoreMapEvents(context: Context, private val map: CoreMap) : Choreographer.
     private var idleSent = true; private var fingerDown = false; private var loadedSent = false
 
     fun start() { if (running) return; running = true; Choreographer.getInstance().postFrameCallback(this) }
-    fun stop() { running = false; Choreographer.getInstance().removeFrameCallback(this); handler.removeCallbacks(longRunnable) }
+    fun stop() { running = false; Choreographer.getInstance().removeFrameCallback(this); handler.removeCallbacks(longRunnable); handler.removeCallbacks(tapRunnable); tapWaits = false }
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!running) return
@@ -476,14 +494,23 @@ class CoreMapEvents(context: Context, private val map: CoreMap) : Choreographer.
     private var downX = 0f; private var downY = 0f; private var downAt = 0L; private var moved = false; private var longSent = false
     private val slop = 12 * context.resources.displayMetrics.density
     private val longRunnable = Runnable { if (fingerDown && !moved) { longSent = true; map.longPress(downX, downY) } }
+    private var tapWaits = false; private var tapX = 0f; private var tapY = 0f; private var second = false
+    private val tapRunnable = Runnable { if (tapWaits) { tapWaits = false; map.tap(tapX, tapY) } }
+    private val near = android.view.ViewConfiguration.get(context).scaledDoubleTapSlop
     fun onTouch(action: Int, x: Float, y: Float, pointers: Int) {
         when (action) {
-            0 -> { fingerDown = true; downX = x; downY = y; downAt = android.os.SystemClock.uptimeMillis(); moved = false; longSent = false
+            0 -> { second = tapWaits && hypot(x - tapX, y - tapY) <= near
+                handler.removeCallbacks(tapRunnable)
+                if (second) tapWaits = false else tapRunnable.run()   // a finger somewhere else: the tap before it was a single one
+                fingerDown = true; downX = x; downY = y; downAt = android.os.SystemClock.uptimeMillis(); moved = false; longSent = false
                 map.gestureStarted(); idleSent = false; handler.postDelayed(longRunnable, android.view.ViewConfiguration.getLongPressTimeout().toLong()) }
             2 -> if (pointers > 1 || hypot(x - downX, y - downY) > slop) { moved = true; handler.removeCallbacks(longRunnable) }
             5 -> { moved = true; handler.removeCallbacks(longRunnable) }
             1 -> { handler.removeCallbacks(longRunnable); fingerDown = false
-                if (!moved && !longSent && android.os.SystemClock.uptimeMillis() - downAt < android.view.ViewConfiguration.getLongPressTimeout()) map.tap(x, y) }
+                if (!moved && !longSent && android.os.SystemClock.uptimeMillis() - downAt < android.view.ViewConfiguration.getLongPressTimeout()) {
+                    if (second) map.doubleTap(x, y)
+                    else { tapWaits = true; tapX = x; tapY = y; handler.postDelayed(tapRunnable, android.view.ViewConfiguration.getDoubleTapTimeout().toLong()) }
+                } }
             3 -> { handler.removeCallbacks(longRunnable); fingerDown = false }
         }
     }

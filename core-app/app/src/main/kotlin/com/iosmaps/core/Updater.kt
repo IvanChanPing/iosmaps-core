@@ -7,16 +7,23 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.iosmaps.core.nav.NavTrip
+import com.iosmaps.rea.ChromeGlass
 import com.iosmaps.rea.CollectionAction
 import com.iosmaps.rea.CollectionDialog
 import com.iosmaps.rea.MapsAppearance
@@ -27,6 +34,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import kotlin.concurrent.thread
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Own FileProvider class (authority <applicationId>.updates), so it can never clash with one declared by a library. */
@@ -37,7 +45,8 @@ class UpdateFileProvider : FileProvider()
  *  - Each time the app comes to the front (MainActivity.onStart, at most once per 30 min) it asks GitHub for the newest
  *    release of IvanChanPing/iosmaps-core (public, no key).
  *  - The build knows its own number (BuildConfig.BUILD_NUMBER = the N of the release tag "build-N-sha", set only by
- *    build.yml). A higher N shows updateDialog: what changed, "Update" and "Later". Never shown during navigation.
+ *    build.yml). A higher N shows updateDialog: every change since this build (the notes of all releases in between, owner 2026-12-25),
+ *    "Update" and "Later". Never shown during navigation.
  *  - Update downloads iosmaps-core.apk (same fixed signing key) to cache/updates, checks its size and SHA-256 against the
  *    release, then opens Android's installer. If "Install unknown apps" is off for this app, that setting opens first and
  *    the install continues when the user comes back. The file is deleted once that build (or a newer one) is running.
@@ -46,6 +55,7 @@ class UpdateFileProvider : FileProvider()
  */
 object Updater {
     private const val API = "https://api.github.com/repos/IvanChanPing/iosmaps-core/releases/latest"
+    private const val LIST = "https://api.github.com/repos/IvanChanPing/iosmaps-core/releases"
     private const val APK = "iosmaps-core.apk"
     private const val PREFS = "updates"
     private const val KEY = "check"
@@ -109,13 +119,37 @@ object Updater {
             val assets = j.optJSONArray("assets")
             val apk = (0 until (assets?.length() ?: 0)).mapNotNull { assets?.optJSONObject(it) }.firstOrNull { it.optString("name") == APK }
                 ?: run { NativeCore.log("update release $tag has no $APK"); return null }
-            // Release notes are the CHANGELOG lines "- 2026-12-23 15:45 — text": show only the text.
-            val lines = j.optString("body").lines().filter { it.startsWith("- ") }
-                .map { "• " + it.removePrefix("- ").replace(Regex("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} — "), "") }
+            val lines = try { changesSince(BuildConfig.BUILD_NUMBER, n) } catch (e: Exception) {
+                NativeCore.log("update changes failed ${e.javaClass.simpleName} ${e.message?.take(120)}")
+                changes(j)   // the newest build's own notes
+            }
             return Offer(n, apk.getString("browser_download_url"), apk.optLong("size"),
                 apk.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:"),
                 lines.joinToString("\n\n").ifBlank { "A new version of iOS Maps Core is ready." })
         } finally { c.disconnect() }
+    }
+
+    /** Release notes are the CHANGELOG lines "- 2026-12-23 15:45 — text": only the text. */
+    private fun changes(release: JSONObject) = release.optString("body").lines().filter { it.startsWith("- ") }
+        .map { "• " + it.removePrefix("- ").replace(Regex("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} — "), "") }
+
+    /** Blocking: the changes of every release after build [mine] up to [newest], newest first. GitHub lists releases newest first, at most 100 a page. */
+    private fun changesSince(mine: Int, newest: Int): List<String> {
+        val found = sortedMapOf<Int, List<String>>(reverseOrder())
+        val size = (newest - mine).coerceIn(1, 100)
+        for (page in 1..(newest - mine) / size + 1) {
+            val c = open("$LIST?per_page=$size&page=$page")
+            val list = try {
+                if (c.responseCode != 200) throw IOException("http ${c.responseCode}")
+                JSONArray(c.inputStream.bufferedReader().use { it.readText() })
+            } finally { c.disconnect() }
+            val builds = (0 until list.length()).mapNotNull { list.optJSONObject(it) }.mapNotNull { r ->
+                Regex("^build-(\\d+)-").find(r.optString("tag_name"))?.groupValues?.get(1)?.toIntOrNull()?.let { it to r } }
+            for ((n, r) in builds) if (n in mine + 1..newest) found[n] = changes(r)
+            if (list.length() < size || builds.any { it.first <= mine }) break
+        }
+        NativeCore.log("update changes since=$mine to=$newest releases=${found.size} lines=${found.values.sumOf { it.size }}")
+        return found.values.flatten().distinct()
     }
 
     private fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -183,8 +217,8 @@ object Updater {
     }
 }
 
-/** updateDialog — rounded white (dark at night) box in the middle: bold "Build N is available", the list of changes, then blue
- *  "Update (100 MB)" and "Later"; while downloading "Downloading… 43%" and blue "Cancel". Hosted by MainActivity. */
+/** updateDialog — rounded white (dark at night) box in the middle: bold "Build N is available", grey "Changes since your build M", the list of
+ *  changes (scrolls by itself, so the buttons stay in view), then blue "Update (100 MB)" and "Later"; while downloading "Downloading… 43%" and blue "Cancel". Hosted by MainActivity. */
 @Composable
 internal fun UpdateDialog(a: Activity) {
     val trip by NavTrip.state.collectAsState()
@@ -196,7 +230,8 @@ internal fun UpdateDialog(a: Activity) {
     // Back or a tap outside closes the offer, but never stops a running download by accident (Cancel does that).
     CollectionDialog("Build ${offer.build} is available", { if (Updater.progress == null) Updater.dismiss() }) {
         if (progress == null) {
-            BasicText(offer.notes, style = text)
+            BasicText("Changes since your build ${BuildConfig.BUILD_NUMBER}", style = text.copy(fontSize = 13.sp, color = ChromeGlass.gray))
+            Box(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) { BasicText(offer.notes, style = text) }
             CollectionAction("Update (${offer.size / 1_000_000} MB)") { Updater.download(a, offer) }
             CollectionAction("Later") { Updater.dismiss() }
         } else {
