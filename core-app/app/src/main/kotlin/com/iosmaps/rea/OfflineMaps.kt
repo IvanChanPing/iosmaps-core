@@ -16,7 +16,7 @@ import kotlin.concurrent.thread
  * OfflineMaps — map areas kept on the phone (owner list row 34, 2026-12-25), shown by OfflinePage in ProfileSheet.kt: Profile > Offline Maps.
  * Apple's own offline service, as iOS asks it (GeoServices 24B156 batchesForRegion, no key): [offer] asks which pieces the area on the screen
  * needs and how big they are, [download] fetches them, navcam/src/offline.rs checks and keeps them, and the map core reads its tiles from there
- * when there is no network (core.cpp fromPhone). The same map kinds as online except satellite, lanes and crosswalks, which Apple leaves out.
+ * when there is no network (core.cpp fromPhone). Its places are searched when Apple can't be reached (AppleSearch.onPhone). The same map kinds as online except satellite, lanes and crosswalks, which Apple leaves out.
  *
  * The area is written down before its first piece, so a download that stopped (app closed, no network) shows as "Not finished" and goes on with
  * [resume]: pieces that are there are not fetched again. The download runs while the app's process lives. Logs "offline ..." without the name or

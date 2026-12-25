@@ -51,6 +51,10 @@ object NativeCore {
     external fun offlineAreaSave(number: Long, area: ByteArray): Boolean
     external fun offlineAreas(): ByteArray?
     external fun offlineAreaRemove(number: Long): Boolean
+    /** Places in the offline areas, best first: a message with one place record per field 1 (one empty record = nothing found), null = no area with search.
+     *  [words]: lower case, no accents or apostrophes, spaces between; [typing]: the last word may be unfinished. */
+    external fun offlineSearch(words: ByteArray, typing: Boolean, lat: Double, lon: Double, most: Int): ByteArray?
+    external fun offlinePlace(id: Long): ByteArray?
     /** Surface created or resized (SurfaceHolder.surfaceChanged). */
     external fun surface(surface: Surface, width: Int, height: Int)
     /** Surface going away; returns after the render thread released it. */

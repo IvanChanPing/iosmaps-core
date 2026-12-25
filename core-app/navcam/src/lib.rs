@@ -22,6 +22,7 @@ pub mod heights;
 pub mod house_numbers;
 mod name_timer;
 pub mod offline;
+pub mod offline_search;
 pub mod outline;
 mod table;
 pub mod packed;

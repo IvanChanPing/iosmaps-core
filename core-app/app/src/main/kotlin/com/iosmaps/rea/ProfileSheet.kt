@@ -325,7 +325,7 @@ private fun ColumnScope.OfflinePage(ctx: Context) {
         }
     }
     maps.message?.let { BasicText(it, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = grey17.copy(fontSize = 15.sp)) }
-    BasicText("Uses the area your map shows now. Keep the app open while it downloads. Satellite, search and directions still need internet.",
+    BasicText("Uses the area your map shows now. Keep the app open while it downloads. Places can be searched too. Satellite, directions and street addresses still need internet.",
         Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = grey17.copy(fontSize = 13.sp))
 }
 private fun megabytes(bytes: Long) = if (bytes < 1_000_000) "Less than 1 MB" else "${(bytes + 500_000) / 1_000_000} MB"

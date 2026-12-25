@@ -66,6 +66,8 @@ bool offline_adopt(const std::uint8_t* piece, std::size_t size);
 bool offline_area_save(std::uint64_t number, const std::uint8_t* text, std::size_t size);
 OfflineBytes offline_areas();
 bool offline_area_remove(std::uint64_t number);
+OfflineBytes offline_search(const std::uint8_t* words, std::size_t size, bool typing, double lat, double lon, std::size_t most);
+OfflineBytes offline_place(std::uint64_t id);
 }
 namespace {
 std::vector<std::uint8_t> bytesOf(JNIEnv* env, jbyteArray a) {
@@ -83,8 +85,8 @@ jbyteArray take(JNIEnv* env, OfflineBytes b) {   // null = nothing
 }  // namespace
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_offlineFolder(JNIEnv* env, jobject, jstring dir) { iosmaps::core::setOfflineDir(text(env, dir)); }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_offlineRequest(JNIEnv* env, jobject, jdouble south, jdouble west, jdouble north, jdouble east) {
-    const std::uint32_t layers[] = {9};   // map tiles (offline.rs TILES)
-    return take(env, offline_request(south, west, north, east, "en", 2, layers, 1));
+    const std::uint32_t layers[] = {9, 3};   // map tiles, search (offline.rs TILES, SEARCH)
+    return take(env, offline_request(south, west, north, east, "en", 2, layers, 2));
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_offlinePlan(JNIEnv* env, jobject, jbyteArray answer) {
     const auto b = bytesOf(env, answer);
@@ -98,6 +100,11 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_iosmaps_core_NativeCore_offlineAr
     const auto b = bytesOf(env, area);
     return offline_area_save(static_cast<std::uint64_t>(number), b.data(), b.size()) ? JNI_TRUE : JNI_FALSE;
 }
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_offlineSearch(JNIEnv* env, jobject, jbyteArray words, jboolean typing, jdouble lat, jdouble lon, jint most) {
+    const auto b = bytesOf(env, words);
+    return take(env, offline_search(b.data(), b.size(), typing == JNI_TRUE, lat, lon, static_cast<std::size_t>(most > 0 ? most : 0)));
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_offlinePlace(JNIEnv* env, jobject, jlong id) { return take(env, offline_place(static_cast<std::uint64_t>(id))); }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_iosmaps_core_NativeCore_offlineAreas(JNIEnv* env, jobject) { return take(env, offline_areas()); }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_iosmaps_core_NativeCore_offlineAreaRemove(JNIEnv*, jobject, jlong number) {
     return offline_area_remove(static_cast<std::uint64_t>(number)) ? JNI_TRUE : JNI_FALSE;

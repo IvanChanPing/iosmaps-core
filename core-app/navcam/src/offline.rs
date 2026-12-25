@@ -8,6 +8,8 @@
 //! - Map tile (layer 9), _offlineDataKeyForTileKey: 0x19050b864: 4 bytes style, 8 bytes zoom << 59 | x << 29 | y, then a country version as text;
 //!   we use the version without a country. Styles seen: 1, 20, 37, 53, 68, 73, 83, 88, 90 (zoom 1 to 17); not 58 (lanes) nor 7 (satellite).
 //!
+//! - Search (layer 3): one marisa file, read by offline_search.rs. It is unpacked beside its piece ("<piece>.index"), the piece itself is emptied.
+//!
 //! On disk (`dir`): "<layer>-<version>-<id>.cpio" per piece, "<number>.area" per area = its name, then one piece per line. Areas share pieces
 //! (the world's low zooms are one 45 MB piece), so a piece goes only with the last area that uses it.
 use std::collections::{HashMap, HashSet};
@@ -15,8 +17,10 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use crate::offline_search::{best, Index};
 
 pub const TILES: u32 = 9;
+pub const SEARCH: u32 = 3;
 const HEAD: usize = 110;   // cpio "newc": the magic and 13 numbers of 8 hex digits
 const LARGEST: u32 = 64 << 20;
 
@@ -36,9 +40,9 @@ pub fn request(bounds: [f64; 4], language: &str, layers: &[u32]) -> Vec<u8> {
     out
 }
 
-enum Value<'a> { Number(u64), Bytes(&'a [u8]) }
+pub(crate) enum Value<'a> { Number(u64), Bytes(&'a [u8]) }
 /// The fields of one protobuf message; None = not a whole message.
-fn fields(mut b: &[u8]) -> Option<Vec<(u64, Value<'_>)>> {
+pub(crate) fn fields(mut b: &[u8]) -> Option<Vec<(u64, Value<'_>)>> {
     fn number(b: &mut &[u8]) -> Option<u64> {
         let mut v = 0u64;
         for shift in (0..64).step_by(7) {
@@ -129,22 +133,47 @@ fn entries<R: Read + Seek>(r: R) -> io::Result<Vec<(Vec<u8>, u64, u32)>> {
     }
 }
 
+/// An archive with nothing in it: what stays of a search piece once its file is unpacked.
+fn empty_archive() -> Vec<u8> {
+    let mut out = b"070701".to_vec();
+    for i in 0..13 { out.extend(format!("{:08x}", if i == 11 { 11 } else { 0 }).bytes()); }
+    out.extend(b"TRAILER!!!\0\0\0\0");
+    out
+}
+fn layer(piece: &str) -> Option<u32> { piece.split('-').next()?.parse().ok() }
+fn unpack(raw: Vec<u8>) -> io::Result<Vec<u8>> {
+    if !raw.starts_with(b"bvx") { return Ok(raw); }
+    let mut out = Vec::new();
+    lzfse_rust::decode_bytes(&raw, &mut out).map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(out)
+}
+fn read_at(path: &Path, at: u64, size: u32) -> io::Result<Vec<u8>> {
+    let mut f = File::open(path)?;
+    f.seek(SeekFrom::Start(at))?;
+    let mut raw = vec![0; size as usize];
+    f.read_exact(&mut raw)?;
+    unpack(raw)
+}
+
 struct Place { file: u32, at: u64, size: u32 }
-pub struct Store { dir: PathBuf, files: Vec<String>, tiles: HashMap<Vec<u8>, Place> }
+pub struct Store { dir: PathBuf, files: Vec<String>, tiles: HashMap<Vec<u8>, Place>, search: Vec<PathBuf> }
 impl Store {
     /// Reads what is in the folder. A piece that cannot be read is removed: its area shows as not complete and can be downloaded again.
     pub fn open(dir: &Path) -> io::Result<Store> {
         fs::create_dir_all(dir)?;
-        let mut s = Store { dir: dir.to_path_buf(), files: Vec::new(), tiles: HashMap::new() };
+        let mut s = Store { dir: dir.to_path_buf(), files: Vec::new(), tiles: HashMap::new(), search: Vec::new() };
         for e in fs::read_dir(dir)?.flatten() {
             let Ok(name) = e.file_name().into_string() else { continue };
-            if name.ends_with(".part") || name.ends_with(".cpio") && s.add(&name).is_err() { let _ = fs::remove_file(e.path()); }
+            let alone = name.strip_suffix(".index").is_some_and(|piece| !s.has(piece));   // the app stopped between the two files
+            if alone || name.ends_with(".part") || name.ends_with(".cpio") && s.add(&name).is_err() { let _ = fs::remove_file(e.path()); }
         }
         Ok(s)
     }
     fn add(&mut self, name: &str) -> io::Result<()> {
         let list = entries(File::open(self.dir.join(name))?)?;
-        if name.split('-').next().and_then(|l| l.parse().ok()) != Some(TILES) || self.files.iter().any(|f| f == name) { return Ok(()); }
+        let index = self.dir.join(format!("{name}.index"));
+        if layer(name) == Some(SEARCH) && index.is_file() && !self.search.contains(&index) { self.search.push(index); }
+        if layer(name) != Some(TILES) || self.files.iter().any(|f| f == name) { return Ok(()); }
         let file = self.files.len() as u32;
         self.files.push(name.to_string());
         for (key, at, size) in list { self.tiles.insert(key, Place { file, at, size }); }
@@ -155,21 +184,31 @@ impl Store {
     pub fn adopt(&mut self, piece: &str) -> io::Result<()> {
         if piece.contains(['/', '\\']) || !piece.ends_with(".cpio") { return Err(io::ErrorKind::InvalidInput.into()); }
         let part = self.dir.join(format!("{piece}.part"));
-        if let Err(e) = File::open(&part).and_then(entries) { let _ = fs::remove_file(part); return Err(e); }
+        let list = match File::open(&part).and_then(entries) { Ok(l) => l, Err(e) => { let _ = fs::remove_file(part); return Err(e); } };
+        if layer(piece) == Some(SEARCH) {
+            if let Some((_, at, size)) = list.iter().find(|(key, ..)| key.starts_with(b"index_")) {
+                let file = self.dir.join(format!("{piece}.index"));
+                let half = self.dir.join(format!("{piece}.index.part"));
+                fs::write(&half, read_at(&part, *at, *size)?)?;
+                fs::rename(half, file)?;
+                fs::write(&part, empty_archive())?;
+            }
+        }
         fs::rename(part, self.dir.join(piece))?;
         self.add(piece)
     }
     pub fn tile(&self, style: u32, z: u32, x: u32, y: u32) -> Option<Vec<u8>> {
         let p = self.tiles.get(&tile_key(style, z, x, y)[..])?;
-        let mut f = File::open(self.dir.join(&self.files[p.file as usize])).ok()?;
-        f.seek(SeekFrom::Start(p.at)).ok()?;
-        let mut raw = vec![0; p.size as usize];
-        f.read_exact(&mut raw).ok()?;
-        if !raw.starts_with(b"bvx") { return Some(raw); }
-        let mut out = Vec::new();
-        lzfse_rust::decode_bytes(&raw, &mut out).ok()?;
-        Some(out)
+        read_at(&self.dir.join(&self.files[p.file as usize]), p.at, p.size).ok()
     }
+    /// Places of all areas that fit, best first, each as its protobuf record. None = no area with search on the phone.
+    pub fn find(&self, words: &str, typing: bool, near: [f64; 2], most: usize) -> Option<Vec<Vec<u8>>> {
+        if self.search.is_empty() { return None; }
+        let words: Vec<&str> = words.split_whitespace().collect();
+        let all = self.search.iter().filter_map(|f| Index::open(f).ok()).flat_map(|i| i.search(&words, typing, near)).collect();
+        Some(best(all, most).into_iter().map(|f| f.record).collect())
+    }
+    pub fn place(&self, id: u64) -> Option<Vec<u8>> { self.search.iter().find_map(|f| Index::open(f).ok()?.place(id)) }
     pub fn save_area(&self, number: u64, name: &str, pieces: &[&str]) -> io::Result<()> {
         let part = self.dir.join(format!("{number}.area.part"));
         fs::write(&part, format!("{}\n{}\n", name.replace(['\n', '\r'], " "), pieces.join("\n")))?;
@@ -181,7 +220,7 @@ impl Store {
             let mut l = text.lines();
             let name = l.next().unwrap_or_default().to_string();
             let (mut size, mut whole) = (0, true);
-            for p in l.filter(|p| !p.is_empty()) { match fs::metadata(self.dir.join(p)) { Ok(m) => size += m.len(), Err(_) => whole = false } }
+            for p in l.filter(|p| !p.is_empty()) { match fs::metadata(self.dir.join(p)) { Ok(m) => size += m.len() + fs::metadata(self.dir.join(format!("{p}.index"))).map_or(0, |i| i.len()), Err(_) => whole = false } }
             (n, name, size, whole)
         }).collect();
         out.sort();
@@ -198,7 +237,7 @@ impl Store {
         fs::remove_file(self.dir.join(format!("{number}.area")))?;
         let used: HashSet<String> = self.lists().iter().flat_map(|(_, t)| t.lines().skip(1).map(str::to_string).collect::<Vec<_>>()).collect();
         for e in fs::read_dir(&self.dir)?.flatten() {
-            if e.file_name().to_str().is_some_and(|n| n.ends_with(".cpio") && !used.contains(n)) { fs::remove_file(e.path())?; }
+            if e.file_name().to_str().map(|n| n.strip_suffix(".index").unwrap_or(n)).is_some_and(|n| n.ends_with(".cpio") && !used.contains(n)) { fs::remove_file(e.path())?; }
         }
         *self = Store::open(&self.dir)?;
         Ok(())
@@ -285,6 +324,27 @@ pub extern "C" fn offline_area_remove(number: u64) -> bool {
     STORE.write().ok().is_some_and(|mut s| s.as_mut().is_some_and(|s| s.remove_area(number).is_ok()))
 }
 
+/// Records as one message, field 1 repeated. data = null: no area with search on the phone; an empty message cannot be told from that, so "nothing
+/// found" is one empty record.
+fn records(list: Option<Vec<Vec<u8>>>) -> Bytes {
+    give(list.map(|l| {
+        let mut out = Vec::new();
+        for r in &l { bytes(&mut out, 1, r); }
+        if l.is_empty() { bytes(&mut out, 1, &[]); }
+        out
+    }))
+}
+/// `words`: lower case, no accents or apostrophes, spaces between.
+/// # Safety
+/// `words` = `size` bytes of text.
+#[no_mangle]
+pub unsafe extern "C" fn offline_search(words: *const u8, size: usize, typing: bool, lat: f64, lon: f64, most: usize) -> Bytes {
+    let (Ok(words), Ok(store)) = (std::str::from_utf8(view(words, size)), STORE.read()) else { return give(None) };
+    records(store.as_ref().and_then(|s| s.find(words, typing, [lat, lon], most)))
+}
+#[no_mangle]
+pub extern "C" fn offline_place(id: u64) -> Bytes { records(STORE.read().ok().and_then(|s| Some(vec![s.as_ref()?.place(id)?]))) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +421,23 @@ mod tests {
         assert!(s.adopt("../9-1-a.cpio").is_err() && !d.join("9-1-a.cpio.part").exists());
         fs::write(d.join("9-1-b.cpio"), &whole[..60]).unwrap();
         assert!(Store::open(&d).unwrap().tiles.is_empty() && !d.join("9-1-b.cpio").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+    #[test] fn a_search_piece_is_unpacked_found_and_removed_with_its_area() {
+        let d = folder("search");
+        let mut s = Store::open(&d).unwrap();
+        assert!(s.find("harbor", false, [41.5, -81.69], 5).is_none());
+        let key: String = b"index_1_2_3".iter().map(|b| format!("{b:02X}")).collect();
+        save(&mut s, "3-1-a.cpio", &cpio(&[(&key, include_bytes!("../testdata/places.marisa"))])).unwrap();
+        s.save_area(7, "One", &["3-1-a.cpio"]).unwrap();
+        assert!(fs::metadata(d.join("3-1-a.cpio")).unwrap().len() < 200 && s.areas()[0].2 > 4000);
+        for s in [&s, &Store::open(&d).unwrap()] {
+            assert_eq!(s.find("harbor coffee", false, [41.5, -81.69], 5).unwrap().len(), 1);
+            assert_eq!(s.find("zebra", true, [41.5, -81.69], 5).unwrap().len(), 0);
+            assert!(s.place(9002).is_some() && s.tiles.is_empty());
+        }
+        s.remove_area(7).unwrap();
+        assert!(s.find("harbor", false, [41.5, -81.69], 5).is_none() && fs::read_dir(&d).unwrap().next().is_none());
         fs::remove_dir_all(d).unwrap();
     }
     #[test] fn removing_an_area_keeps_what_another_one_uses() {

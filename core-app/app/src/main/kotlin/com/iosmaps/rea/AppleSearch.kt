@@ -38,7 +38,7 @@ object AppleSearch {
     /** SEARCH (requestType 1): searchParameters { maxResults 2, searchString 3, viewportInfo 4 { mapRegion 1 } }. */
     fun search(query: String, viewport: Region?, max: Int = 20): SearchReply? {
         val sp = Pb().varint(2, max.toLong()).str(3, query).also { b -> viewport?.let { b.msg(4, Pb().msg(1, region(it))) } }
-        val r = call(1, Pb().msg(1, sp)) ?: return null
+        val r = call(1, Pb().msg(1, sp)) ?: return onPhone(query, viewport, false, max)?.let { SearchReply(it, null) }
         val gr = r.msg(3)?.msg(1)?.msg(1)
         val reg = gr?.let(::regionOf)
         return SearchReply(places(r), reg)
@@ -47,7 +47,8 @@ object AppleSearch {
     /** AUTOCOMPLETE (requestType 10): autocompleteParameters { requestType 1 = ALL_ENTRIES, allEntries 3 { query 1, viewportInfo 2, maxResults 3 } }. */
     fun autocomplete(query: String, viewport: Region?, max: Int = 10): List<Entry>? {
         val all = Pb().str(1, query).also { b -> viewport?.let { b.msg(2, Pb().msg(1, region(it))) } }.varint(3, max.toLong())
-        val r = call(10, Pb().msg(10, Pb().varint(1, 1).msg(3, all))) ?: return null
+        val r = call(10, Pb().msg(10, Pb().varint(1, 1).msg(3, all)))
+            ?: return onPhone(query, viewport, true, max)?.map { Entry(EntryType.BUSINESS, it.name, emptyList(), it.address, null, muidOf(it.id)) }
         val out = mutableListOf<Entry>()
         for (sec in r.msg(3)?.msg(10)?.msgs(1).orEmpty()) for (e in sec.msgs(3)) {
             val hm = e.msg(1) ?: continue; val main = hm.str(1)?.takeIf { it.isNotBlank() } ?: continue
@@ -62,7 +63,35 @@ object AppleSearch {
     }
 
     /** PLACE_LOOKUP (requestType 5): placeLookupParameters { muids 2 }. */
-    fun lookup(muid: Long): PlaceResult? = call(5, Pb().msg(5, Pb().varint(2, muid)))?.let { places(it).firstOrNull() }
+    fun lookup(muid: Long): PlaceResult? {
+        val r = call(5, Pb().msg(5, Pb().varint(2, muid))) ?: return com.iosmaps.core.NativeCore.offlinePlace(muid)?.let(::records)?.firstOrNull()
+        return places(r).firstOrNull()
+    }
+
+    /** Apple can't be reached: the places in the offline areas (Profile > Offline Maps, navcam/src/offline_search.rs); null = none of them has search.
+     *  Businesses, stations and sights; plain street addresses are in another Apple file we don't read yet. */
+    private fun onPhone(query: String, near: Region?, typing: Boolean, max: Int): List<PlaceResult>? {
+        val words = java.text.Normalizer.normalize(query, java.text.Normalizer.Form.NFD).replace(Regex("[\\p{M}'’]"), "")
+            .lowercase(java.util.Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        if (words.isEmpty()) return null
+        val t0 = System.nanoTime()
+        val found = com.iosmaps.core.NativeCore.offlineSearch(words.toByteArray(), typing, near?.let { (it.south + it.north) / 2 } ?: 0.0,
+            near?.let { (it.west + it.east) / 2 } ?: 0.0, max)?.let(::records)
+        DiagLog.post("offline search typing=$typing found=${found?.size} ms=${(System.nanoTime() - t0) / 1_000_000}")
+        return found
+    }
+    /** Place records of the offline file: 1 id, 2 / 3 the point, 8 entity and 14 bounds as in [places], 13 address as its value 5. Categories are keys there. */
+    private fun records(b: ByteArray): List<PlaceResult> = Pb.parse(b, 0, b.size).msgs(1).mapNotNull { p ->
+        fun point(n: Int) = p.long(n)?.let { Float.fromBits(it.toInt()).toDouble() }
+        val e = p.msg(8) ?: return@mapNotNull null; val id = p.long(1) ?: return@mapNotNull null
+        val name = e.msgs(10).firstNotNullOfOrNull { it.str(3)?.takeIf(String::isNotBlank) } ?: return@mapNotNull null
+        val cats = e.msgs(12).mapNotNull { k -> k.str(4)?.let { (k.long(1) ?: 0L) to it } }
+        val cat = (cats.firstOrNull { it.first == 99L } ?: cats.lastOrNull())?.second?.replace('_', ' ')?.replaceFirstChar { it.uppercase() }
+        val lines = p.msg(13)?.msgs(1)?.firstOrNull()?.msg(3)?.strs(11).orEmpty()
+        PlaceResult("$ID_PREFIX${id.toULong()}", name, (if (lines.size >= 3) lines.dropLast(1) else lines).joinToString(", ").takeIf { it.isNotBlank() }, cat,
+            point(2) ?: return@mapNotNull null, point(3) ?: return@mapNotNull null,
+            e.msg(25)?.msgs(1)?.firstOrNull { it.long(1) == 6L }?.long(2)?.toInt(), p.msg(14)?.let { a -> (a.msg(2) ?: a.msg(1))?.let(::regionOf) })
+    }
 
     private fun regionOf(m: Pb): Region? = Region(m.dbl(5) ?: return null, m.dbl(6) ?: return null, m.dbl(7) ?: return null, m.dbl(8) ?: return null)
     private fun region(r: Region) = Pb().dbl(5, r.south).dbl(6, r.west).dbl(7, r.north).dbl(8, r.east)
