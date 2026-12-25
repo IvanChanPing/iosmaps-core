@@ -7,8 +7,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Map update file + Flyover format rules (owner 2026-12-25: "a separate GitHub ... just an update file the app could
- * automatically pull"). The build box watches Apple's version list, checks that a new version really loads, and pushes
- * map-update.json to github.com/IvanChanPing/iosmaps-updates (tools/map-update on the box).
+ * automatically pull"). The build box watches Apple's version list, checks that a new version really loads, and publishes
+ * map-update.json as a new release of github.com/IvanChanPing/iosmaps-updates (tools/map-update on the box). The app reads
+ * the newest release (owner 2026-12-25); that link answers with a redirect, which HttpURLConnection follows (https to https).
  * Invocation: refreshOnce at app startup; onOpen every time the app comes to the front.
  * Contract: one background fetch with 4 s timeouts, validated cache and built-in fallback.
  * GitHub serves only this small file; map tiles are always fetched directly from Apple.
@@ -51,7 +52,7 @@ object FlyoverRules {
         ),
     )
 
-    const val URL_RULES = "https://raw.githubusercontent.com/IvanChanPing/iosmaps-updates/main/map-update.json"
+    const val URL_RULES = "https://github.com/IvanChanPing/iosmaps-updates/releases/latest/download/map-update.json"
 
     @Volatile var current: Rules = DEFAULT
         private set
