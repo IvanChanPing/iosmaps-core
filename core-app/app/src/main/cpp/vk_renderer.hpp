@@ -392,6 +392,11 @@ private:
         VkDeviceSize heightOffset=0;
         float heightMetres=0;
         std::map<int, std::shared_ptr<const PreparedBatches>> styled; // exact zoom; identical draws share bounds/index, at most4 keys
+        // Last successfully presented style: leaving geometry keeps this look while its replacement fades in.
+        // Shared ownership preserves it through style-cache pruning; tile eviction releases it.
+        std::shared_ptr<const PreparedBatches> shownStyle;
+        int shownStyleKey = -1, fadeStyleKey = -1;
+        double shownStyleAt = -1;
         std::size_t vertexCount = 0, indexCount = 0;
         std::uint64_t lastFrame = 0;                // frame number that last drew it (set at upload: protected 2 frames)
         double lastUsed = 0;                        // clock_ time of that

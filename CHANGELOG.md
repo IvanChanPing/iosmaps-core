@@ -10,3 +10,4 @@
 - Adds a transit tile reader (navcam::transit) and a transit_dump example; transit lines are read but not drawn yet.
 
 - 2026-12-25 16:17 UTC — Source-only small22-source-20261225 administrative finalization supersedes the earlier helper blocker; preserves isolated feature branch and all22 audited fixes.
+- 2026-12-25 17:15 — Keep outgoing tile styles stable while replacements fade in, preventing dark road-edge flashes during zoom transitions; native capture checks preserve the final map appearance.
