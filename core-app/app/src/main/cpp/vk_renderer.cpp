@@ -1679,6 +1679,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Turned or tilted map without standing buildings (no 3D button): everything lies flat.
         const bool flatTurned=globeNearDraw&&!(buildings3d_&&camera_.tilted());
         const Live* current = nullptr;
+        const Live* boundTile = nullptr;   // whose buffers are bound: a tile with nothing on screen never binds its own (submitBatch)
+        struct Cut { std::uint32_t first, count; std::int32_t vertexOffset; };
+        static thread_local std::vector<Cut> cuts;   // the stretches of the batch being drawn
         double viewReachX, viewReachY; viewReach(camera_, viewReachX, viewReachY);   // for PieceBlocks::view
         float globeTilePx = 1.f;   // globe: pixels per tile unit of the current tile (road widths -> tile units)
         float globeTileEastPx = 1.f;   // globe: pixels per tile-x unit there (dash period along tile x)
@@ -1700,11 +1703,6 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if (current == &l) return;
             current = &l;
             push.view[3] = l.item->id.layer == 2 ? groundDepthW : 0.f;   // map.vert depth (solid draws set their own)
-            // Binding 1 = the tile's street-ground heights, or its own vertex bytes when it has none (lift pushed as 0).
-            const VkBuffer buffers[2] = {l.tile->buffer, l.tile->buffer};
-            const VkDeviceSize offsets[2] = {0, l.tile->heightMetres > 0 ? l.tile->heightOffset : 0};
-            vkCmdBindVertexBuffers(f.cmd, 0, 2, buffers, offsets);
-            vkCmdBindIndexBuffer(f.cmd, l.tile->buffer, l.tile->indexOffset, l.tile->indexType);
             setScissor(l.scissor);
             const float* q = l.tile->quant;
             if (globeOn_) {   // map_globe.vert: tile = q * transform.xy + transform.zw, record = view.x
@@ -1780,7 +1778,6 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             // 3D-button view: the same rule through map_globe (globeGroundDepthPipe_, real perspective depth via extra.x).
             const VkPipeline pipe=globeOn_?(claim==2?globeGroundDepthOnlyPipe_:claim?globeFadeSurfacePipe_:mode==2&&globeNearDraw&&(flatTurned||terrainG_>0)&&byHeight?globeGroundDepthPipe_:globeDirect[mode]):
                 claim==2?groundDepthOnlyPipe_:claim?(groundDepthW>0&&current->item->id.layer==2?fadeGroundPipe_:fadeSurfacePipe_):mode==2&&groundDepthW>0&&byHeight?groundDepthPipe_:direct[mode];
-            if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
             push.extra[0] = flatTurned && byHeight ? 2.f : pipe == globeGroundDepthPipe_ || pipe == globeGroundDepthOnlyPipe_ ? 1.f : 0.f;
             if (globeOn_) push.line[0] = byHeight && current->tile->heightMetres > 0 ? b.rise / current->tile->heightMetres : 0.f;
             else push.lift[0] = byHeight ? b.rise * metrePx : 0.f;
@@ -1822,14 +1819,6 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 const float k = tilePx / (b.dashPeriodPt * density_);
                 push.stripe[0] = k * q[0]; push.stripe[1] = 0.f; push.stripe[2] = k * q[2] + 0.5f; push.stripe[3] = 0.5f;   // + 0.5: the painted half comes first
             }
-            // The materials borrow push.lift, which `use` fills once per tile: it goes back after this draw. Left in place, the outlines drawn next took
-            // the packed colours as heights and flew across a turned map (owner 2026-12-25 "Buildin lins is all fucked up").
-            float lift[4]; std::copy(push.lift, push.lift + 4, lift);
-            if (b.ownColours) { push.extra[1] = -1.f; buildingTones(*current->tile, 0.f, push.color, push.lift, push.stripe); }   // map.vert / map_globe.vert
-            if (havePush && std::memcmp(&push, &pushed, sizeof push) == 0) ++stats.commandsSkipped;
-            else { vkCmdPushConstants(f.cmd, globeOn_ ? globeLayout_ : layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
-                   pushed = push; havePush = true; ++stats.pushes; }
-            if (b.ownColours) std::copy(lift, lift + 4, push.lift);
             // Purpose: split a material range across immutable UInt16 domains without changing stencil/pass order.
             // Invocation: every indexed batch; contract: all chunks share one buffer and a per-draw vertex base.
             // Verification: CI reconstructs oversized mesh triangles and exercises this path in the emulator.
@@ -1846,17 +1835,37 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 if (!camera_.oblique && terrainG_ == 0 && camera_.zoom >= 12) part = PieceBlocks::view(current->item->id.key, camera_.cx, camera_.cy, viewReachX, viewReachY,
                     camera_.pixelsPerWorld(), current->tile->quant, padX, padY, part, box);
             }
-            std::size_t corners = 0;
+            cuts.clear();
             const auto& chunks = current->tile->chunks;
             auto c = std::lower_bound(chunks.begin(), chunks.end(), b.first,
                 [](const MeshChunk& chunk, std::uint32_t first) { return chunk.first + chunk.count <= first; });
             for (; c != chunks.end() && c->first < b.first + b.count; ++c) {
                 const auto first = std::max(b.first, c->first);
                 const auto end = std::min(b.first + b.count, c->first + c->count);
-                const auto draw = [&](std::uint32_t from, std::uint32_t count) {
-                    vkCmdDrawIndexed(f.cmd, count, 1, from, static_cast<std::int32_t>(c->vertexOffset), 0); corners += count; };
-                if (part) blocks.each(first, end, box, draw); else draw(first, end - first);
+                const auto keep = [&](std::uint32_t from, std::uint32_t count) { cuts.push_back({from, count, static_cast<std::int32_t>(c->vertexOffset)}); };
+                if (part) blocks.each(first, end, box, keep); else keep(first, end - first);
             }
+            if (cuts.empty()) return false;   // nothing of it is on screen: no pipeline, no values, no buffers either
+            if (pipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe); bound = pipe; }
+            if (boundTile != current) {
+                boundTile = current;
+                const GpuTile& tile = *current->tile;
+                // Binding 1 = the tile's street-ground heights, or its own vertex bytes when it has none (lift pushed as 0).
+                const VkBuffer buffers[2] = {tile.buffer, tile.buffer};
+                const VkDeviceSize offsets[2] = {0, tile.heightMetres > 0 ? tile.heightOffset : 0};
+                vkCmdBindVertexBuffers(f.cmd, 0, 2, buffers, offsets);
+                vkCmdBindIndexBuffer(f.cmd, tile.buffer, tile.indexOffset, tile.indexType);
+            }
+            // The materials borrow push.lift, which `use` fills once per tile: it goes back after this draw. Left in place, the outlines drawn next took
+            // the packed colours as heights and flew across a turned map (owner 2026-12-25 "Buildin lins is all fucked up").
+            float lift[4]; std::copy(push.lift, push.lift + 4, lift);
+            if (b.ownColours) { push.extra[1] = -1.f; buildingTones(*current->tile, 0.f, push.color, push.lift, push.stripe); }   // map.vert / map_globe.vert
+            if (havePush && std::memcmp(&push, &pushed, sizeof push) == 0) ++stats.commandsSkipped;
+            else { vkCmdPushConstants(f.cmd, globeOn_ ? globeLayout_ : layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+                   pushed = push; havePush = true; ++stats.pushes; }
+            if (b.ownColours) std::copy(lift, lift + 4, push.lift);
+            std::size_t corners = 0;
+            for (const auto& cut : cuts) { vkCmdDrawIndexed(f.cmd, cut.count, 1, cut.first, cut.vertexOffset, 0); corners += cut.count; }
             ++stats.batches; stats.vertices += corners;
             // Purpose: distinguish prepared content from submitted visible colour draws for parity acceptance.
             // Invocation: this frame's clipped detail batches; contract: exclude stencil-only masks, no per-draw logging.
@@ -1894,7 +1903,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             if(std::none_of(first,last,[](const auto& l){return l.item->opacity>0;})){stageBegin=stageEnd;continue;}
             if(stageBegin){VkClearAttachment depth{};depth.aspectMask=VK_IMAGE_ASPECT_DEPTH_BIT;depth.clearValue.depthStencil={1,0};
                 VkClearRect rectangle{full,0,1};vkCmdClearAttachments(f.cmd,1,&depth,1,&rectangle);}
-            current=nullptr;bound=VK_NULL_HANDLE;
+            current=boundTile=nullptr;bound=VK_NULL_HANDLE;
             // One depth scale per stage, shared by the raised street ground (map.vert) and the buildings (solid.vert) so their
             // view distances compare (step 4). Same range as the building pass always used.
             double stageDepthRange=std::max(w,h)*8.0;
@@ -1986,7 +1995,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 const VkDeviceSize gridOffsets[2] = {0, 0};   // binding 1 unused by map_globe.vert
                 vkCmdBindVertexBuffers(f.cmd, 0, 2, gridBuffers, gridOffsets);
                 vkCmdBindIndexBuffer(f.cmd, globeGridBuffer_, kGlobeGridIndexOffset, VK_INDEX_TYPE_UINT16);
-                current = nullptr;   // the next use(l) rebinds the tile's own buffers
+                current = boundTile = nullptr;   // the next batch binds its tile's own buffers again
                 const VkPipeline gridPipe = fadingBase ? globeFadeSurfacePipe_ : globeLinePipe_;
                 if (gridPipe != bound) { vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gridPipe); bound = gridPipe; }
                 Push ground = push;
@@ -2030,7 +2039,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             const float g = ground::groundElevationScale(globeView_.centreZoomIos);
             const float w = 1.f / std::max(0.01f, kGroundElevationE * (1.f + (g - 1.f) * kGroundElevationF));
             ground_->draw(f.cmd, groundDraw_, push.rotation, light, frameNumber_, w, kGroundPreserveHeight);
-            bound = VK_NULL_HANDLE; current = nullptr; havePush = false;
+            bound = VK_NULL_HANDLE; current = boundTile = nullptr; havePush = false;
         }
         // Purpose: detailed land cover replaces coarse land colours without covering streets at high zoom.
         // Invocation: every fade cohort, after base fills and before footprints/casing/road surfaces.
@@ -2107,7 +2116,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 ++stats.batches;
             }
             if(!flat.empty()){
-                bound=VK_NULL_HANDLE;current=nullptr;havePush=false;
+                bound=VK_NULL_HANDLE;current=boundTile=nullptr;havePush=false;
                 // The models bind their picture as set 0; on a turned map that is where every tile's place is read. Without this all streets were
                 // gone as soon as a special building was in sight (owner 2026-12-25 "You removed streets", build 178).
                 if(globeOn_)vkCmdBindDescriptorSets(f.cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,globeLayout_,0,1,&globeFrames_[frame_].set,0,nullptr);
@@ -2224,7 +2233,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
             }
             }
             push.extra[2]=push.extra[3]=0.f;
-            current=nullptr;   // the solid buffers replaced the tile's map buffers
+            current=boundTile=nullptr;   // the solid buffers replaced the tile's map buffers
             // Item 13: 3D landmark models (style-73 ch147) placed on the WGS84 ground of their building tile, depth-tested
             // with the buildings. One MVP per instance (double): anchor ECEF + east/north turned by yaw + up, scaled by the
             // tile's metres per tile unit (instance scale is tile units per model unit). OURS: ground height 0, LOD 0.

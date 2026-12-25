@@ -4,13 +4,15 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 15:45 — Less work for every picture of the map: roads and areas that are not on the screen are left out before anything is prepared for them
+- 2026-12-25 15:16 — Zooming in and out costs the phone less: names it has just worked out are kept for a while instead of being worked out again at every zoom step
 - 2026-12-25 15:06 — Streets are back on a turned map near special buildings like the Chrysler Building or Grand Central; build 178 left them out there
 - 2026-12-25 14:58 — Things on the map fade in and out instead of popping: saved places and trip pins (the selected pin keeps its own pop-up and swing), route lines, your location, station dots, traffic icons, road markings and building outlines
 - 2026-12-25 14:58 — Switching the transit map on and off changes the colours softly instead of all at once, and starting a trip no longer flashes a piece of street in the wrong colour
 - 2026-12-25 14:58 — Back to 2D: the 3D buildings stay up while the map tilts down and only go once it is flat, instead of vanishing first
 - 2026-12-25 14:58 — Driving a route: the map keeps moving at the car's speed instead of slowing down at every position
 - 2026-12-25 14:58 — Less to draw around zoom 12 to 14
-- 2026-12-25 15:00 — The whole route is downloaded when a trip starts, for the flat and the 3D map, and again when the route changes, so the map stays complete in places without signal
+- 2026-12-25 15:00 — The whole route is downloaded when a trip starts, for the flat and the 3D map, and again when the route changes, so the map stays complete in places without signal; the files are deleted when the trip ends
 - 2026-12-25 14:46 — Live traffic now shows on the map while you drive or cycle a route, as on the iPhone. Turn it off with "Show Traffic" on the trip's Map card
 - 2026-12-25 14:42 — Starting a trip moves the map to your car in one smooth 1.5 second move, as on the iPhone, instead of zooming in step by step for about 6 seconds
 - 2026-12-25 14:40 — Specially modelled buildings, like the natural history museum and Rockefeller Center, now also show on the flat map, seen from above, instead of an empty block

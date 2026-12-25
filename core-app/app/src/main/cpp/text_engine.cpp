@@ -80,12 +80,15 @@ template<class T> struct Cache {
     std::size_t clear(){std::size_t n=0;for(auto& shard:shards){std::lock_guard<std::mutex> guard(shard.lock);n+=shard.values.size();shard.values.clear();}return n;}
 };
 Cache<Word> artworkImages;Cache<TextLooks> appearances;Cache<std::array<float,2>> roadIntervals;Cache<LabelRanks> labelRanks;Cache<ArrowLook> arrowLooks;
-// Purpose: share live shaped metadata without pinning every name visited in the process.
+// Purpose: share live shaped metadata without pinning every name visited in the process. The last kKept names per shard stay a while longer:
+// every whole zoom step prepares a tile's names anew, and 61 % of all shaping was names shaped before (phone log 2026-12-25). OURS: 8192 names.
 // Invocation: tile preparation. Contract: shard-local in-flight coalescing; weak completed entries and periodic
 // expired-key pruning. Images never enter this cache. Verification: Actions glyph and live-run cost receipts.
 struct Runs {
+    static constexpr std::size_t kKept=128;
     struct Entry { std::weak_ptr<const Word> value;std::shared_future<std::shared_ptr<const Word>> pending; };
-    struct Shard { std::mutex mutex;std::unordered_map<std::string,Entry> entries;unsigned misses=0; };
+    struct Shard { std::mutex mutex;std::unordered_map<std::string,Entry> entries;unsigned misses=0;
+        std::array<std::shared_ptr<const Word>,kKept> kept;std::size_t next=0; };
     std::array<Shard,64> shards;
     template<class Factory> std::shared_ptr<const Word> get(const std::string& key,Factory factory,bool& made){
         auto& shard=shards[std::hash<std::string>{}(key)%shards.size()];
@@ -97,13 +100,14 @@ struct Runs {
             else {producer=std::make_shared<std::promise<std::shared_ptr<const Word>>>();pending=producer->get_future().share();entry.pending=pending;}}
         made=bool(producer);
         if(producer){try{auto value=factory();
-                {std::lock_guard<std::mutex> guard(shard.mutex);auto& entry=shard.entries.at(key);entry.value=value;entry.pending={};
+                {std::lock_guard<std::mutex> guard(shard.mutex);auto& entry=shard.entries.at(key);entry.value=value;entry.pending={};shard.kept[shard.next++%kKept]=value;
                     if(++shard.misses%32==0)for(auto i=shard.entries.begin();i!=shard.entries.end();)
                         if(i->second.value.expired()&&!i->second.pending.valid())i=shard.entries.erase(i);else ++i;}
                 producer->set_value(std::move(value));
             }catch(...){producer->set_exception(std::current_exception());std::lock_guard<std::mutex> guard(shard.mutex);shard.entries.erase(key);}}
         return pending.get();
     }
+    void forget(){for(auto& shard:shards){std::lock_guard<std::mutex> guard(shard.mutex);shard.kept.fill({});}}   // onTrimMemory; names in use stay with their tiles
 } runs;
 
 std::shared_ptr<const Word> shapeRun(JNIEnv* e,const std::string& key,int font,float stretch,const std::string& text,bool upper,int pointBucket,int wrap,bool& made,float expansion,float lineFactor){
@@ -597,7 +601,8 @@ std::shared_ptr<const LabelData> prepareLabels(const MeshStyle& mesh,const std::
 }
 // Purpose: Android onTrimMemory (memory list item 2, 2026-12-14). Invocation: core render thread on a trim signal.
 // Contract: drops the process-wide decoded artwork images and memoised looks/road intervals (rebuilt on the next miss);
-// shaped-run entries are weak and follow their tiles. Returns the entry count dropped, for the trim log.
+// shaped-run entries are weak and follow their tiles, the kept ones are dropped. Returns the entry count dropped, for the trim log.
 std::size_t trimTextCaches(){std::size_t sheetsFreed=0;{std::lock_guard<std::mutex> lock(sheetMutex);sheetsFreed=releaseIdleSheets(true);}
+    runs.forget();
     return artworkImages.clear()+appearances.clear()+roadIntervals.clear()+labelRanks.clear()+arrowLooks.clear()+sheetsFreed;}
 }

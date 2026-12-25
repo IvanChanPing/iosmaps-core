@@ -1358,6 +1358,9 @@ void load() {
         for (int i = 0; i < 2; ++i) std::thread(transitWorker).detach();
         std::thread(numbersWorker).detach();
         for (int i = 0; i < 3; ++i) std::thread(routeWorker).detach();   // a trip's route, idle until setRouteTiles
+        // A trip that ended because the app was closed left its files: they go when no trip has asked for a route after a minute (OURS; a trip that
+        // comes back asks at once and keeps them).
+        std::thread([] { std::this_thread::sleep_for(std::chrono::seconds(60)); if (routeRun.load() == 0) setRouteTiles({}); }).detach();
         std::thread(satelliteWorker).detach(); // satellite mode imagery: two fetch/decode workers (OURS; old app used 4)
         std::thread(satelliteWorker).detach();
         diag::log("tile workers started count=%d local=%d disk cache=%s", kFetchThreads, kLocalThreads,
