@@ -62,7 +62,7 @@ std::vector<OffsetRun> runs(const Strokes& strokes, std::vector<float>& offset) 
         auto& g = groups[{3 - int(s.speed), s.roadType}];
         if (g.attrs.empty()) g.attrs = {{1, s.roadType}, {kSpeed, s.speed}, {kRaised, strokes.z.empty() ? 0u : 1u}};
         g.strips.push_back({s.first, s.count, {}});
-        // Which side of the road; how far is the batch's sideOffset. Driving side 0 = right (New York tiles), else left.
+        // Which side of the road; how far is the batch's sideOffset. Driving side 0 = right, 1 = left (live tiles of ten cities, 2026-12-25).
         std::fill_n(offset.begin() + s.first, s.count, s.side ? -kOffsetRange : kOffsetRange);
     }
     std::vector<OffsetRun> out;

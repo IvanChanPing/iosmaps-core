@@ -349,8 +349,7 @@ object NavMapLayer {
         val spans = DoubleArray(2 * rt.steps.size)
         rt.steps.forEachIndexed { k, s ->
             val end = rt.along[s.endIndex.coerceIn(0, rt.size - 1)]
-            val before = if (k > 0) spans[2 * k - 1] else 0.0
-            spans[2 * k] = if (s.turnStartMeters.isNaN()) end else s.turnStartMeters.coerceIn(min(before, end), end)
+            spans[2 * k] = if (s.turnStartMeters.isNaN()) end else s.turnStartMeters.coerceIn(0.0, end)
             spans[2 * k + 1] = end
         }
         val picture = image("turn-arrow", 128f, 64f, px = true) { c, _, _ -> art("route-arrow.png")?.let { c.drawBitmap(it, 0f, 0f, null) } }
