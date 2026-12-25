@@ -22,6 +22,7 @@
     <application
         android:name="com.iosmaps.rea.IosMapsApp"
         android:label="iOS Maps Core"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:allowBackup="false">
         <!-- Launcher entry "iOS Maps Core": full-screen map surface + small status text (MainActivity.kt). -->

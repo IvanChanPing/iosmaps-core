@@ -50,6 +50,10 @@ public:
     // PID 0x5b): point-label zoom range = first zoom where PID91 is on .. last on + 1 (absent = on, same contract as
     // labelBounds); upper 252 = unbounded. iOS takes max with the feature's own min zoom (Label::layoutForStaging +0x318).
     std::array<float,2> visibleBounds(int style, const Attrs& attrs) const;
+    // Zoom range of the route signs of a road: they are part of its label, so they need the label's first zoom (PID120), the signs' own first zoom
+    // (PID121), "shields visible" (PID128) and PID91. Asked with GroundMode 1, the mode Apple's normal map runs in: county roads have no signs there.
+    // Fits the iPhone: New York at its zoom 10 = no signs, at 11 = interstates and parkways only (sim run 50792429493).
+    std::array<float,2> signBounds(const Attrs& attrs) const;
     // Purpose: share LabelStyle::styleQueryForComponent's ordinary-text attribute boundary with looks.
     // Invocation: tile label preparation/road eligibility. Contract: preserve supplied component65612,
     // otherwise0; nonalternate65594=0. Verification: source primary component query and Actions real tiles.

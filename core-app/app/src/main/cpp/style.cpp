@@ -448,6 +448,20 @@ std::array<float,2> Sheet::visibleBounds(int style,const Attrs& attrs) const {
     return {first,end};
 }
 
+std::array<float,2> Sheet::signBounds(const Attrs& source) const {
+    Attrs attrs=source;
+    for(auto& kv:attrs)if(kv.first==65617)kv.second=1;
+    const int style=match(attrs);
+    if(style<0)return {0,252};
+    float first=252,end=252;bool any=false;
+    for(int z=0;z<24;++z){const auto v=resolve(style,attrs,z);
+        float label=0,sign=0;v.number(120,label);v.number(121,sign);
+        const bool on=(!v.has(91)||v.integer(91))&&(!v.has(128)||v.integer(128))&&float(z)>=label&&float(z)>=std::trunc(sign);
+        if(on&&!any){first=float(z);any=true;}
+        if(any)end=on?252.f:end==252.f?float(z):end;}
+    return {first,end};
+}
+
 bool Sheet::Values::has(std::uint32_t pid) const { return find(raw, pid) != nullptr; }
 
 bool Sheet::Values::colour(std::uint32_t pid, std::uint32_t& argb) const {
