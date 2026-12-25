@@ -75,8 +75,9 @@ public:
     // Zoom fling (owner 2026-12-25 "Google has fling for zoom in an out"; not iOS): a pinch let go while it moves zooms on around its middle and
     // slows down. Zoom levels still to come, 0 = none.
     double zoomFling() const { std::lock_guard<std::mutex> l(mutex_); return zoomLeft_; }
-    // The pinch that just ended: levels a second, how long the fingers rested before the first one lifted, how long until the last one. For the log.
-    struct Lift { double speed = 0, rest = 0, gap = 0; };
+    // The pinch that just ended: levels a second, how long the fingers rested before the first one lifted, how long until the last one, how many
+    // points they were apart. For the log.
+    struct Lift { double speed = 0, rest = 0, gap = 0, apart = 0; };
     Lift lift() const { std::lock_guard<std::mutex> l(mutex_); return lift_; }
     // Fling (2026-12-17, owner "Sling velocit"): after a one-finger pan lifts, the map keeps sliding and slows down with
     // the published UIScrollView deceleration model (d = 0.998 per ms, ends 0.1 pt from the end; camera.cpp). fling() starts it from the platform release speed (px/s,
@@ -111,12 +112,12 @@ private:
     double lowPitch_ = 0;   // pitch limit of a lowView move, 0 = the zoom's
     double flingVx_ = 0, flingVy_ = 0, flingLast_ = 0;   // points per ms, seconds
     bool flingActive_ = false;
-    struct Spread { double at, levels; };   // seconds, log2 of the finger distance
+    struct Spread { double at, levels, points; };   // seconds, log2 of the finger distance on the ground, the distance on the screen
     std::vector<Spread> spreads_;           // of the running pinch, the last 0.1 s
     double pinchX_ = 0, pinchY_ = 0;        // its middle, as Pointer
-    double pinchSpeed_ = 0, pinchEnd_ = 0, pinchRest_ = 0;  // zoom levels a second when the first finger went up, when that was, seconds since the last move
+    double pinchSpeed_ = 0, pinchEnd_ = 0, pinchRest_ = 0, pinchApart_ = 0;  // zoom levels a second when the first finger went up, when that was, seconds since the last move, points apart
     Lift lift_;
-    double zoomLeft_ = 0, zoomWay_ = 0, zoomStart_ = 0;
+    double zoomLeft_ = 0, zoomWay_ = 0, zoomStart_ = 0, zoomDecay_ = 5;
     void startZoomFling(double nowS);
     void zoomAbout(double by, double x, double y);
     double globeMaxZoom_ = 0;

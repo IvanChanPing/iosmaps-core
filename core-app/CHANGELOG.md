@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-25
+- 2026-12-25 23:50 — The zoom that goes on after a pinch now follows how fast your fingers move: a gentle pinch goes on a little, a hard one a lot, whether your fingers are close together or wide apart.
 - 2026-12-25 23:25 — With battery saver on, the app and the map show at most 60 pictures a second, which uses less battery. Without it up to 90, as before.
 - 2026-12-25 23:00 — While zooming, old map tiles now always stay in one piece until the new ones have faded in, the way that lagged least. The choice under Preferences > Map while zooming is gone.
 - 2026-12-25 22:40 — Zooming out fast no longer leaves the buildings standing in one spot while the map around it has none; the whole screen changes together.

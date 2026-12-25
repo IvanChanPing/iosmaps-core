@@ -60,10 +60,13 @@ int main(){try{
      if(f.flinging()||movedPt<499.4||movedPt>499.5+1e-9||std::abs(t-4.25)>0.02)throw std::runtime_error("fling does not match the published model");}
     // Zoom fling: a pinch let go while it moves goes on at its speed, keeps the place in its middle, slows down and stops; a slow, stopped or caught one does not.
     {struct End{double levels,first,slip,time,half;};
-     const auto pinch=[](double perS,double pause,double gap,double pitch,bool caught){Camera z(0.3015,0.3758,18);z.setViewport(1080,2376,3);
+     const auto pinch=[](double perS,double pause,double gap,double pitch,bool caught,double apart=200){   // apart: points between the fingers at the end
+       Camera z(0.3015,0.3758,18);z.setViewport(1080,2376,3);
        if(pitch>0){z.animateTo(0.3015,0.3758,18,0.4,pitch,0,0,true);z.step(0);}
-       const int id[2]={1,2};float x[2]={300,500},y[2]={900,1100};const double mx=400,my=1000;double t=1;z.touch(0,1,id,x,y,t);z.touch(5,2,id,x,y,t);
-       for(int i=1;i<=24;++i){t+=1.0/120;const double h=100*std::exp2(perS*i/120);x[0]=float(mx-h);x[1]=float(mx+h);y[0]=float(my-h);y[1]=float(my+h);z.touch(2,2,id,x,y,t);z.step(t);}
+       const int id[2]={1,2};float x[2],y[2];const double mx=400,my=1000;double t=1;
+       const auto fingers=[&](int i){const double h=apart*3/std::sqrt(8.0)*std::exp2(perS*(i-24)/120);x[0]=float(mx-h);x[1]=float(mx+h);y[0]=float(my-h);y[1]=float(my+h);};fingers(0);
+       z.touch(0,1,id,x,y,t);z.touch(5,2,id,x,y,t);
+       for(int i=1;i<=24;++i){t+=1.0/120;fingers(i);z.touch(2,2,id,x,y,t);z.step(t);}
        const auto ground=[&](double& gx,double& gy){const auto s=z.snapshot();if(!globe::groundPoint(globe::makeView(s.cx,s.cy,s.zoom,s.widthPx,s.heightPx,s.density,s.bearing,s.pitch),float(mx),float(my),gx,gy))throw std::runtime_error("no ground under the pinch");};
        double ax,ay,bx,by;ground(ax,ay);const double from=z.snapshot().zoom;t+=pause;z.touch(6,1,id+1,x+1,y+1,t);t+=gap;z.touch(1,0,id,x,y,t);
        const double start=t;End e{};double last=from,step=1;bool first=true;
@@ -74,7 +77,11 @@ int main(){try{
      for(const double pitch:{0.0,0.6})for(const double v:{6.0,-6.0}){const End e=pinch(v,0.005,0.02,pitch,false);
        std::cout<<"zoom fling "<<v<<" levels/s, tilt "<<pitch<<": "<<e.levels<<" levels in "<<e.time<<" s, starts at "<<e.first<<", place slips "<<e.slip<<" px\n";
        if(e.levels*v<=0||std::abs(e.levels)<0.5||std::abs(e.levels)>2.5||e.time<1||e.time>1.8||std::abs(e.first/v-1)>0.15||std::abs(e.half/std::abs(e.first)-0.5)>0.05||e.slip>2)throw std::runtime_error("zoom fling");}
-     if(std::abs(pinch(-20,0.005,0.02,0,false).levels+2.5)>0.01)throw std::runtime_error("a hard pinch must go on 2.5 levels");
+     if(std::abs(pinch(-20,0.005,0.02,0,false,300).levels+4)>0.01)throw std::runtime_error("the hardest pinch must go on 4 levels");
+     // How far it goes follows the speed of the fingers: twice as fast = twice as far, and just as far whether they are close together or wide apart.
+     const double one=pinch(-4,0.005,0.02,0,false).levels,two=pinch(-8,0.005,0.02,0,false).levels,close=pinch(-12,0.005,0.02,0,false,100).levels,wide=pinch(-4,0.005,0.02,0,false,300).levels;
+     std::cout<<"zoom fling by finger speed: "<<one<<", twice as fast "<<two<<"; same finger speed close "<<close<<", wide "<<wide<<" levels\n";
+     if(std::abs(two/one-2)>0.05||std::abs(close/wide-1)>0.05)throw std::runtime_error("the zoom fling does not follow the finger speed");
      if(pinch(2,0.005,0.02,0,false).levels<0.3||pinch(6,0.005,0.2,0,false).levels<0.3)throw std::runtime_error("a gentle pinch and fingers lifted one after the other must go on too");
      if(pinch(0.5,0.005,0.02,0,false).levels!=0||pinch(6,0.1,0.02,0,false).levels!=0||pinch(6,0.005,0.5,0,false).levels!=0)throw std::runtime_error("a slow or stopped pinch must not go on");
      if(pinch(6,0.005,0.02,0,true).levels>0.1)throw std::runtime_error("a finger must catch the zoom fling");}
