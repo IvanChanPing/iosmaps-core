@@ -52,6 +52,10 @@ Each build installs over the previous one, and the app offers new builds by itse
 ## Not there yet
 - Dark mode
 
+## Known bugs
+
+See [BUGS.md](BUGS.md) for traced defects and parked findings. Parked items are records, not instructions to start work.
+
 ## Code
 | Folder | What it is |
 |---|---|
