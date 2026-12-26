@@ -10,6 +10,23 @@ let renderStyle = null;
 let updates = [];
 const attached = new Set();
 const callSites = new Set();
+let selection = 0;
+// Build218 x86_64 / NDK28.2 vector begins with begin/end pointers (v1/vector:727).
+// Keep complete argument bytes: offline decoding can check record sizes against
+// the count passed by the real Paint assignment, without private object offsets.
+function snapshotSpan(begin, end) {
+    const bytes = parseInt(end.sub(begin).toString(), 16);
+    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error('Invalid native span');
+    if (bytes === 0) return {bytes: 0, hex: ''};
+    const range = Process.findRangeByAddress(begin);
+    if (range === null || !range.protection.includes('r') || end.compare(range.base.add(range.size)) > 0)
+        throw new Error('Native span crosses unreadable memory');
+    const data = new Uint8Array(begin.readByteArray(bytes));
+    return {bytes, hex: Array.from(data, b => b.toString(16).padStart(2, '0')).join('')};
+}
+function snapshotVector(vector) {
+    return snapshotSpan(vector.readPointer(), vector.add(Process.pointerSize).readPointer());
+}
 function ours(address) {
     // Every hook filters the original caller to this app's loaded core module.
     return core !== null && address.compare(core.base) >= 0 && address.compare(core.base.add(core.size)) < 0;
@@ -100,6 +117,28 @@ const observer = Process.attachModuleObserver({onAdded(module) {
         // Retain original call-site/layout identities to distinguish other 128B
         // shader blocks from the map's Push structure during frame inspection.
         for (const entry of module.enumerateExports()) {
+            if (Process.arch === 'x64' && entry.name.startsWith('_ZN7iosmaps4core9TileFadesINS0_10VkRenderer8DrawItemEE6selectE')) {
+                Interceptor.attach(entry.address, {onEnter(args) {
+                    // select(this, given&, camera&, double, totals&): only the
+                    // first six CameraState doubles are read, in declared order.
+                    const camera = args[2];
+                    send({event: 'fade-select', frame, selection: ++selection, time: Date.now(),
+                        camera: ['cx', 'cy', 'zoom', 'zoomShift', 'bearing', 'pitch'].map((name, i) =>
+                            ({name, value: camera.add(i * 8).readDouble()})), given: snapshotVector(args[1])});
+                }});
+                send({event: 'native-bound', method: 'TileFades::select'});
+            }
+            if (Process.arch === 'x64' && entry.name.startsWith('_ZNSt6__ndk16vectorIN7iosmaps4core9TileFadesINS2_10VkRenderer8DrawItemEE5Paint') && entry.name.includes('18__assign_with_size')) {
+                Interceptor.attach(entry.address, {onEnter(args) {
+                    // presented() assigns paint_ to shown_. NDK's __wrap_iter
+                    // contains one pointer; arguments are first, last, count.
+                    // Present observer already incremented frame on return from
+                    // vkQueuePresentKHR, so this copy belongs to frame - 1.
+                    send({event: 'fade-presented', frame: frame - 1, selection, time: Date.now(),
+                        count: args[3].toString(), paint: snapshotSpan(args[1], args[2])});
+                }});
+                send({event: 'native-bound', method: 'TileFades::presented assignment'});
+            }
             if (entry.name.startsWith('_ZN7iosmaps4core10VkRenderer9drawTiles')) {
                 Interceptor.attach(entry.address, {onEnter(args) {renderStyle = args[2].toInt32();}});
                 send({event: 'native-bound', method: 'drawTiles'});
