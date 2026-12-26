@@ -1,4 +1,4 @@
-# Diagnostic build186: native libraries byte-matched to the retained public control.
+# Existing public build218: source matches the mapped renderer, with no app rebuild.
 name: Layer reload flash on Android
 on:
   push:
@@ -15,28 +15,25 @@ permissions:
 jobs:
   capture:
     runs-on: ubuntu-24.04
-    # Unpublished release assets require push access, even for this GET-only fetch.
-    permissions:
-      contents: write
     timeout-minutes: 20
     env:
-      FLASH_PROFILE: '1'
+      FLASH_PROFILE: '0'
       FLASH_GPU: ${{ inputs.gfx_run != '' && '1' || '0' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Fetch existing build186 diagnostics and matching Frida
+      - name: Fetch existing public build218 and matching Frida
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p capture
-          gh api -H 'Accept: application/octet-stream' repos/IvanChanPing/iosmaps-core/releases/assets/941860410 > iosmaps-core.apk
+          gh api -H 'Accept: application/octet-stream' repos/IvanChanPing/iosmaps-core/releases/assets/943377289 > iosmaps-core.apk
           unset GH_TOKEN
-          echo 'ba1cce385fd45e110d438e46500be2a840179ab4e8ec0b5ab27136a35dc3b106  iosmaps-core.apk' > capture/apk.sha256
+          echo 'd9f771ab77179ff2e1e4d44f7c2ca105eb8bc2fdd9d030cfe2516419c4a09fd8  iosmaps-core.apk' > capture/apk.sha256
           sha256sum -c capture/apk.sha256
-          echo 'source=57c4d684ac625fa1eb73b2c85748e4c0fec97183 variant=diagnostic native-libraries=public186-identical control-run=51842360806' > capture/identity.txt
+          echo 'source=ecb03075a2f11d1009b27d5d0b912784e5911403 variant=public build=218 previous-source-control=51845854844' > capture/identity.txt
           unzip -l iosmaps-core.apk | tee capture/apk-files.txt
           grep 'lib/x86_64/libiosmapscore.so' capture/apk-files.txt
           python3 -m pip install 'frida==17.31.1' 'uiautomator2==3.15.2' 'mobly==1.13.1'
@@ -80,7 +77,8 @@ jobs:
             python3 -c 'import logging, subprocess; from pathlib import Path; from mobly.controllers.android_device_lib.adb import AdbProxy; logging.basicConfig(level=logging.DEBUG); device = AdbProxy(subprocess.check_output(["adb", "get-serialno"], text=True).strip()); Path("capture/adb-root.txt").write_bytes(device.root()); device.wait_for_device(); uid = device.shell(["id", "-u"]).decode().strip(); Path("capture/adb-root-uid.txt").write_text(uid); assert uid == "0", "ADB daemon is not root: " + uid'
             adb shell wm size 720x1280
             adb install -r iosmaps-core.apk
-            if [ "$FLASH_GPU" = 1 ]; then adb shell mkdir -p /data/local/debug/vulkan; adb push "$RUNNER_TEMP/gfxreconstruct/libVkLayer_gfxreconstruct.so" /data/local/debug/vulkan/; adb shell chmod 644 /data/local/debug/vulkan/libVkLayer_gfxreconstruct.so; adb shell setprop debug.gfxrecon.capture_process_name com.iosmaps.core; adb shell setprop debug.gfxrecon.capture_file /data/user/0/com.iosmaps.core/layer-flash.gfxr; adb shell setprop debug.gfxrecon.log_level info; adb shell setprop debug.gfxrecon.capture_android_trigger true; adb shell setprop debug.vulkan.layer.1 VK_LAYER_LUNARG_gfxreconstruct; fi
+            # Rooted setup documented by LunarG issue669: use the app library path searched by GraphicsEnvironment. Preserve enforcing mode and the signed APK bytes.
+            if [ "$FLASH_GPU" = 1 ]; then pkg_apk=$(adb shell pm path com.iosmaps.core | tr -d '\r' | sed -n 's/^package:\(.*\/base.apk\)$/\1/p'); case "$pkg_apk" in /data/app/*/base.apk) ;; *) exit 1 ;; esac; pkg_lib="${pkg_apk%/base.apk}/lib/x86_64"; adb shell mkdir -p "$pkg_lib"; adb push "$RUNNER_TEMP/gfxreconstruct/libVkLayer_gfxreconstruct.so" "$pkg_lib/"; adb shell chmod 755 "$pkg_lib" "$pkg_lib/libVkLayer_gfxreconstruct.so"; adb shell restorecon -RF "$pkg_lib"; adb shell ls -ldZ "$pkg_lib" "$pkg_lib/libVkLayer_gfxreconstruct.so" > capture/gfx-layer-access.txt; adb shell sha256sum "$pkg_lib/libVkLayer_gfxreconstruct.so" > capture/gfx-layer-device.sha256; adb shell getenforce > capture/selinux-mode.txt; grep -x Enforcing capture/selinux-mode.txt; adb shell setprop debug.gfxrecon.capture_process_name com.iosmaps.core; adb shell setprop debug.gfxrecon.capture_file /data/user/0/com.iosmaps.core/layer-flash.gfxr; adb shell setprop debug.gfxrecon.log_level info; adb shell setprop debug.gfxrecon.capture_android_trigger true; adb shell setprop debug.vulkan.layers VK_LAYER_LUNARG_gfxreconstruct; fi
             adb push "$RUNNER_TEMP/frida-server" /data/local/tmp/frida-server
             adb shell chmod 755 /data/local/tmp/frida-server
             adb shell '/data/local/tmp/frida-server >/data/local/tmp/frida-server.log 2>&1 &'
