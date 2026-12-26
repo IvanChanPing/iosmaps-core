@@ -168,6 +168,9 @@ public:
             auto old=std::find_if(groups_.begin(),groups_.end(),[&](const auto& g){return g.family==item.family&&g.revision==item.id.revision;});
             const auto member=[&](const Item& candidate){return candidate.family==item.family&&candidate.id.revision==item.id.revision;};
             const auto hasId=[&](const std::vector<Item>& in,const Item& candidate){return std::any_of(in.begin(),in.end(),[&](const auto& value){return member(value)&&value.id==candidate.id;});};
+            // Identity-only reuse: clip changes do not restart this group clock. Capture 51942258264, frames 27-29,
+            // keeps stage 17 as clips grow from z19 to z18; below, the enlarged pieces restart at in=0 while
+            // retained pieces already use this advanced clock for out (old opacity .6, incoming .0667).
             const bool sameSources=std::all_of(items.begin(),items.end(),[&](const auto& value){return !member(value)||hasId(wanted_,value);})&&
                 std::all_of(wanted_.begin(),wanted_.end(),[&](const auto& value){return !member(value)||hasId(items,value);});
             if(old!=groups_.end()&&sameSources)next.push_back(*old);
@@ -177,6 +180,8 @@ public:
         // Partition retained content only when selection changes. Each piece gets one foreground owner,
         // so completion merely flips enabled; no per-frame splitting, allocation, or geometry work.
         // A part of a source that was on screen goes on as it is; a source that grows over more ground fades in there like a new one.
+        // Containment is required here: a same-source child clip cannot seed an enlarged parent clip. Its
+        // arrival restarts independently of the identity-only group clock above; trace the two phases separately.
         const auto before=[&](const Item& item)->const Paint*{const Paint* best=nullptr;
             for(const auto& old:shown_)if(old.enabled&&old.item.id==item.id&&tileContains(old.item.region,item.region)&&(!best||arrived(old)>arrived(*best)))best=&old;
             return best;};
