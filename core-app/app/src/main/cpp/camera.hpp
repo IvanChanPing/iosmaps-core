@@ -1,14 +1,16 @@
 #pragma once
-// camera — iOS Maps Core slice 3a (2026-12-10): the flat north-up map camera, finger gestures, and which tiles a view needs.
+// camera — continuous map position, finger gestures, release motion and flat-view tile demand.
 // World = Web-Mercator unit square, x east, y DOWN (same direction as tile y). Zoom Z is in 256-unit tiles (iOS camera
 // tileSize 256): one world unit = 256 * 2^Z points; points * density = pixels.
 // Facts (JOURNAL "SLICE 3 FACTS", VectorKit 24B156 REA): FlatTileSelector keeps a 256-unit tile at level L once its projected
 // area <= exp2(1.98 - 2 bias) * 256^2 -> top-down L = ceil(Z - 0.99 + bias); data tiles are 512 px (manifest size 2), so the
 // data tile is the selector tile's parent (adjustTileForSize, log2(256/512) = -1); style zoom = Z - 1 (currentStyleZoomLevel).
 // OURS (labelled): bias0, zoom clamp minZoom..20.99 (minZoom = traced iOS zoom-out stop, set by core), x wraps at the
-// antimeridian, no bearing/fling; optional45degree orthographic pitch
-// is app policy, not established iOS intrinsics. Kotlin forwards raw pointers; Camera applies the one view inverse.
-// Thread safety: Camera has its own mutex; touch() runs on the UI thread, snapshot() on the render thread.
+// antimeridian. Bearing/pitch and pan/zoom fling are supported; the optional45degree orthographic mode is app policy.
+// Kotlin forwards raw pointers. core::touch handles pointer-set changes; followFingers consumes Rust TouchPath MOVE
+// samples on the render thread before step()/snapshot(). Camera applies the view inverse and protects its state by mutex.
+// Flat dataTiles uses selectorLevel-1; a turned/tilted or splined-globe view instead uses core::globeDataTiles/globe::selectTiles.
+// Style zoom is a separate choice: changing it restyles retained geometry, rather than necessarily selecting another resource.
 #include <cmath>
 #include <cstdint>
 #include <mutex>

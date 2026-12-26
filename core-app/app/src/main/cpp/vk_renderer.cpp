@@ -2035,6 +2035,10 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
         // Are the street areas told apart by height in this view? groundDepthW is set per stage below.
         const auto streetHeights = [&] { return globeOn_ ? globeNearDraw && (flatTurned || terrainG_ > 0) : groundDepthW > 0; };
         float floorAlpha = 1;   // pass 9: a floor that comes or goes
+        // Final per-batch opacity selection: resolved opaque material uses the two-half tile fade; translucent material
+        // uses opacityThin. LayerFade was already multiplied into the item; markings, outlines and floor add factors here.
+        // The shader multiplies this by intrinsic material alpha and stripe coverage. For a flash trace, record resolved
+        // ARGB, both item alphas, final push.line.w and claim/depth path together; planning counters omit these decisions.
         const auto drawBatch = [&](const DrawBatch& b,int claim=0) {
             const BatchLook look = lookAt(b, current->step, current->part);
             const std::uint8_t of = current->item->id.layer;

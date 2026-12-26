@@ -203,6 +203,10 @@ public:
     // Purpose: protect selected coverage including valid-empty tiles before byte-budget eviction.
     // Invocation: core sets the complete frame dependency set; verification: CI coverage/gesture checks.
     void pin(std::set<TileId> ids) { pinned_ = std::move(ids); }
+    // core::addPlaceItems creates these from admitted coverage; TileFades may retain/reclip copies during replacement.
+    // id.key remains the geometry's resource coordinates; region is its geographic clip; family groups transition clocks.
+    // Several items can reference one GPU tile. Style zoom is not part of TileId and can change without another upload.
+    // Trace id/family/region together with both opacities and the final submit/present result, not a tile count alone.
     struct DrawItem {
         using Identity=TileId;
         TileId id;

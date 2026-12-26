@@ -1,7 +1,8 @@
 #pragma once
 // Purpose: retain the actual presented world pieces beneath joint source-family fades in either zoom direction.
-// Invocation: renderer scene changes, then scalar advance on acquired frames and commit only after present.
-// Contract: no substitute parent lookup, extra colour clear, whole-view hold or animation-only allocation.
+// Invocation: select on scene changes or while holding, advance on acquired frames, snapshot shown_ only after successful present.
+// Contract: coverage_plan owns resource lookup. This class retains chosen geometry and may defer replacement during fast zoom.
+// Selection can allocate; advance changes progress/transforms without rebuilding or uploading source meshes.
 // Owner 2026-12-24 ("every road and change on zoom in or out should fade"; iOS has no such fade): a new tile fades in over the pieces it
 // replaces during the first half of kSeconds, the old ones fade out during the second half, so what both show never gets paler half way.
 // See-through paint would get darker while both show, so it changes places over the whole time (opacityThin). Labels fade on their own.
@@ -138,6 +139,10 @@ public:
         for(const auto& i:items)if(in(i.region))out.push_back(i);
         return out;
     }
+    // The core's given/asked_ set follows current demand; wanted_ is the display selection after the fast-zoom hold.
+    // shown_ is different again: only a successful presentation updates the reversal/retention baseline. Loading continues
+    // outside this class. A hold fills newly exposed squares, and an exposed square during zoom-out releases it.
+    // Trace these sets with family/revision and source IDs; GPU residency alone does not establish displayed coverage.
     void select(const std::vector<Item>& given,const CameraState& camera,double now,FadeTotals& totals){
         const bool fresh=changed(given);
         if(!fresh&&!holding_)return;
@@ -238,6 +243,9 @@ public:
         std::stable_sort(paint_.begin(),paint_.end(),[](const auto& a,const auto& b){return a.item.paintStage<b.item.paintStage;});
         shown_.reserve(paint_.size());
     }
+    // The outgoing share is the slowest covering group, so an uncut old tile waits for all its replacements.
+    // Solid paint arrives in the first half and leaves in the second; translucent paint uses opacityThin instead.
+    // Renderer layer/style/material rules still apply afterwards; these values alone are not final fragment alpha.
     std::size_t advance(const CameraState& camera,double dt){
         if(dt>0){const double rest=std::exp(-30*dt);speed_=zoomKnown_?speed_*rest+(camera.zoom-zoomBefore_)/dt*(1-rest):0;zoomBefore_=camera.zoom;zoomKnown_=true;}
         // The frame that starts a fade may come after a long rest, and a slow frame must not skip it (as LayerFade).

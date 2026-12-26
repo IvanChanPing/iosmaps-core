@@ -1939,7 +1939,7 @@ bool daVinciRoads(const apple::Manifest& svc,const TileKey& cell,const CameraSta
     if(svc.detailCoverage.endpoint.empty())return true;   // manifest without style 61: older tile-presence rule
     return detailCoverageBit(svc,cell)==1;
 }
-// Purpose: adapt native typed regional admission to the app's five resource bundles.
+// Purpose: adapt regional admission to the app's twelve resource layers, filtered by their manifest and feature gates.
 // Invocation: demanded frame after uploads. Contract: ground/roads required, detail/buildings/POIs optional;
 // this adapter is not the native83-type enumeration. Actual source coordinates, content revision,
 // valid-empty residency and disjoint geographic clips survive sparse manifest LODs and retained coverage.
@@ -3376,8 +3376,10 @@ void renderLoop() {
         renderer->pin(pins);
         // Drop detector: a wanted tile drawn exactly last frame and not now (the user's "tiles disappear and reappear").
         const bool still = haveLastCam && cam.cx == lastCam.cx && cam.cy == lastCam.cy && cam.zoom == lastCam.zoom && cam.oblique==lastCam.oblique&&cam.pitch==lastCam.pitch&&cam.bearing==lastCam.bearing;
-        // Coverage measures resource availability, not background-colour pixels (valid land/empty road tiles count).
-        // Disjoint rectangles make lost area detectable even when new arrivals add an equal area elsewhere.
+        // This measures selected source rectangles before renderer fade, cull and presentation, not painted pixels.
+        // It sums rather than unions overlaps (including whole-view globe rectangles), so a percentage may exceed100.
+        // lostPixels sums all layers; disabling an optional overlay contributes too. `still` checks the camera only,
+        // not unchanged layer demand. Correlate source IDs and submitted draws before treating this as a visual drop.
         std::vector<Rect> rects[kMeshLayers];
         const auto area = [](const Rect& r) { return std::max(0.0, r[2] - r[0]) * std::max(0.0, r[3] - r[1]); };
         const auto overlap = [&](const Rect& a, const Rect& b) {

@@ -1,8 +1,8 @@
 #pragma once
 // scene — turns a decoded tile into draw-ready vertices + an ordered batch list for vk_renderer (iOS Maps Core, slice 1).
 // Vertex = 4 floats: x, y (tile units, y up), nx, ny (unit normal in tile units; zero for fills).
-// Fills use stencil winding (nonzero): Stencil batch = triangle fans per ring, Cover batch = the tile quad (vertices 0..5)
-// drawn where the stencil is non-zero (and resets it). Lines are per-segment quads extruded in pixels by the shader.
+// DrawBatch also describes retained packed meshes (mesh.hpp). Base areas use Fill batches of indexed triangles;
+// Stencil/Cover remains a separate supported path, not the representation of every area. Lines are widened by the shader.
 // Slice 2: colours, widths and draw order come from Apple's stylesheet (style.hpp); see buildStyledScene.
 #include "style.hpp"
 #include "vmp4.hpp"
