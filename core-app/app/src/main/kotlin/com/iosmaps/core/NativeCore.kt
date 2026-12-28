@@ -95,7 +95,7 @@ object NativeCore {
     /** Every building of the place shows this floor from now on. */
     external fun setFloor(place: Long, ordinal: Int)
     /** Apple place id whose map icon hides because the selected pin stands there; 0 = none. */
-    external fun setPinnedPlace(place: Long)
+    external fun setPinnedPlace(id: Long, name: String, lat: Double, lon: Double)
     /** Persisted45degree oblique view; retained geometry, labels and native input share the same camera. */
     external fun setOblique(enabled: Boolean)
     /** 3D switch: raised buildings, landmark models and (Satellite) Flyover only while on; a tilt alone stays flat. */

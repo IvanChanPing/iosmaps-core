@@ -101,8 +101,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
 
     private fun publish(places: List<PlaceResult>, badgeDp: Float, request: Int, onPublished: () -> Unit) {
         val wanted = places.associateBy { it.id }
-        com.iosmaps.core.NativeCore.setPinnedPlace(PlaceSearch.selectedId?.takeIf { it in wanted }?.let(AppleSearch::muidOf) ?: 0L)
         val open = PlaceSearch.selectedId?.let { wanted[it] }
+        com.iosmaps.core.NativeCore.setPinnedPlace(AppleSearch.muidOf(open?.id) ?: 0L, open?.name?.takeUnless { isMarkedId(open.id) }.orEmpty(), open?.lat ?: 0.0, open?.lon ?: 0.0)
         com.iosmaps.core.NativeCore.setHikingPlace(open?.lat ?: Double.NaN, open?.lon ?: Double.NaN)
         val retiring = entries.toMap().filter { (id, entry) -> id !in wanted && !entry.retiring }.entries.iterator()
         val pending = wanted.entries.iterator()
@@ -366,13 +366,17 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
      * style-11 artwork); its fill colour is sampled above the glyph for the dot. Head, front (tail + picture), dot
      * and name are separate pictures, because iOS moves them separately. */
     private fun selectedArt(place: PlaceResult): Art {
-        val key = "${place.id}|${place.name}|${place.type}|${LiveTune.selectedPinLabelSp}|${LiveTune.selectedPinRingRatio}|${LiveTune.selectedPinLabelMaxDp}"
+        val key = "${place.id}|${place.name}|${place.type}|${place.poiType}|${LiveTune.selectedPinLabelSp}|${LiveTune.selectedPinRingRatio}|${LiveTune.selectedPinLabelMaxDp}"
         lastArt?.takeIf { it.key == key }?.let { return it }
         if (isMarkedId(place.id)) return droppedArt(key).also { lastArt = it }
-        val badge = BitmapFactory.decodeResource(res, placeGlyph(place.type, place.poiType), BitmapFactory.Options().apply { inScaled = false })
-        val k = 60f / (IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT) // dp per badge pixel: the badge's circle is 60 across, as in the iPhone app (shop pin measured 2026-12-28)
+        // Apple's largest drawing of the picture on its coloured disc (assets/pins); the map's badge, 38 px wide with rim and shadow, only where there is none.
+        val glyph = placeGlyph(place.type, place.poiType)
+        val large = PinDiscs.slotOf(place)?.let { PinDiscs.saved(res, it, PinDiscs.PX.toInt(), 0f, true) } ?: PinDiscs.of(res, glyph, place.poiType)
+        val badge = large ?: BitmapFactory.decodeResource(res, glyph, BitmapFactory.Options().apply { inScaled = false })
+        val across = if (large != null) PinDiscs.PX else IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT // the circle, in badge pixels
+        val k = 60f / across // dp per badge pixel: the circle is 60 across, as in the iPhone app (shop pin measured 2026-12-28)
         val bw = badge.width * k; val bh = badge.height * k
-        val fill = badge.getPixel(badge.width / 2, (badge.height / 2 - IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT * 0.37f).roundToInt()
+        val fill = badge.getPixel(badge.width / 2, (badge.height / 2 - across * 0.37f).roundToInt()
             .coerceIn(0, badge.height - 1)) or 0xFF000000.toInt()
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD; textSize = LiveTune.selectedPinLabelSp; color = 0xFF1C1C1E.toInt(); textAlign = Paint.Align.CENTER
@@ -383,12 +387,12 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val ringW = bw * LiveTune.selectedPinRingRatio; val ringH = bh * LiveTune.selectedPinRingRatio
         // Place by the CIRCLE, not the PNG box: the 114 px box is mostly transparent padding (circle = 19 pt = 38 px,
         // centred). Sizing from the box put the balloon ~70 dp too high and clipped its top (user phone shots 2026-12-08).
-        val ringR = IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT * k * LiveTune.selectedPinRingRatio / 2f
+        val ringR = across * k * LiveTune.selectedPinRingRatio / 2f
         val cy = TIP - RISE
         val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
         // The badge's solid shape in one colour. Its soft shadow (less than half see-through) is left out: tinted, it was a square of colour.
         fun shape(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = android.graphics.ColorMatrixColorFilter(floatArrayOf(0f, 0f, 0f, 0f, Color.red(color).toFloat(),
+            colorFilter = if (large != null) android.graphics.PorterDuffColorFilter(color, android.graphics.PorterDuff.Mode.SRC_IN) else android.graphics.ColorMatrixColorFilter(floatArrayOf(0f, 0f, 0f, 0f, Color.red(color).toFloat(),
                 0f, 0f, 0f, 0f, Color.green(color).toFloat(), 0f, 0f, 0f, 0f, Color.blue(color).toFloat(), 0f, 0f, 0f, 6f, -765f))
         }
         val silhouette = shape(Color.WHITE)

@@ -495,37 +495,43 @@ abstract class ReaActivity : ComponentActivity() {
         }
     }
 
+    /** Home and Work on the map as in Apple Maps (seen there 2026-12-28, its zoom = ours + 1): nothing when far out, a small dot from 14.6, the round icon,
+     * as large as the other places' icons, from 16. While its card is open its pin stands there instead. */
     private fun wireHomeWorkMarkers(map: GoogleMap) {
-        val shown = ArrayList<Marker>()
+        val shown = ArrayList<Pair<String, Marker>>()
+        fun stepOf(zoom: Float) = if (zoom < LiveTune.homeWorkDotZoom) 0 else if (zoom < LiveTune.homeWorkIconZoom) 1 else 2
+        var step = stepOf(map.cameraPosition.zoom)
+        fun look(m: Marker, slot: String) {
+            m.isVisible = step > 0 && (m.tag as? PlaceResult)?.id != PlaceSearch.selectedId
+            if (step > 0) m.setIcon(homeWorkIcon(slot, step == 1))
+        }
+        homeWorkZoom = { zoom ->
+            val now = stepOf(zoom)
+            if (now != step) { step = now; shown.forEach { (slot, m) -> look(m, slot) }; if (shown.isNotEmpty()) DiagLog.post("home/work markers step=$now zoom=$zoom") }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 snapshotFlow { HomeWorkPlaces.home to HomeWorkPlaces.work }.collect { (home, work) ->
-                    shown.forEach { it.remove() }; shown.clear()
+                    shown.forEach { it.second.remove() }; shown.clear()
                     listOfNotNull(home?.let { "home" to it }, work?.let { "work" to it }).forEach { (slot, p) ->
-                        map.addMarker(MarkerOptions().position(LatLng(p.lat, p.lon)).anchor(0.5f, 0.5f).icon(homeWorkIcon(slot))
-                            .zIndex(-0.5f).title(if (slot == "home") "Home" else "Work")).let { m -> m.tag = p; shown += m }
+                        val name = if (slot == "home") "Home" else "Work"
+                        map.addMarker(MarkerOptions().position(LatLng(p.lat, p.lon)).anchor(0.5f, 0.5f).icon(homeWorkIcon(slot, false))
+                            .zIndex(-0.5f).title(name)).let { m -> m.tag = p.copy(name = name, address = p.address ?: p.name); shown += slot to m; look(m, slot) }
                     }
-                    DiagLog.post("home/work markers shown=${shown.size}")
+                    DiagLog.post("home/work markers shown=${shown.size} step=$step")
                 }
             }
         }
-    }
-
-    private fun homeWorkIcon(slot: String): BitmapDescriptor {
-        val d = resources.displayMetrics.density
-        val px = (LiveTune.homeWorkMarkerDp * d).roundToInt().coerceAtLeast(8)
-        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp); val r = px / 2f
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = android.graphics.Color.WHITE; c.drawCircle(r, r, r, paint)
-        val (top, bottom) = if (slot == "work") 0xFFAA8269.toInt() to 0xFF7B5844.toInt() else 0xFF30DBF9.toInt() to 0xFF059FB9.toInt()
-        paint.shader = android.graphics.LinearGradient(0f, 0f, 0f, px.toFloat(), top, bottom, android.graphics.Shader.TileMode.CLAMP)
-        c.drawCircle(r, r, r - 1.5f * d, paint); paint.shader = null
-        ContextCompat.getDrawable(this, if (slot == "work") R.drawable.ic_work_glyph else R.drawable.ic_home_glyph)?.let { g ->
-            val inset = (px * 0.22f).roundToInt()
-            g.setBounds(inset, inset, px - inset, px - inset); g.draw(c)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { snapshotFlow { PlaceSearch.selectedId }.collect { shown.forEach { (slot, m) -> look(m, slot) } } }
         }
-        return BitmapDescriptorFactory.fromBitmap(bmp)
+    }
+    private var homeWorkZoom: (Float) -> Unit = {}
+    private val homeWorkIcons = HashMap<String, BitmapDescriptor>()
+
+    private fun homeWorkIcon(slot: String, dot: Boolean): BitmapDescriptor = homeWorkIcons.getOrPut("$slot $dot ${LiveTune.homeWorkMarkerDp}") {
+        val d = resources.displayMetrics.density
+        BitmapDescriptorFactory.fromBitmap(PinDiscs.saved(resources, slot, ((if (dot) 6f else LiveTune.homeWorkMarkerDp) * d).roundToInt().coerceAtLeast(8), d, !dot))
     }
 
     private fun favouriteStarIcon(): BitmapDescriptor {
@@ -610,7 +616,7 @@ abstract class ReaActivity : ComponentActivity() {
         map.onBadgeTap = { x, y -> mapMode == MapMode.Transit && !navigating && Directions.place == null && MapLine.tapBadge(x, y) }
         // A traffic icon opens its card; a tap anywhere else closes it.
         map.onIncidentTap = { x, y -> !navigating && Directions.place == null && MapIncident.tap(x, y) }
-        map.setOnMapClickListener { if (!navigating && Directions.place == null) PlaceSearch.closeCard() }
+        map.setOnMapClickListener { if (!navigating && Directions.place == null) PlaceSearch.minimizeCard() }
         map.setOnMapLongClickListener { position ->
             if (LiveTune.markMyLocation && !navigating && Directions.place == null) {
                 PlaceSearch.markLocation(this, position.latitude, position.longitude)
@@ -801,6 +807,7 @@ abstract class ReaActivity : ComponentActivity() {
     private var chromeAt = 0L
     /** moving: the heading in quarter degrees (under a quarter of a pixel at the compass needle), so tiny turns during a pinch draw nothing. */
     private fun publishCamera(map: GoogleMap, moving: Boolean = false) {
+        homeWorkZoom(map.cameraPosition.zoom)
         val p = map.cameraPosition
         if (p.zoom != MapChromeState.zoom) MapChromeState.zoomTick++
         MapChromeState.bearing = if (moving) kotlin.math.round(p.bearing * 4) / 4 else p.bearing; MapChromeState.tilt = p.tilt; MapChromeState.zoom = p.zoom; MapChromeState.latitude = p.target.latitude; MapChromeState.longitude = p.target.longitude

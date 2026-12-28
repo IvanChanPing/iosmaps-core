@@ -4,6 +4,9 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-28
+- 2026-12-28 17:16 — The picture in the pin of a place is sharp now, and the map's own icon and name no longer show under the pin. Places from the suggestions get their own picture instead of a grey one.
+- 2026-12-28 17:16 — A tap on an empty spot of the map now makes the card of a place small instead of closing it. The X closes it.
+- 2026-12-28 17:16 — Home and Work show on the map as on the iPhone: nothing when far out, then a small dot, then an icon as large as the others. Their pin says Home or Work.
 - 2026-12-28 15:43 — The red pin of a long press now shrinks to a small icon on its spot when you tap away or close its card, as on the iPhone. Tap that icon and it grows back. A tap on an empty spot of the map now closes the card of a place.
 - 2026-12-28 15:20 — Pins have the size and shape of the iPhone now (they were about 15 % too small), both on a tapped place and on a long press. The red pin of a long press grows out of the spot and sways, its small dot grows last and stays still, and nothing fades.
 

@@ -30,6 +30,7 @@
 #include "transit.hpp"
 #include "vk_renderer.hpp"
 #include "vmp4.hpp"
+#include <cctype>
 #include <android/configuration.h>
 #include <android/thermal.h>
 #include <dirent.h>
@@ -308,6 +309,32 @@ std::map<int, MarkImageState> markImages;
 std::vector<int> markImageChanges;   // ids set or released since the renderer took them (released = absent from markImages)
 std::uint64_t markVersion = 0;
 std::vector<LabelTap> labelTaps, dotTaps;   // under mutex: what answers a tap (placeAt); written by the render thread
+struct PinnedWish { std::uint64_t id = 0; std::string name; double lat = 0, lon = 0; bool found = false; } pinnedWish;   // under mutex, see findPinned
+// Letters and digits only, small: "Joe's\nPizza" and "Joes Pizza" are one name.
+std::string bareName(const std::string& s) {
+    std::string out;
+    for (const char c : s) { const auto u = static_cast<unsigned char>(c); if (u >= 0x80 || std::isalnum(u)) out += static_cast<char>(u < 0x80 ? std::tolower(u) : u); }
+    return out;
+}
+// Which label on the map is the place under the selected pin: the one with its id, else the nearest one of the same name within 60 m.
+// A label that is already hidden is not among labelTaps, so no hit keeps what is set. mutex held; true = another label hides from now on.
+bool findPinned() {
+    if (!pinnedWish.id && pinnedWish.name.empty()) return false;
+    std::uint64_t hit = 0; double best = 60;
+    for (const auto& t : labelTaps) {
+        if (!t.place) continue;
+        if (t.place == pinnedWish.id) { hit = t.place; break; }
+        const std::string name = bareName(t.name);
+        if (pinnedWish.found || pinnedWish.name.empty() || name != pinnedWish.name) continue;   // found: a second shop of the same chain stays
+        const double north = (t.lat - pinnedWish.lat) * 111320, east = (t.lon - pinnedWish.lon) * 111320 * std::cos(pinnedWish.lat * 3.14159265358979 / 180);
+        if (const double away = std::hypot(north, east); away < best) { best = away; hit = t.place; }
+    }
+    if (!hit) return false;
+    pinnedWish.found = true;
+    if (pinnedPlace.exchange(hit) == hit) return false;
+    diag::log("pinned place: the map has it under %s id, %.0f m away", hit == pinnedWish.id ? "the same" : "another", hit == pinnedWish.id ? 0. : best);
+    return true;
+}
 struct ShownIncident { TrafficIncident what; float reach; };
 std::vector<ShownIncident> incidentTaps;   // under mutex: the traffic icons on screen (incidentAt)
 void worldFromLatLon(double lat, double lon, double& wx, double& wy);   // defined with project() below
@@ -2504,6 +2531,7 @@ void publishLabelTaps(const VkRenderer& renderer) {
     auto taps = renderer.labelTaps();
     std::lock_guard<std::mutex> l(mutex);
     labelTaps = std::move(taps);
+    if (findPinned()) { dirty = true; changed.notify_all(); }
 }
 void renderLoop() {
     pthread_setname_np(pthread_self(), "core-render");
@@ -4826,9 +4854,11 @@ void setFloor(std::uint64_t venue,int ordinal) {
     {std::lock_guard<std::mutex> lock(mutex);floorChoice.chosen[venue]=ordinal;if(indoorButton.venue==venue)indoorButton.shown=ordinal;dirty=true;}
     diag::log("indoor floor chosen: place %llu ordinal %d",static_cast<unsigned long long>(venue),ordinal);changed.notify_all();
 }
-void setPinnedPlace(std::uint64_t place) {
-    if(pinnedPlace.exchange(place)==place)return;
-    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+void setPinnedPlace(std::uint64_t id,std::string name,double lat,double lon) {
+    {std::lock_guard<std::mutex> lock(mutex);
+        name=bareName(name);
+        if(pinnedWish.id==id&&pinnedWish.name==name)return;   // still the same place: keep the label that was found for it
+        pinnedWish={id,std::move(name),lat,lon};pinnedPlace=id;findPinned();dirty=true;}
     changed.notify_all();
 }
 void setMarkingsVisible(bool visible) {
