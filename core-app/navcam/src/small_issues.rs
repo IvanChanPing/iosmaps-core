@@ -238,6 +238,34 @@ pub fn passes_beacons(v: &[f64]) -> bool {
     })
 }
 
+/// Purpose/Invocation: did the beacons work on a drive through a tunnel? Asked when good GPS is back (TunnelBeacons.kt, the background test).
+/// Contract: input = {lat, lng} of the last good GPS before and the first one after, seconds between them, how many different known beacons
+/// were heard, our first answer {lat, lng, seconds after GPS was lost}, our last one {lat, lng, seconds before it was back}, metres between
+/// all our answers, then the list {lat, lng}. Output: empty = not a tunnel with listed beacons; 1 = worked: enough beacons, and they fit GPS at
+/// both ends and lead from one to the other; 0 = did not.
+pub fn tunnel_test(v: &[f64]) -> Vec<f64> {
+    if v.len() < 13 {
+        return Vec::new();
+    }
+    let (from, to) = ((v[0], v[1]), (v[2], v[3]));
+    let apart = |a: (f64, f64), b: (f64, f64)| {
+        let (x, y) = metres(a, b);
+        x.hypot(y)
+    };
+    let listed = |p: (f64, f64)| v[13..].chunks_exact(2).any(|b| apart(p, (b[0], b[1])) <= 500.0);
+    let through = apart(from, to);
+    if !(v[4] >= 15.0 && through >= 500.0 && listed(from) && listed(to)) {
+        return Vec::new();
+    }
+    let fits = |gps, ours, seconds: f64| apart(gps, ours) <= 200.0 + 40.0 * seconds;
+    let worked = v[5] >= 5.0
+        && fits(from, (v[6], v[7]), v[8])
+        && fits(to, (v[9], v[10]), v[11])
+        && v[12] >= 0.5 * through
+        && v[12] <= 2.5 * through + 500.0;
+    vec![worked as u8 as f64]
+}
+
 /// Purpose/Invocation: counted numeric JNI dispatch; Android owns object/reference lifetimes.
 /// Contract: each operation validates its arity; invalid operations return an empty result.
 /// Verification: direct policy/FFI tests below; no Android runtime claim.
@@ -293,6 +321,7 @@ pub fn policy(kind: u32, v: &[f64]) -> Vec<f64> {
         }
         15 => beacon_position(v),
         16 => vec![passes_beacons(v) as u8 as f64],
+        17 => tunnel_test(v),
         _ => Vec::new(),
     }
 }
@@ -483,5 +512,24 @@ mod tests {
         assert_eq!(ask(&[40.7433, -73.9500, 40.7433, -73.9580]), vec![0.0]);
         assert_eq!(ask(&[]), vec![0.0]);
         assert_eq!(policy(16, &[]), vec![0.0]);
+    }
+
+    #[test]
+    fn a_tunnel_drive_says_yes_only_when_beacons_and_gps_agree() {
+        // Queens-Midtown Tunnel: in at beacon 66, out about 1.9 km farther in Manhattan; the list here is its two ends.
+        let (west, east) = ((40.7468, -73.9755), TUBE[0]);
+        let ask = |heard: f64, first: (f64, f64), last: (f64, f64), path: f64, from: (f64, f64)| {
+            tunnel_test(&[
+                from.0, from.1, west.0, west.1, 100.0, heard, first.0, first.1, 2.0, last.0, last.1, 2.0, path, east.0, east.1, west.0, west.1,
+            ])
+        };
+        assert_eq!(ask(60.0, TUBE[1], west, 1950.0, east), vec![1.0]);
+        // Nothing heard; numbers that lead somewhere else at the far end; numbers that jump to and fro.
+        assert_eq!(ask(0.0, (0.0, 0.0), (0.0, 0.0), 0.0, east), vec![0.0]);
+        assert_eq!(ask(60.0, TUBE[1], TUBE[3], 1950.0, east), vec![0.0]);
+        assert_eq!(ask(60.0, TUBE[1], west, 9000.0, east), vec![0.0]);
+        // GPS lost somewhere without beacons at both ends: no answer at all. The same for input that is cut short.
+        assert!(ask(0.0, (0.0, 0.0), (0.0, 0.0), 0.0, (40.70, -73.90)).is_empty());
+        assert!(tunnel_test(&[0.0; 12]).is_empty());
     }
 }
