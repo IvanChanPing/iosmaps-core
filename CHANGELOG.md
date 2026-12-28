@@ -1,6 +1,6 @@
 # Changelog
 
-- 2026-12-28 UTC — (source only) Tunnel beacons, part two of the test. While it is off, the app checks in the background, on phones that already allow it, whether the beacons work, and then sends us only the word "yes" or "no". No location and nothing about you or your phone.
+- 2026-12-28 UTC — (source only) Tunnel beacons, part two of the test. The app now asks for all its permissions together, once, the first time you open it: location, nearby devices (for these beacons) and notifications (for the next turn). While the switch is off, it checks in the background, only on a drive through one of these tunnels, whether the beacons work, and then sends us just the word "yes" or "no". No location and nothing about you or your phone.
 
 - 2026-12-28 UTC — (source only) New test, off by default: "Tunnel beacons". In the road tunnels of New York the app can listen to the Bluetooth beacons on the tunnel walls, so your position keeps up where there is no GPS. To try it, open your profile and switch it on under Driving. Without it your position in a tunnel is estimated as before.
 

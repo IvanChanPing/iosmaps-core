@@ -216,7 +216,6 @@ abstract class ReaActivity : ComponentActivity() {
         }
         MapFloors.onChosen = { if (locationState != LocationState.Off) { locationState = LocationState.Off; MapChromeState.showRecenter = true } }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { MapFloors.watch() } }
-        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { askForBeacons() } }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) {
             snapshotFlow { MapsAppearance.mode to MapsAppearance.systemNight }.collect { applyAppearance() }
         } }
@@ -891,19 +890,22 @@ abstract class ReaActivity : ComponentActivity() {
         DiagLog.post("nav notification permission granted=$ok")
     }
 
-    // Tunnel beacons (core/nav/TunnelBeacons.kt): asked once, when a car trip's route passes some; refused = the tunnel estimate as before.
-    private val beaconPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        DiagLog.post("beacon permission granted=$ok"); com.iosmaps.core.nav.TunnelBeacons.permissionAnswered()
+    /** First start: Android asks for everything the app needs in one go, one window after the other (owner 2026-12-28): location, nearby devices
+     * (tunnel beacons), notifications (next turn). Only what is missing; refused = the app works on without it. */
+    private val firstPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        DiagLog.post("first start permissions=$r")
+        if (r.isEmpty()) return@registerForActivityResult   // another window was open: asked at the next start
+        getSharedPreferences("first-start", MODE_PRIVATE).edit().putBoolean("asked", true).apply()
+        userPositionCache.refreshPermission()
+        com.iosmaps.core.nav.TunnelBeacons.permissionAnswered()
+        if (r[Manifest.permission.ACCESS_COARSE_LOCATION] == true && locationIsOn()) centerOnUser()
     }
-    private suspend fun askForBeacons() {
-        var seen = 0
-        com.iosmaps.core.nav.NavTrip.state.collect { s ->
-            if (s == null || s.ended || s.transport != 0 || s.routeVersion == seen) return@collect
-            seen = s.routeVersion
-            val r = com.iosmaps.core.nav.NavTrip.model.value?.route ?: return@collect
-            if (com.iosmaps.core.nav.TunnelBeacons.shouldAsk(this, DoubleArray(2 * r.size) { if (it % 2 == 0) r.lat[it / 2] else r.lng[it / 2] }))
-                beaconPermission.launch(Manifest.permission.BLUETOOTH_SCAN)
-        }
+    private fun askAtFirstStart() {
+        if (getSharedPreferences("first-start", MODE_PRIVATE).getBoolean("asked", false)) return
+        var ask = com.iosmaps.core.nav.TunnelBeacons.needed(this)
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            ask += Manifest.permission.POST_NOTIFICATIONS
+        if (ask.isNotEmpty()) firstPermissions.launch(ask)
     }
 
     /** GO (Directions): the live trip runs in C++ (com.iosmaps.core.nav.NavTrip -> nav_session.cpp) and NavScreen shows over the
@@ -1045,7 +1047,7 @@ abstract class ReaActivity : ComponentActivity() {
         MapChromeState.showRecenter = false
     }
 
-    override fun onStart() { super.onStart(); userPositionCache.start(); userDot.start() }
+    override fun onStart() { super.onStart(); userPositionCache.start(); userDot.start(); askAtFirstStart() }
     override fun onResume() {
         super.onResume()
         window.decorView.post { PerfHint.start(window) }

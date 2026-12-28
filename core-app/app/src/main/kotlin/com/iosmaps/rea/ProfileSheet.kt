@@ -342,7 +342,11 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         // tunnelBeaconsRow — green switch, off by default: in a tunnel the position comes from the Bluetooth beacons on the walls (core/nav/TunnelBeacons.kt).
         val beacons = com.iosmaps.core.nav.TunnelBeacons
         var beaconsOn by androidx.compose.runtime.remember { mutableStateOf(beacons.isOn(ctx)) }
-        SwitchRow("Tunnel Beacons (Test)", beaconsOn) { beaconsOn = it; beacons.setOn(ctx, it) }
+        val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()) { beacons.permissionAnswered() }
+        SwitchRow("Tunnel Beacons (Test)", beaconsOn) {
+            beaconsOn = it; beacons.setOn(ctx, it)
+            if (it) beacons.needed(ctx).let { p -> if (p.isNotEmpty()) ask.launch(p) }
+        }
     }
     // iOS sim frames 2026-12-06: Walking / Cycling avoid switches, Transit kind checkmarks, then Maps Settings +
     // Enable Notifications links. Only Transit changes Google routes (see RoutePrefs).

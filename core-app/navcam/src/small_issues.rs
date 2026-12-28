@@ -213,31 +213,6 @@ pub fn beacon_position(v: &[f64]) -> Vec<f64> {
     vec![here.0, here.1, speed, course]
 }
 
-/// Purpose/Invocation: does a route pass beacons from the list? Only then the app asks for the Bluetooth permission.
-/// Contract: input = how many beacons, per beacon {lat, lng}, then the route's {lat, lng}; within 60 m of the line counts.
-pub fn passes_beacons(v: &[f64]) -> bool {
-    let Some(n) = v.first().map(|n| *n as usize) else {
-        return false;
-    };
-    let Some(line) = v.get(1 + 2 * n..) else {
-        return false;
-    };
-    let line: Vec<(f64, f64)> = line.chunks_exact(2).map(|p| (p[0], p[1])).collect();
-    v[1..1 + 2 * n].chunks_exact(2).any(|b| {
-        let b = (b[0], b[1]);
-        line.windows(2).any(|s| {
-            if b.0 < s[0].0.min(s[1].0) - 0.001 || b.0 > s[0].0.max(s[1].0) + 0.001 {
-                return false;
-            }
-            let (from, to) = (metres(b, s[0]), metres(b, s[1]));
-            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-            let long = dx * dx + dy * dy;
-            let t = if long > 0.0 { (-(from.0 * dx + from.1 * dy) / long).clamp(0.0, 1.0) } else { 0.0 };
-            (from.0 + t * dx).hypot(from.1 + t * dy) <= 60.0
-        })
-    })
-}
-
 /// Purpose/Invocation: did the beacons work on a drive through a tunnel? Asked when good GPS is back (TunnelBeacons.kt, the background test).
 /// Contract: input = {lat, lng} of the last good GPS before and the first one after, seconds between them, how many different known beacons
 /// were heard, our first answer {lat, lng, seconds after GPS was lost}, our last one {lat, lng, seconds before it was back}, metres between
@@ -320,8 +295,7 @@ pub fn policy(kind: u32, v: &[f64]) -> Vec<f64> {
             vec![(v[0] as i64).saturating_add(wait as i64) as f64]
         }
         15 => beacon_position(v),
-        16 => vec![passes_beacons(v) as u8 as f64],
-        17 => tunnel_test(v),
+        16 => tunnel_test(v),
         _ => Vec::new(),
     }
 }
@@ -497,21 +471,6 @@ mod tests {
             TUBE[0].0, TUBE[0].1, 1.0, 2.0, 40.9, -73.9, -30.0, 0.1, TUBE[1].0, TUBE[1].1, -80.0, 0.1,
         ]);
         assert!((p[1] - TUBE[1].1).abs() < 1e-7);
-    }
-
-    #[test]
-    fn only_a_route_through_the_tunnel_passes_beacons() {
-        let ask = |line: &[f64]| {
-            let mut v = vec![2.0, TUBE[1].0, TUBE[1].1, TUBE[3].0, TUBE[3].1];
-            v.extend_from_slice(line);
-            policy(16, &v)
-        };
-        // Two far points: the line between them runs through the tube.
-        assert_eq!(ask(&[40.7414, -73.9500, 40.7416, -73.9580]), vec![1.0]);
-        // 200 m north of it, and no line at all.
-        assert_eq!(ask(&[40.7433, -73.9500, 40.7433, -73.9580]), vec![0.0]);
-        assert_eq!(ask(&[]), vec![0.0]);
-        assert_eq!(policy(16, &[]), vec![0.0]);
     }
 
     #[test]
