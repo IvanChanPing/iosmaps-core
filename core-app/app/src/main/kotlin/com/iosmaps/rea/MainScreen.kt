@@ -1073,9 +1073,11 @@ private fun HomeCard(
                     awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
                 })
             .drawBehind {
-                if (outgoing) drawRect(if (glassFill != null) MapsAppearance.panel.copy(alpha = glassFill()) else Provisional.cardColor)
+                // A place has the iPhone card's light grey under its white tiles; the search page keeps the plain sheet.
+                if (place != null) drawRect(sheetPanel.copy(alpha = glassFill?.invoke()?.coerceIn(0f, 1f) ?: 1f))
+                else if (outgoing) drawRect(if (glassFill != null) MapsAppearance.panel.copy(alpha = glassFill()) else Provisional.cardColor)
             }
-            .liveBottomPad(bottomSafeOffset),
+            .liveBottomPad(if (place != null) NoBottomPad else bottomSafeOffset), // the place body runs to the screen edge, its pill is lifted below
     ) {
         // Purpose/Invocation: both card modes share PlaceHeaderBackdrop below their existing sharp controls.
         // Contract: matchParentSize children never enlarge headerBoxPx/onHeaderMeasured or the list's top padding.
@@ -1190,7 +1192,7 @@ private fun HomeCard(
             // placeActionPill fades in AFTER the sheet finishes expanding (user 2026-11-30), fades out when it moves again.
             androidx.compose.animation.AnimatedVisibility( // FQ: inside Column the ColumnScope overload would win
                 visible = place != null && interactive && pillReady, // stays while the body scrolls (user 2026-12-05 "I don't want it to hide while scroll"); hides only while the sheet moves
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -bottomSafeOffset().roundToPx()) }.padding(bottom = 12.dp),
                 enter = fadeIn(tween(Provisional.detentAnimMs / 2)),
                 exit = fadeOut(tween(Provisional.detentAnimMs / 4)),
                 label = "placeActionPill",
@@ -1625,6 +1627,8 @@ private fun Modifier.liveBottomPad(bottom: () -> Dp): Modifier =
         val p = m.measure(c.offset(vertical = -b))
         layout(p.width, (p.height + b).coerceIn(c.minHeight, c.maxHeight)) { p.place(0, 0) }
     }.consumeWindowInsets(LiveBottomInsets(bottom))
+
+private val NoBottomPad: () -> Dp = { 0.dp }
 
 /** = Spacer height read in layout. */
 private fun Modifier.liveHeight(h: () -> Dp): Modifier =

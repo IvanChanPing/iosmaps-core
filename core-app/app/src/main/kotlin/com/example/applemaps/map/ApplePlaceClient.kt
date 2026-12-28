@@ -251,6 +251,7 @@ internal object ApplePlaceClient {
         val hours = parseHours(components["COMPONENT_TYPE_BUSINESS_HOURS"], timezone)
 
         val amenityDetails = parseAmenities(components["COMPONENT_TYPE_AMENITIES"])
+        val amenities = componentValue("COMPONENT_TYPE_AMENITIES")?.optJSONObject("amenities")
         val reviews = parseReviews(components["COMPONENT_TYPE_REVIEW"])
         val categorizedPhotos = parseCategorizedPhotos(components["COMPONENT_TYPE_CATEGORIZED_PHOTOS"])
         val photos = categorizedPhotos?.albums?.flatMap { it.photos }?.map { it.url }?.distinct()
@@ -310,6 +311,13 @@ internal object ApplePlaceClient {
             reviews = reviews,
             alsoHere = relatedPlaces.map(RelatedPlace::name),
             relatedPlaces = relatedPlaces,
+            addressLines = if (addressLines == null) emptyList() else (0 until addressLines.length()).mapNotNull { addressLines.optString(it).takeIf(String::isNotBlank) },
+            amenityVisibleCount = amenities?.optInt("expandThreshold", 0)?.takeIf { it > 0 },
+            acceptsApplePay = amenities?.optJSONArray("amenity")?.let { l -> (0 until l.length()).any { i ->
+                l.optJSONObject(i)?.let { it.optBoolean("amenityPresent") && it.optString("amenityType") == "ACCEPTS_APPLE_PAY" } == true } } == true ||
+                amenityDetails.any { it.symbolName == "applePay" },
+            acceptsContactless = amenityDetails.any { it.symbolName == "nfcContactlessPayment" },
+            guides = parseGuides(rawPlace),
             airportDetails = airportDetails,
             transit = parseTransit(components, timezone),
             placeActions = placeActions,
@@ -435,15 +443,13 @@ internal object ApplePlaceClient {
                     val adamId = provider.opt("appAdamId").takeUnless { it == null || it == JSONObject.NULL }?.toString()
                     if (winningAdamId != null && adamId == winningAdamId) 0 else 1
                 }
-            for (provider in ordered) {
-                val links = provider.optJSONArray("link") ?: continue
-                for (index in 0 until links.length()) {
-                    val url = links.optJSONObject(index)?.optJSONObject("quickLinkParams")
-                        ?.optString("url")?.trim()?.takeIf { it.startsWith("https://") }
-                    if (url != null) return url
-                }
-            }
-            return null
+            // Order links mostly come as App Clip links (appClipParams): DoorDash, Grubhub, Uber Eats, ... ordinary web addresses.
+            // An "appclip." host only opens on an iPhone, so it is the last choice.
+            val urls = listOf("quickLinkParams", "appClipParams").flatMap { kind -> ordered.flatMap { provider ->
+                val links = provider.optJSONArray("link")
+                (0 until (links?.length() ?: 0)).mapNotNull { links?.optJSONObject(it)?.optJSONObject(kind)?.optString("url")?.trim()?.takeIf { u -> u.startsWith("https://") } }
+            } }
+            return urls.firstOrNull { !it.startsWith("https://appclip.") } ?: urls.firstOrNull()
         }
         fun fallbackUrl(kind: PlaceActionKind): String? = quickLinks.firstOrNull {
             kindForTitle(it.title) == kind
@@ -506,7 +512,7 @@ internal object ApplePlaceClient {
         val selected = candidates.firstOrNull { (type, url) ->
             type == "URL_TYPE_AMP_TEMPLATE" || "{w}" in url || "{h}" in url
         }?.second ?: candidates.firstOrNull()?.second ?: return null
-        return selected.replace("{w}", "1200").replace("{h}", "1200").replace("{f}", "jpg")
+        return selected.replace("{w}", "1200").replace("{h}", "1200").replace("{c}", "bb").replace("{f}", "jpg")
     }
 
     private fun parseRelatedPlaces(component: JSONObject?): List<RelatedPlace> {
@@ -522,7 +528,9 @@ internal object ApplePlaceClient {
                     ?.optString("muid")?.takeIf { it.matches(Regex("[0-9]{1,20}")) } ?: continue
                 val id = muid.toULongOrNull()?.toString(16)?.uppercase(Locale.US)?.let { "I$it" } ?: continue
                 val ratingData = template.optJSONObject("footer")?.optJSONObject("ratingData")
-                val rating = ratingData?.optJSONArray("rating")?.optJSONObject(0)
+                // Apple lists ratings per topic too (Atmosphere, Customer Service, ...); the tile shows the overall one, without a topic.
+                val rating = ratingData?.optJSONArray("rating")?.let { l -> (0 until l.length()).mapNotNull(l::optJSONObject).let { all ->
+                    all.firstOrNull { !it.has("appleRatingCategory") } ?: all.firstOrNull() } }
                 places.putIfAbsent(
                     id,
                     RelatedPlace(
@@ -532,6 +540,8 @@ internal object ApplePlaceClient {
                         ratingMaximum = rating?.optDouble("maxScore", Double.NaN)?.takeIf(Double::isFinite),
                         ratingCount = rating?.optInt("numRatingsUsedForScore", 0)?.takeIf { it > 0 },
                         ratingSource = ratingData?.optString("vendorName")?.ifBlank { null },
+                        poiType = template.optJSONObject("poiIcon")?.optJSONArray("attribute")?.let { l -> (0 until l.length()).mapNotNull(l::optJSONObject)
+                            .firstOrNull { it.optInt("key") == 6 }?.optInt("value") },
                     ),
                 )
             }
@@ -638,6 +648,26 @@ internal object ApplePlaceClient {
 
     private data class ParsedHours(val today: String?, val open: Boolean?, val nextTransition: String?, val week: List<String> = emptyList())
 
+    private val EVERY_DAY = listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
+    private fun timeRange(from: Int, to: Int) = if (from == 0 && to == 86_400) "Open 24 hours" else "${formatTime(from)} – ${formatTime(to)}"
+
+    /** Guide publishers by vendor id or, when Apple leaves that out, by publisher number. Unknown ones are shown without a name. */
+    private val GUIDE_PUBLISHERS = mapOf("com.infatuation" to "The Infatuation", "com.timeout" to "Time Out", "com.lonelyplanet" to "Lonely Planet",
+        "com.alltrails" to "AllTrails", "com.louisvuitton" to "Louis Vuitton", "com.apple.podcasts" to "Apple Podcasts", "com.viator" to "Viator", "13555729779554363226" to "Viator")
+
+    /** Every guide is its own PLACE_COLLECTION component, so this reads the whole list and not the first of a type. */
+    private fun parseGuides(rawPlace: JSONObject): List<PlaceGuide> {
+        val list = rawPlace.optJSONArray("component") ?: return emptyList()
+        return (0 until list.length()).mapNotNull(list::optJSONObject).filter { it.optString("type") == "COMPONENT_TYPE_PLACE_COLLECTION" }.mapNotNull { c ->
+            val g = c.optJSONArray("value")?.optJSONObject(0)?.optJSONObject("placeCollection") ?: return@mapNotNull null
+            val title = firstString(g.opt("displayTitle")) ?: return@mapNotNull null
+            val ids = listOf(c.optJSONObject("attribution")?.optString("vendorId"),
+                g.optJSONObject("publisher")?.optJSONObject("publisherId")?.optJSONObject("shardedId")?.optString("muid"))
+            PlaceGuide(title, ids.firstNotNullOfOrNull { GUIDE_PUBLISHERS[it] }, photoUrl(g.optJSONArray("photo")?.optJSONObject(0))?.replace("/1200x1200", "/640x640"),
+                g.optString("url").takeIf { it.startsWith("https://") }, g.optInt("numItems", 0).takeIf { it > 0 }, firstString(g.opt("collectionItemDescription"))?.trim())
+        }
+    }
+
     private fun parseHours(component: JSONObject?, timezone: String): ParsedHours {
         val weekly = component?.optJSONArray("value")?.optJSONObject(0)
             ?.optJSONObject("businessHours")?.optJSONArray("weeklyHours")
@@ -653,19 +683,19 @@ internal object ApplePlaceClient {
                 }
             }
             entry.optJSONArray("day")?.let { days ->
-                for (dayIndex in 0 until days.length()) byDay.getOrPut(days.optString(dayIndex)) { mutableListOf() }
-                    .addAll(ranges)
+                for (dayIndex in 0 until days.length()) (if (days.optString(dayIndex) == "EVERYDAY") EVERY_DAY else listOf(days.optString(dayIndex)))
+                    .forEach { byDay.getOrPut(it) { mutableListOf() }.addAll(ranges) }
             }
         }
         val now = runCatching { ZonedDateTime.now(ZoneId.of(timezone)) }.getOrElse { ZonedDateTime.now(ZoneId.of("UTC")) }
-        val dayNames = listOf("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
+        val dayNames = EVERY_DAY
         val week = dayNames.mapNotNull { day -> byDay[day]?.let { ranges ->
             day.lowercase().replaceFirstChar(Char::uppercase) + ": " +
-                ranges.joinToString(", ") { (from, to) -> "${formatTime(from)} – ${formatTime(to)}" }
+                ranges.joinToString(", ") { (from, to) -> timeRange(from, to) }
         } }
         val todayRanges = byDay[dayNames[now.dayOfWeek.value - 1]].orEmpty().sortedBy(Pair<Int, Int>::first)
         val todayText = todayRanges.takeIf(List<Pair<Int, Int>>::isNotEmpty)
-            ?.joinToString(", ") { (from, to) -> "${formatTime(from)} – ${formatTime(to)}" }
+            ?.joinToString(", ") { (from, to) -> timeRange(from, to) }
         val nowSeconds = now.hour * 3600 + now.minute * 60 + now.second
         val active = todayRanges.firstOrNull { (from, to) -> nowSeconds in from until to }
         if (active != null) return ParsedHours(todayText, true, "Closes ${formatTime(active.second)}", week)
@@ -701,7 +731,7 @@ internal object ApplePlaceClient {
                 result[name] = PlaceAmenity(name, amenity.optString("symbolImageName").ifBlank { null })
             }
         }
-        container.optJSONArray("amenity")?.let { amenities ->
+        if (result.isEmpty()) container.optJSONArray("amenity")?.let { amenities ->
             for (index in 0 until amenities.length()) {
                 val amenity = amenities.optJSONObject(index) ?: continue
                 if (!amenity.optBoolean("amenityPresent")) continue
