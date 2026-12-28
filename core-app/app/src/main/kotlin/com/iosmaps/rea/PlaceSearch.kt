@@ -125,6 +125,8 @@ object PlaceSearch {
     var onResultsListed: () -> Unit = {}
     /** Place X went back to the results (user 2026-12-05 "search minimize but return"): MainScreen lowers the sheet. */
     var onBackToResults: () -> Unit = {}
+    /** Closes the open place card exactly like its X (set by MainScreen); called for a tap on the empty map, as on the iPhone. */
+    var closeCard: () -> Unit = {}
     var onPlaceSelected: (PlaceResult) -> Unit = {}
     /** The area Apple wants shown for the results just listed; null = fit the pins. */
     internal var resultsArea: AppleSearch.Region? = null

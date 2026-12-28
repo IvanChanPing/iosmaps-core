@@ -463,8 +463,9 @@ class CoreMap internal constructor(private val context: Context) {
         for ((i, m) in shown.withIndex()) {
             val px = xy[2 * i]; val py = xy[2 * i + 1]; val b = m.icon?.bitmap ?: continue
             if (px.isNaN()) continue
-            val left = px - m.u * b.width; val top = py - m.v * b.height
-            if (x >= left - slop / 2 && x <= left + b.width + slop / 2 && y >= top - slop / 2 && y <= top + b.height + slop / 2) return m
+            val w = b.width * m.scale; val h = b.height * m.scale   // as drawn: a closed pin is small and sits on its place
+            val left = px - m.u * w; val top = py + m.shiftY - m.v * h
+            if (x >= left - slop / 2 && x <= left + w + slop / 2 && y >= top - slop / 2 && y <= top + h + slop / 2) return m
         }
         return null
     }

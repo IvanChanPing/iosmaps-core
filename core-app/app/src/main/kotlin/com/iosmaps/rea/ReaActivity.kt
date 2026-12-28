@@ -610,6 +610,7 @@ abstract class ReaActivity : ComponentActivity() {
         map.onBadgeTap = { x, y -> mapMode == MapMode.Transit && !navigating && Directions.place == null && MapLine.tapBadge(x, y) }
         // A traffic icon opens its card; a tap anywhere else closes it.
         map.onIncidentTap = { x, y -> !navigating && Directions.place == null && MapIncident.tap(x, y) }
+        map.setOnMapClickListener { if (!navigating && Directions.place == null) PlaceSearch.closeCard() }
         map.setOnMapLongClickListener { position ->
             if (LiveTune.markMyLocation && !navigating && Directions.place == null) {
                 PlaceSearch.markLocation(this, position.latitude, position.longitude)

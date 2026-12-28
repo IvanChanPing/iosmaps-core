@@ -47,6 +47,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         var tilt = 0f   // degrees
         var turn = 0f   // degrees it leans right now
         var size = 1f   // of a small badge that is going away
+        var folded = false       // red pin of a long press only: its card is closed, so it is the small icon on the place
+        var look = Look(0f, 0f, 0f, 0f, 0f)   // red pin only: how it is drawn right now
     }
     /** The other pieces of a selected balloon: tail + picture, dot on the place, name, and the small badge it grew out of. */
     private class Parts(val front: Marker, val dot: Marker, val label: Marker?, var old: Marker?) {
@@ -55,6 +57,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
     /** Per-place selected balloon, drawn on the worker. centre = middle of the head above the place, ring = its width, dp. */
     private class Art(val key: String, val head: Bitmap, val front: Bitmap, val dot: Bitmap, val label: Bitmap?, val labelV: Float,
                       val centre: Float, val ring: Float, val dropped: Boolean = false)
+    /** Red pin: size of the head, height above the place (1 = open), tail out from behind the head (0..1), size of the dot, lean in degrees. */
+    private class Look(val scale: Float, val rise: Float, val tail: Float, val dot: Float, val turn: Float)
     private var lastArt: Art? = null // worker-only: reuse when the same place is reselected
     private val entries = linkedMapOf<String, Entry>()
     private val smallIcons = mutableMapOf<BadgeKey, BitmapDescriptor>()
@@ -134,6 +138,15 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                 old.marker.position = LatLng(place.lat, place.lon)
                 old.marker.title = place.name; old.marker.tag = place
                 old.parts?.all?.forEach { it.position = old.marker.position; it.tag = place }
+                if (isMarkedId(id)) {   // open while its card is open, else the small icon
+                    val folded = id != PlaceSearch.selectedId
+                    if (old.retiring || old.folded != folded) {
+                        val returns = old.retiring
+                        old.retiring = false; old.folded = folded
+                        if (old.parts != null) whenInSight(old) { turnInto(old) } else if (returns) grow(old)   // else grow is still drawing and looks at folded itself
+                    }
+                    continue
+                }
                 val wantSmall = id != PlaceSearch.selectedId && !isMarkedId(id)
                 if (!old.retiring && old.small != wantSmall) { if (wantSmall) toSmall(old, place, badgeDp) else grow(old) }
                 if (old.retiring && old.small) {
@@ -150,7 +163,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                     .icon(if (small) smallIcon(placeGlyph(place.type, place.poiType), badgeDp) else null)
                     .anchor(0.5f, 0.5f).alpha(0f))
                 marker.tag = place
-                val entry = Entry(marker).also { entries[id] = it; it.small = small }
+                val entry = Entry(marker).also { entries[id] = it; it.small = small; it.folded = isMarkedId(id) && id != PlaceSearch.selectedId }
                 if (small) { whenInSight(entry) { animate(entry, FADE_MS, { p -> marker.alpha = p }) }; continue }
                 grow(entry)
             }
@@ -195,6 +208,11 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                     part(entry, BitmapDescriptorFactory.fromBitmap(art.dot), 0.5f, 0.9f),
                     art.label?.let { part(entry, BitmapDescriptorFactory.fromBitmap(it), art.labelV, 0.8f) },
                     badge?.let { part(entry, it, 0.5f, 1.2f) })
+                if (art.dropped) {
+                    setLook(entry, Look(0f, 0f, 0f, 0f, 0f))
+                    whenInSight(entry) { turnInto(entry) }
+                    return@post
+                }
                 poseIn(entry, 0f, 1f)
                 whenInSight(entry) { play(entry, 0f, 1f) }
             }
@@ -250,13 +268,6 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val turn = if (swing <= 0f || swing >= 1f) 0f
             else entry.tilt * Math.pow(2.0, -6.0 * swing).toFloat() * kotlin.math.sin(4.0 * Math.PI * swing).toFloat()
         entry.turn = turn
-        if (art.dropped) {   // red pin of a long press: nothing fades (owner 2026-12-28), so [fade] is its size here; the tail slides out from behind the head
-            val tuck = TUCK * (1f - quadOut((t - 0.2f) / 0.1f)) * scale * density
-            entry.marker.pose(scale * fade, shift * fade, turn, 1f)
-            parts.front.pose(scale * fade, (shift - tuck) * fade, turn, 1f)
-            parts.dot.pose(over((t - 0.3f) / 0.2f) * fade, 0f, 0f, if (t > 0.3f) 1f else 0f)
-            return
-        }
         entry.marker.pose(scale, shift, turn, quadOut(t / 0.1f) * fade)
         parts.front.pose(scale, shift, turn, quadOut((t - 0.2f) / 0.1f) * fade)
         parts.dot.pose(over((t - 0.3f) / 0.2f), 0f, 0f, if (t > 0.3f) fade else 0f)
@@ -264,6 +275,39 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         parts.old?.let { old ->
             if (entry.from > 0f) old.pose(1f + (1f / entry.from - 1f) * over(t / 0.4f), -rise * art.centre * density, 0f, (1f - quadOut(t / 0.1f)) * fade)
         }
+    }
+
+    /** Red pin of a long press, nothing fades (owner 2026-12-28). Every move starts from how the pin looks now, so it can be opened and closed
+     * in the middle of a move. Open: times of [poseIn], the tail slides out from behind the head. Closed (table "out"; same as foldPin on the web
+     * map): dot gone in 0.2 s, tail back behind the head in 0.1 s, the head comes down in 0.3 s and shrinks in 0.4 s to the small icon, which stays. */
+    private fun turnInto(entry: Entry) {
+        val a = entry.look
+        fun mix(from: Float, to: Float, p: Float) = from + (to - from) * p
+        DiagLog.post("dropped pin ${if (entry.folded) "shrinks to its small icon" else "opens"}")
+        if (entry.folded) animate(entry, 400L, { p ->
+            val t = p * 0.4f
+            setLook(entry, Look(mix(a.scale, FOLDED, over(t / 0.4f)), mix(a.rise, 0f, quadOut(t / 0.3f)), mix(a.tail, 0f, quadOut(t / 0.1f)),
+                mix(a.dot, 0f, quadOut(t / 0.2f)), mix(a.turn, 0f, quadOut(t / 0.3f))))
+        })
+        else {
+            val tilt = entry.tilt
+            animate(entry, (IN_SECONDS * 1000).toLong(), { p ->
+                val t = p * IN_SECONDS; val swing = (t - 0.2f) / 1.5f
+                val sway = if (swing <= 0f || swing >= 1f) 0f
+                    else tilt * Math.pow(2.0, -6.0 * swing).toFloat() * kotlin.math.sin(4.0 * Math.PI * swing).toFloat()
+                setLook(entry, Look(mix(a.scale, 1f, over(t / 0.5f)), mix(a.rise, 1f, over(t / 0.4f)), mix(a.tail, 1f, quadOut((t - 0.2f) / 0.1f)),
+                    mix(a.dot, 1f, over((t - 0.3f) / 0.2f)), mix(a.turn, 0f, quadOut(t / 0.2f)) + sway))
+            })
+        }
+    }
+
+    private fun setLook(entry: Entry, look: Look) {
+        val parts = entry.parts ?: return
+        entry.look = look
+        val shift = -(look.rise - look.scale) * RISE * density
+        entry.marker.pose(look.scale, shift, look.turn, 1f)
+        parts.front.pose(look.scale, shift - TUCK * (1f - look.tail) * look.scale * density, look.turn, 1f)
+        parts.dot.pose(look.dot, 0f, 0f, if (look.dot > 0f) 1f else 0f)
     }
 
     /** Back to the small badge, [t] = 0..0.4 s (animationParams, "out" of types 11-14 and "in" of type 10): the balloon shrinks
@@ -290,7 +334,10 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val art = entry.art; val parts = entry.parts; val alpha = entry.marker.alpha
         DiagLog.post("pin leaves small=${entry.small} icon=$hasIcon t=${entry.time}")
         when {
-            art?.dropped == true && parts != null -> animate(entry, FADE_MS, { p -> poseIn(entry, entry.time, 1f - quadOut(p)) }, end)
+            art?.dropped == true && parts != null -> {
+                val a = entry.look
+                animate(entry, FADE_MS, { p -> val left = 1f - quadOut(p); setLook(entry, Look(a.scale * left, a.rise * left, a.tail, a.dot * left, a.turn)) }, end)
+            }
             entry.small || art == null || parts == null -> animate(entry, FADE_MS, { p ->
                 entry.size = 1f - quadOut(p); entry.marker.pose(entry.size, 0f, 0f, alpha * entry.size) }, end)
             entry.time < 0.5f -> animate(entry, FADE_MS, { p -> poseIn(entry, entry.time, 1f - p) }, end)
@@ -490,6 +537,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         const val DOT_R = 3f // selected balloon's category dot on the place (dp); the marker anchor is its centre
         const val RISE = 49f   // middle of a selected pin's head above the place, dp
         const val TUCK = 11f           // its tail starts this far up, hidden behind the head, dp
+        const val FOLDED = 16f / 68f   // the closed red pin: a 16 pt icon, its open head is 68 pt (measured in Apple Maps 2026-12-28)
         const val DROPPED_RED = 0xFFD30B2C.toInt()
     }
 }

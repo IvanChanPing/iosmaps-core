@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-28
+- 2026-12-28 15:43 — The red pin of a long press now shrinks to a small icon on its spot when you tap away or close its card, as on the iPhone. Tap that icon and it grows back. A tap on an empty spot of the map now closes the card of a place.
 - 2026-12-28 15:20 — Pins have the size and shape of the iPhone now (they were about 15 % too small), both on a tapped place and on a long press. The red pin of a long press grows out of the spot and sways, its small dot grows last and stays still, and nothing fades.
 
 ## 2026-12-25
