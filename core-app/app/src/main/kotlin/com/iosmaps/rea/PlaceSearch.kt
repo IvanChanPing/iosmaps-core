@@ -854,6 +854,8 @@ private val GlyphCategories = listOf(
 
 /** Broad words checked after hotel/cafe/food: any shop -> bag [22]; any remaining park/garden -> tree [18]. */
 private val GlyphBroad = listOf(
+    listOf("deli", "delicatessen", "steakhouse", "steak house", "sandwich", "burger", "hamburger", "cuisine", "bistro", "brasserie", "eatery", "buffet",
+        "barbecue", "bbq", "sushi", "taco", "gastropub") to R.drawable.ios_poi_restaurant, // [20] eating places without "restaurant" in their kind
     listOf("store", "shop", "mall", "outlet", "boutique") to R.drawable.ios_poi_store,
     listOf("park", "garden", "playground", "plaza", "square") to R.drawable.ios_poi_park,
 )
