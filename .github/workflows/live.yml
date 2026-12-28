@@ -28,6 +28,7 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         env:
           LIVE_BOX: ${{ secrets.LIVE_BOX }}
+          EMU_CHANNEL: "-pin"
         with:
           api-level: 36
           arch: x86_64

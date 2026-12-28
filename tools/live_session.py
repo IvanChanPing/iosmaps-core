@@ -4,6 +4,7 @@ Every action is answered with a picture and the list of what is on the screen.""
 import os, shlex, subprocess, sys, time, urllib.request
 
 BOX = os.environ["LIVE_BOX"]
+CH = os.environ.get("EMU_CHANNEL", "")   # the same name as in the emu tool, so two sessions never get each other's actions
 
 
 def adb(*args, check=False):
@@ -20,7 +21,7 @@ def upload(path, name):
 def command():
     """The one pending action as (number, adb arguments)."""
     try:
-        with urllib.request.urlopen(f"{BOX}/trackers/static/emucmd.txt?t={time.time()}", timeout=10) as r:
+        with urllib.request.urlopen(f"{BOX}/trackers/static/emucmd{CH}.txt?t={time.time()}", timeout=10) as r:
             number, _, rest = r.read().decode().strip().partition(" ")
             return int(number), shlex.split(rest)
     except (OSError, ValueError):
@@ -43,7 +44,7 @@ def answer(number, text):
         with open(name, "w") as f:
             f.write(body)
     for ext in ("png", "xml", "txt"):  # txt last: it tells the other end that the answer is complete
-        upload(f"s.{ext}", f"emulive-{number}.{ext}")
+        upload(f"s.{ext}", f"emulive{CH}-{number}.{ext}")
 
 
 def main():
@@ -54,7 +55,7 @@ def main():
     print("READY, waiting for actions", flush=True)
     with open("ready.txt", "w") as f:
         f.write(f"baseline {last}\n")
-    upload("ready.txt", "emulive-ready.txt")
+    upload("ready.txt", f"emulive{CH}-ready.txt")
     heard = time.time()
     while time.time() - heard < 900:
         number, args = command()
