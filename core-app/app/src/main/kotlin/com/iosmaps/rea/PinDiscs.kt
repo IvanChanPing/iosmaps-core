@@ -13,6 +13,13 @@ internal object PinDiscs {
     const val PX = 240f
     private var index: Map<String, String>? = null
 
+    /**
+     * The soft shadow under a pin's head; 0,0 = middle of the head, dp. From Apple's icon pack (Default_Icons-30752, style 10, size step 8 = the 60 pt disc with
+     * the pin's colours): the disc's own shape 8 pt lower, blur 12 (= sigma 6; Android's radius = (sigma - .5) / .57735), colour 51,39,34 at 40 %.
+     */
+    fun shadow(c: android.graphics.Canvas) = c.drawCircle(0f, 8f, 30f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x66332722; maskFilter = android.graphics.BlurMaskFilter(10.4f, android.graphics.BlurMaskFilter.Blur.NORMAL) })
+
     /** Home or Work with a [rim] wide white edge: Apple's house (type 346) or case (347), or only their colour as a dot. Any thread. */
     fun saved(res: Resources, slot: String, px: Int, rim: Float, picture: Boolean): Bitmap {
         val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)

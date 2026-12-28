@@ -50,15 +50,18 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         var folded = false       // red pin of a long press only: its card is closed, so it is the small icon on the place
         var look = Look(0f, 0f, 0f, 0f, 0f)   // red pin only: how it is drawn right now
     }
-    /** The other pieces of a selected balloon: tail + picture, dot on the place, name, and the small badge it grew out of. */
-    private class Parts(val front: Marker, val dot: Marker, val label: Marker?, var old: Marker?) {
-        val all get() = listOfNotNull(front, dot, label, old)
+    /** The other pieces of a selected balloon: tail + picture, dot on the place, name, the small badge it grew out of, and the shadow of its head. */
+    private class Parts(val front: Marker, val dot: Marker, val label: Marker?, var old: Marker?, val shadow: Marker) {
+        val all get() = listOfNotNull(front, dot, label, old, shadow)
     }
     /** Per-place selected balloon, drawn on the worker. centre = middle of the head above the place, ring = its width, dp. */
     private class Art(val key: String, val head: Bitmap, val front: Bitmap, val dot: Bitmap, val label: Bitmap?, val labelV: Float,
                       val centre: Float, val ring: Float, val dropped: Boolean = false)
     /** Red pin: size of the head, height above the place (1 = open), tail out from behind the head (0..1), size of the dot, lean in degrees. */
     private class Look(val scale: Float, val rise: Float, val tail: Float, val dot: Float, val turn: Float)
+    /** The same under every pin; under all its other pieces and moving with the head. */
+    private val shadowArt by lazy { val px = (FRONT * density).roundToInt()
+        Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).also { val c = Canvas(it); c.scale(density, density); c.translate(FRONT / 2f, FRONT_TIP - RISE); PinDiscs.shadow(c) } }
     private var lastArt: Art? = null // worker-only: reuse when the same place is reselected
     private val entries = linkedMapOf<String, Entry>()
     private val smallIcons = mutableMapOf<BadgeKey, BitmapDescriptor>()
@@ -194,7 +197,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         pixelsWorker.execute {
             if (closed) return@execute
             val started = System.nanoTime()
-            val art = selectedArt(place)
+            val art = selectedArt(place); shadowArt
             DiagLog.post("selected pin art type=${place.type} glyph=${placeGlyph(place.type, place.poiType)} worker=${(System.nanoTime() - started) / 1e6}ms")
             main.post {
                 if (closed || entry.generation != generation || entry.small || entry.retiring) return@post
@@ -207,7 +210,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                 entry.parts = Parts(part(entry, BitmapDescriptorFactory.fromBitmap(art.front), FRONT_TIP / FRONT, if (art.dropped) 0.95f else 1.1f).also { it.touchable = false },
                     part(entry, BitmapDescriptorFactory.fromBitmap(art.dot), 0.5f, 0.9f),
                     art.label?.let { part(entry, BitmapDescriptorFactory.fromBitmap(it), art.labelV, 0.8f) },
-                    badge?.let { part(entry, it, 0.5f, 1.2f) })
+                    badge?.let { part(entry, it, 0.5f, 1.2f) },
+                    part(entry, BitmapDescriptorFactory.fromBitmap(shadowArt), FRONT_TIP / FRONT, 0.75f).also { it.touchable = false })
                 if (art.dropped) {
                     setLook(entry, Look(0f, 0f, 0f, 0f, 0f))
                     whenInSight(entry) { turnInto(entry) }
@@ -269,6 +273,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             else entry.tilt * Math.pow(2.0, -6.0 * swing).toFloat() * kotlin.math.sin(4.0 * Math.PI * swing).toFloat()
         entry.turn = turn
         entry.marker.pose(scale, shift, turn, quadOut(t / 0.1f) * fade)
+        parts.shadow.pose(scale, shift, turn, quadOut(t / 0.1f) * fade)
         parts.front.pose(scale, shift, turn, quadOut((t - 0.2f) / 0.1f) * fade)
         parts.dot.pose(over((t - 0.3f) / 0.2f), 0f, 0f, if (t > 0.3f) fade else 0f)
         parts.label?.pose(1f, 0f, 0f, (t / 0.5f).coerceIn(0f, 1f).let { it * it } * fade)
@@ -306,6 +311,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         entry.look = look
         val shift = -(look.rise - look.scale) * RISE * density
         entry.marker.pose(look.scale, shift, look.turn, 1f)
+        parts.shadow.pose(look.scale, shift, look.turn, 1f)
         parts.front.pose(look.scale, shift - TUCK * (1f - look.tail) * look.scale * density, look.turn, 1f)
         parts.dot.pose(look.dot, 0f, 0f, if (look.dot > 0f) 1f else 0f)
     }
@@ -320,6 +326,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val swap = quadOut((t - 0.2f) / 0.1f)
         val turn = entry.turn * (1f - quadOut(t / 0.1f))   // OURS: closed while it still swings, it straightens up first
         entry.marker.pose(scale, shift, turn, 1f - swap)
+        parts.shadow.pose(scale, shift, turn, 1f - swap)
         parts.front.pose(scale, shift, turn, 1f - quadOut(t / 0.1f))
         parts.dot.pose(1f, 0f, 0f, 1f - quadOut(t / 0.1f))
         parts.label?.pose(1f, 0f, 0f, 1f - quadOut(t / 0.3f))
@@ -349,6 +356,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             else -> animate(entry, FADE_MS, { p ->
                 val left = 1f - quadOut(p)
                 entry.marker.pose(left, 0f, entry.turn, left); parts.front.pose(left, 0f, entry.turn, left)
+                parts.shadow.pose(left, 0f, entry.turn, left)
                 parts.dot.pose(left, 0f, 0f, left); parts.label?.pose(1f, 0f, 0f, left)
             }, end)
         }
