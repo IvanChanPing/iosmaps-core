@@ -338,6 +338,11 @@ private fun ColumnScope.PreferencesPage(ctx: Context) {
         // navColorsRow — green switch: Apple's navigation colours on the map during a trip; off = the normal map colours. Same value as on the trip's Map card.
         var navColors by androidx.compose.runtime.remember { mutableStateOf(saved.getBoolean(trip.KEY_NAV_COLORS, true)) }
         SwitchRow("Navigation Colors", navColors) { navColors = it; saved.edit().putBoolean(trip.KEY_NAV_COLORS, it).apply(); com.iosmaps.core.NativeCore.setNavColours(it) }
+        RowDivider()
+        // tunnelBeaconsRow — green switch, off by default: in a tunnel the position comes from the Bluetooth beacons on the walls (core/nav/TunnelBeacons.kt).
+        val beacons = com.iosmaps.core.nav.TunnelBeacons
+        var beaconsOn by androidx.compose.runtime.remember { mutableStateOf(beacons.isOn(ctx)) }
+        SwitchRow("Tunnel Beacons (Test)", beaconsOn) { beaconsOn = it; beacons.setOn(ctx, it) }
     }
     // iOS sim frames 2026-12-06: Walking / Cycling avoid switches, Transit kind checkmarks, then Maps Settings +
     // Enable Notifications links. Only Transit changes Google routes (see RoutePrefs).

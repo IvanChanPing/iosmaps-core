@@ -27,7 +27,7 @@ import org.json.JSONObject
 
 /**
  * Where the car is in a tunnel, from the Bluetooth beacons on the walls (Waze Beacons: Eddystone UID frames, free for any app). iOS does
- * not use them (owner's wish 2026-12-28). Only during a car trip, only with the Bluetooth permission. While some are heard, once a second:
+ * not use them (owner's wish 2026-12-28). Off by default, switch in the settings. Only during a car trip, only with the Bluetooth permission. While some are heard, once a second:
  * small_issues.rs beacon_position works out the position, which goes in like one from GPS. Everything else keeps the way it was: no
  * permission, Bluetooth off, nothing heard or nothing believable = no position from here, and the trip's own tunnel estimate runs (from the
  * last beacon, if there was one). A good GPS position always wins.
@@ -89,6 +89,7 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
     private fun missing(): String? {
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         return when {
+            !isOn(context) -> "switched off in the settings"
             !wanted -> "no car trip"
             places(context).isEmpty() -> "no beacon list"
             !allowed(context) -> "no permission"
@@ -178,6 +179,12 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
             set(value) { if (field != value) { field = value; active?.look() } }
         private var active: TunnelBeacons? = null
 
+        /** The switch "Tunnel beacons" in the settings. Off until a real tunnel has shown that the numbers fit (owner 2026-12-28). */
+        fun isOn(context: Context) = context.getSharedPreferences("tunnel-beacons", Context.MODE_PRIVATE).getBoolean("on", false)
+        fun setOn(context: Context, on: Boolean) {
+            context.getSharedPreferences("tunnel-beacons", Context.MODE_PRIVATE).edit().putBoolean("on", on).apply(); active?.look()
+        }
+
         /** The permission was answered. */
         fun permissionAnswered() { active?.look() }
         private var asked = false
@@ -197,7 +204,7 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
 
         /** Ask for the permission now? Once per run of the app, and only for a route ([line] = lat, lng, lat, ...) that passes known beacons. */
         fun shouldAsk(context: Context, line: DoubleArray): Boolean {
-            if (asked || allowed(context) || !context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) return false
+            if (asked || !isOn(context) || allowed(context) || !context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) return false
             val p = places(context).values
             val v = DoubleArray(1 + 2 * p.size + line.size); v[0] = p.size.toDouble()
             p.forEachIndexed { i, at -> v[1 + 2 * i] = at[0]; v[2 + 2 * i] = at[1] }
