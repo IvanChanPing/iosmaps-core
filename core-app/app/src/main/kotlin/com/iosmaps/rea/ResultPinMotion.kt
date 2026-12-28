@@ -323,8 +323,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         lastArt?.takeIf { it.key == key }?.let { return it }
         if (isMarkedId(place.id)) return droppedArt(key).also { lastArt = it }
         val badge = BitmapFactory.decodeResource(res, placeGlyph(place.type, place.poiType), BitmapFactory.Options().apply { inScaled = false })
-        val r = 59f / 2f
-        val k = 2f * r * 0.87f / (IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT) // dp per badge pixel: badge circle = old inner disc
+        val k = 60f / (IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT) // dp per badge pixel: the badge's circle is 60 across, as in the iPhone app (shop pin measured 2026-12-28)
         val bw = badge.width * k; val bh = badge.height * k
         val fill = badge.getPixel(badge.width / 2, (badge.height / 2 - IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT * 0.37f).roundToInt()
             .coerceIn(0, badge.height - 1)) or 0xFF000000.toInt()
@@ -338,7 +337,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         // Place by the CIRCLE, not the PNG box: the 114 px box is mostly transparent padding (circle = 19 pt = 38 px,
         // centred). Sizing from the box put the balloon ~70 dp too high and clipped its top (user phone shots 2026-12-08).
         val ringR = IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT * k * LiveTune.selectedPinRingRatio / 2f
-        val cy = TIP - DOT_R - 3f - 7f - ringR // tail (7) + gap (3) above the dot
+        val cy = TIP - RISE
         val white = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
         // The badge's solid shape in one colour. Its soft shadow (less than half see-through) is left out: tinted, it was a square of colour.
         fun shape(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
@@ -348,9 +347,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val silhouette = shape(Color.WHITE)
         val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill }
-        val tail = Path().apply {
-            moveTo(cx - 7f, cy + ringR - 4f); lineTo(cx, TIP - DOT_R - 3f); lineTo(cx + 7f, cy + ringR - 4f); close()
-        }
+        val tail = tailPath().apply { offset(cx, cy) }
         fun picture(w: Float, h: Float, draw: Canvas.() -> Unit): Bitmap =
             Bitmap.createBitmap((w * density).roundToInt().coerceAtLeast(1), (h * density).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
                 .also { val c = Canvas(it); c.scale(density, density); c.draw() }   // Canvas has a density of its own
@@ -359,7 +356,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val head = picture(SIZE, TIP) { badge(ringW, ringH, silhouette); badge(bw * 0.94f, bh * 0.94f, disc) }   // no picture in it yet
         // Larger than the head: the badge's shadow reaches past it and was cut off in a straight line.
         val front = picture(FRONT, FRONT) { translate(FRONT / 2f - cx, FRONT_TIP - TIP); drawPath(tail, white); badge(bw, bh, bitmapPaint) }
-        val dotR = DOT_R + 1.3f
+        val dotR = DOT_R + 2f
         val dotArt = picture(2f * dotR + 2f, 2f * dotR + 2f) { drawCircle(dotR + 1f, dotR + 1f, dotR, white); drawCircle(dotR + 1f, dotR + 1f, DOT_R, dot) }
         val nameH = text.fontSpacing * lines.size + 4f
         val name = if (lines.isEmpty()) null else picture(lines.maxOf { text.measureText(it) } + 8f, nameH) {
@@ -367,6 +364,11 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             lines.forEach { drawText(it, middle, y, halo); drawText(it, middle, y, text); y += text.fontSpacing }
         }
         return Art(key, head, front, dotArt, name, -(DOT_R + 2f) / nameH, TIP - cy, 2f * ringR).also { lastArt = it }
+    }
+
+    /** The white tail that flows out of a pin's ring, dp; 0,0 = middle of the head. Measured in the iPhone app, the same for every pin. */
+    private fun tailPath() = Path().apply {
+        moveTo(-11f, 32f); cubicTo(-7f, 33.4f, -4f, 36.5f, -1.1f, 40.7f); quadTo(0f, 41.8f, 1.1f, 40.7f); cubicTo(4f, 36.5f, 7f, 33.4f, 11f, 32f); close()
     }
 
     /** Worker-only. The red pin of a long press, drawn as in the iPhone app (measured in its finished pin at 3x, 2026-12-28, in points = dp):
@@ -377,22 +379,19 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         fun picture(w: Float, h: Float, draw: Canvas.(Paint) -> Unit): Bitmap =
             Bitmap.createBitmap((w * density).roundToInt().coerceAtLeast(1), (h * density).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
                 .also { val c = Canvas(it); c.scale(density, density); c.draw(Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }) }
-        val tail = Path().apply {   // 0,0 = middle of the head
-            moveTo(-11f, 32f); cubicTo(-7f, 33.4f, -4f, 36.5f, -1.1f, 40.7f); quadTo(0f, 41.8f, 1.1f, 40.7f); cubicTo(4f, 36.5f, 7f, 33.4f, 11f, 32f); close()
-        }
         val needle = Path().apply {
             moveTo(-2.35f, 0f); lineTo(2.35f, 0f); lineTo(1.65f, 16.7f); quadTo(1.5f, 18f, 0f, 18f); quadTo(-1.5f, 18f, -1.65f, 16.7f); close()
         }
         val head = picture(SIZE, TIP) { white ->
-            translate(SIZE / 2f, TIP - DROPPED_RISE)
+            translate(SIZE / 2f, TIP - RISE)
             drawCircle(0f, 0f, 34f, white)
             drawCircle(0f, 0f, 30f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = android.graphics.LinearGradient(0f, -30f, 0f, 30f, 0xFFF96DA3.toInt(), DROPPED_RED, android.graphics.Shader.TileMode.CLAMP) })
             drawCircle(0f, -9.7f, 8f, white); drawPath(needle, white)
         }
-        val front = picture(FRONT, FRONT) { white -> translate(FRONT / 2f, FRONT_TIP - DROPPED_RISE); drawPath(tail, white) }
+        val front = picture(FRONT, FRONT) { white -> translate(FRONT / 2f, FRONT_TIP - RISE); drawPath(tailPath(), white) }
         val dot = picture(12f, 12f) { white -> drawCircle(6f, 6f, 5f, white); drawCircle(6f, 6f, 3f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = DROPPED_RED }) }
-        return Art(key, head, front, dot, null, 0f, DROPPED_RISE, 68f, dropped = true)
+        return Art(key, head, front, dot, null, 0f, RISE, 68f, dropped = true)
     }
 
     /** Greedy word wrap to at most 2 lines of maxWidth; the second line is ellipsized. */
@@ -485,11 +484,11 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         const val IN_SECONDS = 1.7f   // the swing ends last: 0.2 + 1.5 s
         const val FADE_MS = 200L
         const val SIZE = 96f
-        const val TIP = 88f
+        const val TIP = 92f
         const val FRONT = 176f      // picture of tail + badge with its shadow, dp square
         const val FRONT_TIP = 132f  // the place in it, from the top
-        const val DOT_R = 3.5f // selected balloon's category dot on the place (dp); the marker anchor is its centre
-        const val DROPPED_RISE = 49f   // red pin of a long press: middle of its head above the place, dp
+        const val DOT_R = 3f // selected balloon's category dot on the place (dp); the marker anchor is its centre
+        const val RISE = 49f   // middle of a selected pin's head above the place, dp
         const val TUCK = 11f           // its tail starts this far up, hidden behind the head, dp
         const val DROPPED_RED = 0xFFD30B2C.toInt()
     }
