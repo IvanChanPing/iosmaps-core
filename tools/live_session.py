@@ -49,7 +49,8 @@ def answer(number, text):
 def main():
     last = command()[0]  # ignore anything left over from an earlier session
     adb("wait-for-device")
-    adb("install", "-r", "-g", sys.argv[1], check=True)
+    for apk in sys.argv[1:]:
+        adb("install", "-r", "-g", apk, check=True)
     print("READY, waiting for actions", flush=True)
     with open("ready.txt", "w") as f:
         f.write(f"baseline {last}\n")

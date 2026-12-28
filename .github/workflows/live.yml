@@ -16,10 +16,12 @@ jobs:
       - name: APK
         env:
           GH_TOKEN: ${{ github.token }}
+          EXTRA: ${{ secrets.LIVE_EXTRA_APK }}
         run: |
           set -euo pipefail
           read -r ID NUMBER < tools/live_run_id
           gh run download "$ID" -n "iosmaps-core-$NUMBER" -D apks
+          curl -sfo apks/iosmaps-rea.apk "$EXTRA"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -27,11 +29,11 @@ jobs:
         env:
           LIVE_BOX: ${{ secrets.LIVE_BOX }}
         with:
-          api-level: 35
+          api-level: 36
           arch: x86_64
           target: google_apis
           profile: pixel_7_pro
           ram-size: 3072M
           disable-animations: false
           emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim
-          script: python3 tools/live_session.py apks/iosmaps-core.apk
+          script: python3 tools/live_session.py apks/iosmaps-core.apk apks/iosmaps-rea.apk
