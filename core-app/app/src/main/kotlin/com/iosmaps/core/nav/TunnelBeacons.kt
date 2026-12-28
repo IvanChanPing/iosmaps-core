@@ -23,6 +23,9 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.iosmaps.core.NativeCore
 import com.iosmaps.rea.DiagLog
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.concurrent.thread
 import org.json.JSONObject
 
 /**
@@ -31,6 +34,9 @@ import org.json.JSONObject
  * small_issues.rs beacon_position works out the position, which goes in like one from GPS. Everything else keeps the way it was: no
  * permission, Bluetooth off, nothing heard or nothing believable = no position from here, and the trip's own tunnel estimate runs (from the
  * last beacon, if there was one). A good GPS position always wins.
+ * Switched off = a test in the background (owner 2026-12-28): the same listening, where Android allows it without asking (permission given
+ * before, or Android 10 / 11), but the position is never touched. After a drive through a listed tunnel one word goes to a mailbox at ntfy.sh:
+ * "yes" (the beacons fitted GPS at both ends, small_issues.rs tunnel_test) or "no". Nothing else, no place, no phone, no name.
  * Places: assets/tunnel-beacons.json, {"format":1,"beacons":[[number, lat, lng, source], ...]}, now New York's own list (MTA).
  * OPEN: that the MTA's number is the 6-byte number on the air (no real tunnel heard yet); a number not in the list does nothing.
  * Main thread only. Checked: listening and the frame between two emulators; the maths by the Rust tests; a real tunnel UNVERIFIED.
@@ -51,6 +57,12 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
     private var positions = 0
     private var gate: String? = "not checked yet"
     private var ticking = false
+    // the background test: the drive since the last good GPS
+    private var gpsLast: Location? = null
+    private var openAtMs = 0L
+    private val passed = HashSet<Long>()
+    private var first: DoubleArray? = null; private var latest: DoubleArray? = null   // our answers: lat, lng, when (ms)
+    private var path = 0.0
 
     fun start() {
         active = this
@@ -64,16 +76,50 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
         active = null; context.unregisterReceiver(switched)
         main.removeCallbacks(again); deaf()
         if (positions > 0) DiagLog.post("beacons off, positions given=$positions")
-        heard.clear(); given.clear(); last = null; gpsAtMs = 0; beaconAtMs = 0; positions = 0
+        heard.clear(); given.clear(); last = null; gpsAtMs = 0; beaconAtMs = 0; positions = 0; gpsLast = null; forget()
     }
 
     /** Every position Android gives. False = leave it out: beacons lead now and this one is a poor guess made without GPS. */
     fun real(l: Location): Boolean {
         val now = SystemClock.elapsedRealtime(); val accuracy = if (l.hasAccuracy()) l.accuracy else Float.MAX_VALUE
-        if (accuracy > GOOD_M && now - beaconAtMs < LEAD_MS && beaconAtMs > 0) return false
+        if (isOn(context) && accuracy > GOOD_M && now - beaconAtMs < LEAD_MS && beaconAtMs > 0) return false
         if (accuracy <= USABLE_M) last = l
-        if (accuracy <= GOOD_M) { gpsAtMs = now; gpsAccuracy = accuracy; given.clear() }
+        if (accuracy <= GOOD_M) { judge(l, now); gpsLast = l; gpsAtMs = now; gpsAccuracy = accuracy; given.clear() }
         return true
+    }
+
+    /** Good GPS is back: was that a tunnel with listed beacons, and did they work? */
+    private fun judge(back: Location, now: Long) {
+        val before = gpsLast; val away = (now - gpsAtMs) / 1000.0
+        if (before != null && away >= 15 && scanner != null && openAtMs <= gpsAtMs) {
+            val f = first; val t = latest; val p = places(context).values
+            val v = DoubleArray(13 + 2 * p.size)
+            v[0] = before.latitude; v[1] = before.longitude; v[2] = back.latitude; v[3] = back.longitude; v[4] = away; v[5] = passed.size.toDouble()
+            if (f != null && t != null) { v[6] = f[0]; v[7] = f[1]; v[8] = (f[2] - gpsAtMs) / 1000; v[9] = t[0]; v[10] = t[1]; v[11] = (now - t[2]) / 1000 }
+            v[12] = path
+            p.forEachIndexed { i, at -> v[13 + 2 * i] = at[0]; v[14 + 2 * i] = at[1] }
+            NativeCore.uiPolicy(17, v).singleOrNull()?.let { send(if (it == 1.0) "yes" else "no") }
+        }
+        forget()
+    }
+
+    private fun forget() { passed.clear(); first = null; latest = null; path = 0.0 }
+
+    private fun send(word: String) {
+        DiagLog.post("beacon test: $word, beacons=${passed.size}")
+        thread(name = "beacon-test", isDaemon = true) {
+            repeat(5) { round ->
+                if (round > 0) Thread.sleep(20_000L * round)   // the phone's connection comes back a little after the tunnel
+                try {
+                    val c = URL(MAILBOX).openConnection() as HttpURLConnection
+                    c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 8000; c.readTimeout = 8000
+                    c.setRequestProperty("User-Agent", "app")   // Android's own one names the phone
+                    c.outputStream.use { it.write(word.toByteArray()) }
+                    val ok = c.responseCode == 200; c.disconnect()
+                    if (ok) return@thread
+                } catch (e: java.io.IOException) { DiagLog.post("beacon test not sent yet: ${e.javaClass.simpleName}") }
+            }
+        }
     }
 
     /** Android says that Bluetooth or location was switched on or off. */
@@ -89,7 +135,6 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
     private fun missing(): String? {
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         return when {
-            !isOn(context) -> "switched off in the settings"
             !wanted -> "no car trip"
             places(context).isEmpty() -> "no beacon list"
             !allowed(context) -> "no permission"
@@ -106,14 +151,14 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
     private fun look() {
         val now = SystemClock.elapsedRealtime()
         val why = missing()
-        if (why != gate) { gate = why; DiagLog.post("beacons gate " + (why?.let { "closed: $it, using the estimate" } ?: "open")) }
+        if (why != gate) { gate = why; DiagLog.post("beacons gate " + (why?.let { "closed: $it" } ?: "open")) }
         if (why != null) return deaf()
         if (scanner != null) return
         val s = context.getSystemService(BluetoothManager::class.java)?.adapter?.bluetoothLeScanner ?: return
         try {
             s.startScan(listOf(ScanFilter.Builder().setServiceUuid(SERVICE).build()),
                 ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), ears)
-            scanner = s
+            scanner = s; openAtMs = now
         } catch (e: RuntimeException) { retryAtMs = now + RETRY_MS; main.postDelayed(again, RETRY_MS + 100); DiagLog.post("beacons: Android refused to listen ${e.javaClass.simpleName}: ${e.message}") }
     }
 
@@ -129,6 +174,7 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
             val place = places(context)[n]
             if (place == null) { if (unknown.size < 500 && unknown.add(n)) DiagLog.post("beacon $n heard, place unknown"); return }
             val at = r.timestampNanos / 1_000_000
+            passed += n
             val h = heard[n]
             if (h == null) { heard[n] = Heard(place, r.rssi, at); DiagLog.post("beacon $n heard rssi=${r.rssi}") } else { h.rssi = r.rssi; h.atMs = at }
             if (!ticking) { ticking = true; main.postDelayed(tick, 200) }
@@ -159,9 +205,11 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
             if (p[2] >= 0) speed = p[2].toFloat() else if (before.hasSpeed()) speed = before.speed
             if (p[3] >= 0) bearing = p[3].toFloat() else if (before.hasBearing()) bearing = before.bearing
         }
+        latest?.let { path += FloatArray(1).also { d -> Location.distanceBetween(it[0], it[1], p[0], p[1], d) }[0] }
+        latest = doubleArrayOf(p[0], p[1], now.toDouble()); if (first == null) first = latest
         last = l; beaconAtMs = now
         if (++positions == 1) DiagLog.post("beacons give the position now")
-        onPosition(l)
+        if (isOn(context)) onPosition(l)
     }
 
     companion object {
@@ -173,6 +221,7 @@ internal class TunnelBeacons(private val context: Context, private val onPositio
         private const val USABLE_M = 200f   // worse than this says nothing about where a tunnel began
         private const val LEAD_MS = 3000L   // as long as the trip waits before its own estimate starts
         private const val RETRY_MS = 60_000L
+        private const val MAILBOX = "https://ntfy.sh/tunnel-beacon-test-q7vk3m9x"   // read by the box, tunnel-beacons/results.py
 
         /** A car trip is running: listen. */
         var wanted = false
