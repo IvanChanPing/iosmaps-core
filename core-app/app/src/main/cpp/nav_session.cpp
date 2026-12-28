@@ -28,9 +28,9 @@ constexpr std::int64_t FIRST_UPDATE_MS = 15'000;            // OURS: a faster wa
 
 // ---- route data (NavRoute.parse port: only what the session/prompter need; screens read routesJson) ----
 struct Line { std::string type; int start = 0, end = 0, distanceMeters = -1; std::vector<std::string> texts; };
-struct Step { std::string maneuver, name0; int endIndex = -1, expectedTimeSec = 0, maneuverNumber = 0; double distanceMeters = 0; std::vector<Line> spoken; };
+struct Step { std::string maneuver, name0; int endIndex = -1, expectedTimeSec = 0, maneuverNumber = 0; double distanceMeters = 0; std::vector<Line> spoken; std::vector<std::array<double, 2>> timeParts; };
 struct Route {
-    Json json; std::string name; double distanceMeters = 0; int expectedTimeSec = 0;
+    Json json; std::string name; double distanceMeters = 0; int expectedTimeSec = 0; std::vector<std::array<double, 2>> tunnels;
     std::vector<std::array<double, 2>> polyline; std::vector<Step> steps; std::optional<Arrival> arrival;
     Json next = Json::array();               // the stretches after the first stop, compact routes; stays in json, the map draws them
     Json update; std::vector<Json> alerts;   // apple_directions.hpp tripUpdate; not in json, which goes to the screens
@@ -83,6 +83,8 @@ std::vector<Route> parse(const Json& j) {
                 }
             n.arrival = a;
         }
+        if (r.contains("cameraMarks") && r["cameraMarks"].is_array())   // 0x10067: a tunnel (the camera lies flat in it, the estimate runs in it)
+            for (const auto& m : r["cameraMarks"]) if (m.is_array() && m.size() == 4 && m[2].get<int>() == 0x10067) n.tunnels.push_back({m[0].get<double>(), m[1].get<double>()});
         if (r.contains("steps") && r["steps"].is_array())
             for (const auto& o : r["steps"]) {
                 if (!o.is_object()) continue;
@@ -100,6 +102,8 @@ std::vector<Route> parse(const Json& j) {
                                 l.distanceMeters = optInt(g, "meters", -1);
                         s.spoken.push_back(std::move(l));
                     }
+                if (o.contains("timeParts") && o["timeParts"].is_array())
+                    for (const auto& p : o["timeParts"]) if (p.is_array() && p.size() == 2) s.timeParts.push_back({p[0].get<double>(), p[1].get<double>()});
                 n.steps.push_back(std::move(s));
             }
         out.push_back(std::move(n));
@@ -487,6 +491,9 @@ public:
         std::vector<int> ends(n), secs(n), maneuvers(n); std::vector<double> dist(n);
         for (std::size_t i = 0; i < n; ++i) { ends[i] = r.steps[i].endIndex; maneuvers[i] = r.steps[i].maneuverNumber; dist[i] = r.steps[i].distanceMeters; secs[i] = r.steps[i].expectedTimeSec; }
         auto fresh = std::make_unique<NavEngine>(r.polyline, ends, dist, secs, r.arrival, settings.rerouteOriginSuppressM);
+        std::vector<std::vector<std::array<double, 2>>> parts;
+        for (const auto& s : r.steps) parts.push_back(s.timeParts);
+        fresh->useTunnels(r.tunnels, std::move(parts));
         fresh->useMatcher(transport, makeRouteMatcher(transport, r.polyline, fresh->stepEnds(), maneuvers, startsHere));
         if (engine) NavEngine::carryOver(*engine, *fresh);
         engine = std::move(fresh);
@@ -495,8 +502,8 @@ public:
         const Route& now = routes[0];
         slow = nullptr;
         offered.clear(); useAlerts(now.alerts);
-        diag::log("nav session install %s name=%s steps=%zu m=%.0f s=%d arrival=%d alternates=%zu", why, now.name.c_str(), n, now.distanceMeters,
-                  now.expectedTimeSec, now.arrival ? 1 : 0, routes.size() - 1);
+        diag::log("nav session install %s name=%s steps=%zu m=%.0f s=%d arrival=%d alternates=%zu tunnels=%zu", why, now.name.c_str(), n, now.distanceMeters,
+                  now.expectedTimeSec, now.arrival ? 1 : 0, routes.size() - 1, now.tunnels.size());
         {   // DBG/navfix: the installed route's geometry (capped at 40 points) to compare with the fixes
             std::string pts;
             for (std::size_t i = 0; i < now.polyline.size() && i < 40; ++i) {

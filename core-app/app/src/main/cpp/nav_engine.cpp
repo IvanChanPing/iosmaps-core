@@ -18,6 +18,7 @@ constexpr std::size_t REROUTE_THROTTLE_COUNT = 5;          // RerouteThrottleCou
 constexpr std::int64_t REROUTE_THROTTLE_WINDOW_MS = 30'000; // RerouteThrottleInterval
 constexpr std::int64_t GPS_OVERDUE_MS = 3'000;             // LocationOverdueTimeoutForTunnel
 constexpr double PROJECTION_EXIT_ACCURACY_M = 65;  // accept a real fix while projecting
+constexpr double TUNNEL_LEAD_M = 100;              // MNTunnelLocationProjector _tunnelRanges: a tunnel counts from 100 m before it
 constexpr double ARRIVAL_LEFT_ON_ROUTE_M = 10;     // GEOComposedRoute checkDrivingArrival...
 constexpr double ARRIVAL_RADIUS_M = 30;
 constexpr double EARTH_R = 6367000;
@@ -63,18 +64,22 @@ Status NavEngine::onFix(const Fix& f) {
     return track(&f, matcher_ ? matcher_->match(f) : match(f), false);
 }
 
+// iOS MNTunnelLocationProjector (24B156): only in a tunnel of the route, 3 s without a position. From the last real position along the route
+// for as long as the silence lasts, at the times Apple expects for each stretch (not at the last speed), never past the tunnel's end.
 std::optional<Status> NavEngine::onTick(std::int64_t nowMs) {
     if (transport_ == Transport::Walk) return std::nullopt;
     if (!last_ || arrived_ || !last_->onRoute || lastRealMs_ == 0 || !lastRealGood_) return std::nullopt;
     if (nowMs - lastRealMs_ < GPS_OVERDUE_MS) return std::nullopt;
-    const double v = lastSpeed_ > 0 ? lastSpeed_ : 0;
-    const double dt = double(nowMs - (projecting_ ? projectedAt_ : lastRealMs_)) / 1000.0;
-    projecting_ = true; projectedAt_ = nowMs;
-    // DESIGN (review B02): projection never passes the maneuver ahead and can never cause arrival.
-    const double along = std::min(std::min(total_, stepEndDist_[std::size_t(last_->step)]), last_->along + v * dt);
+    const auto in = std::find_if(tunnels_.begin(), tunnels_.end(), [&](const auto& t) { return realAlong_ >= t[0] - TUNNEL_LEAD_M && realAlong_ <= t[1]; });
+    if (in == tunnels_.end()) return std::nullopt;
+    const double dt = double(nowMs - lastRealMs_) / 1000.0;
+    projecting_ = true;
+    const double along = std::min(std::min(total_, (*in)[1]), afterSeconds(realAlong_, dt));
     Match m; m.along = along; m.seg = segAt(along); m.good = true; m.distance = 0;
     const auto p = pointAt(along); m.lat = p[0]; m.lng = p[1];
-    return track(nullptr, m, true);
+    track(nullptr, m, true);
+    last_->speed = (along - realAlong_) / dt;
+    return last_;
 }
 
 void NavEngine::carryOver(const NavEngine& old, NavEngine& fresh) {
@@ -151,6 +156,7 @@ Status NavEngine::track(const Fix* f, const std::optional<Match>& m, bool projec
     }
     if (m && m->good) {
         misses_ = 0; offRoute_ = false;
+        if (!projected) realAlong_ = m->along;
         prevAlong_ = m->along; prevSeg_ = m->seg;
         s.goodMatch = true; s.note = projected ? "projected" : "match";
     } else {
@@ -234,6 +240,30 @@ double NavEngine::remainingSeconds(double along, int st) const {
     sec += stepTime_[std::size_t(st)] * frac;
     for (std::size_t i = std::size_t(st) + 1; i < stepTime_.size(); ++i) sec += stepTime_[i];
     return sec;
+}
+
+// Where the route's own times put you after so many seconds. A step's finer times are stretched to its length and its current time.
+double NavEngine::afterSeconds(double along, double seconds) const {
+    for (std::size_t i = 0; i < stepTime_.size(); ++i) {
+        const double start = i == 0 ? 0 : stepEndDist_[i - 1], length = stepEndDist_[i] - start;
+        if (length <= 0 || stepEndDist_[i] <= along) continue;
+        std::vector<std::array<double, 2>> parts;
+        if (i < timeParts_.size()) parts = timeParts_[i];
+        double metres = 0, took = 0;
+        for (const auto& p : parts) { metres += p[0]; took += p[1]; }
+        if (metres <= 0 || took <= 0) { parts = {{1, 1}}; metres = took = 1; }
+        double from = start;
+        for (const auto& p : parts) {
+            const double to = from + length * p[0] / metres, whole = to - from;
+            if (whole > 0 && to > along) {
+                const double need = stepTime_[i] * p[1] / took * (to - along) / whole;
+                if (seconds < need) return along + (to - along) * seconds / need;
+                seconds -= need; along = to;
+            }
+            from = to;
+        }
+    }
+    return along;
 }
 
 void NavEngine::updateTimes(double along, const std::vector<int>& seconds) {

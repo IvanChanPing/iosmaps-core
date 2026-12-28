@@ -80,7 +80,7 @@ static void compactCase(const std::string& name, bool extra) {
         r.erase("cameraMarks");
         for (auto& s : r.at("steps")) {
             if (!s.at("endsOnFreeway").is_boolean() || !s.at("maneuverNumber").is_number_integer()) throw std::runtime_error("nav camera step fields");
-            s.erase("endsOnFreeway"); s.erase("maneuverNumber");
+            s.erase("endsOnFreeway"); s.erase("maneuverNumber"); s.erase("timeParts");
         }
     }
     same(readJson(base + "/" + name + ".expected.json"), actual, name);

@@ -225,14 +225,46 @@ int main(int argc, char** argv) {
             CHECK(calls == before + 1 && lastMode == name, "%s: no new route after leaving (%d s)", name, seconds);
             std::printf("  new route %d s after turning off\n", seconds);
 
-            // no positions for 10 s: a bike moves on by itself, someone on foot does not
+            // no positions for 10 s outside a tunnel: nobody moves on by themselves (iOS)
             nav::start(dest[0], dest[1], name, false, by); step(0);
             k = 0; for (double a = 0; a <= 400; a += v, ++k) { nav::onFix(fix(a, k)); step(1000); }
             const double was = state()["status"]["along"];
             for (int i = 0; i < 10; ++i) step(1000);
             const double now = state()["status"]["along"];
-            CHECK(walk ? now == was : now > was + 20, "%s without positions: %.0f -> %.0f", name, was, now);
+            CHECK(now == was, "%s without positions: %.0f -> %.0f", name, was, now);
         }
+    }
+    // 8b. in a tunnel without positions (iOS MNTunnelLocationProjector): a real San Francisco route, its tunnel mark from the same reply
+    {
+        std::ifstream in(std::string(argv[1]) + "/sf_drive.expected.json");
+        Json g = Json::parse(in); Json& r0 = g["routes"][0]; errors.clear();
+        const double from = 2294, to = 3000;
+        r0["cameraMarks"] = Json::array({Json::array({from, to, 0x10067, 0})});
+        Drive drive(r0);
+        const auto dest = drive.geo->pointAt(drive.total);
+        const auto run = [&](double last, int seconds, nav::Transport by, double braking = 15) {   // positions up to `last`, then none
+            reply = g.dump(); nav::start(dest[0], dest[1], "tunnel", false, by); step(0);
+            nav::onFix(drive.at(0)); step(0);
+            for (double a = 15; a < last; a += 15) { nav::onFix(drive.at(a)); step(1000); }
+            nav::Fix f = drive.at(last); f.speed = braking; nav::onFix(f); step(0);
+            for (int i = 0; i < seconds; ++i) step(1000);
+            return state()["status"];
+        };
+        int st = 0; while (drive.geo->stepEndDistance(st) <= from) ++st;
+        const double pace = (drive.geo->stepEndDistance(st) - drive.geo->stepEndDistance(st - 1)) / r0["steps"][st]["expectedTime"].get<double>();   // metres a second Apple expects here
+        const Json two = run(2400, 2, nav::Transport::Car), twenty = run(2400, 20, nav::Transport::Car), slow = run(2400, 20, nav::Transport::Car, 1), end = run(2400, 600, nav::Transport::Car);
+        const Json before = run(2210, 20, nav::Transport::Car), outside = run(1500, 20, nav::Transport::Car), foot = run(2400, 20, nav::Transport::Walk);
+        const auto along = [](const Json& s) { return s["along"].get<double>(); };
+        std::printf("tunnel: %.1f m/s expected; 2400 -> %.0f after 20 s, %.0f at the end\n", pace, along(twenty), along(end));
+        CHECK(!two["projecting"].get<bool>() && std::abs(along(two) - 2400) < 2, "moved before 3 s: %s", two.dump().c_str());
+        CHECK(twenty["projecting"].get<bool>() && std::abs(along(twenty) - 2400 - 20 * pace) < 5, "after 20 s at %.0f, pace %.2f", along(twenty), pace);
+        CHECK(std::abs(along(slow) - along(twenty)) < 1, "braking at the entrance changes it: %.0f / %.0f", along(slow), along(twenty));
+        CHECK(std::abs(along(end) - to) < 1 && !end["arrived"].get<bool>(), "does not wait at the end: %.0f", along(end));
+        CHECK(before["projecting"].get<bool>() && along(before) > 2215, "not from 100 m before the tunnel: %.0f", along(before));
+        CHECK(!outside["projecting"].get<bool>() && std::abs(along(outside) - 1500) < 2, "moves outside a tunnel: %.0f", along(outside));
+        CHECK(!foot["projecting"].get<bool>(), "moves on foot");
+        run(2400, 20, nav::Transport::Car); nav::onFix(drive.at(2700)); step(0);
+        CHECK(!state()["status"]["projecting"].get<bool>() && std::abs(along(state()["status"]) - 2700) < 2, "a real position does not end it");
     }
     // 9. traffic alerts by car, on two real replies of tools/trip_update_check {directions, update, along}
     {
