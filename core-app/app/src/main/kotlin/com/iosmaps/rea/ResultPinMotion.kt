@@ -24,7 +24,8 @@ import kotlin.math.roundToInt
  * Purpose: stop app-owned result pins appearing/disappearing abruptly. Built-in Google POIs are untouched.
  * Invocation: MainActivity.wirePlaceSearch results/clear; close before MapView destruction.
  * Visual: selected place = "iOS category balloon" (selectedArt): the place's own badge (train/food/...) enlarged with a white
- * rim and short tail, a coloured dot on the place and the name under it. Unselected result = its small badge.
+ * rim and short tail, a coloured dot on the place and the name under it. Unselected result = its small badge. Long press = the
+ * red pin (droppedArt): head and tail grow, rise and sway, the dot grows last and never moves, nothing fades.
  * Motion = iOS 26 (24B156) itself, read in VectorKit 2026-12-24: md::LabelAnimator::setupBalloonAnimation 0x1b6ec90fc with the
  * table animationParams 0x1b772e938 (types 10-14), createMorphAnimation 0x1b74b7c9c, addRotateAnimation 0x1b74b81f8 and
  * md::IconLabelPart::layoutForDisplay 0x1b67ee67c. See poseIn / poseOut. It replaces a trace of Apple's website.
@@ -53,7 +54,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
     }
     /** Per-place selected balloon, drawn on the worker. centre = middle of the head above the place, ring = its width, dp. */
     private class Art(val key: String, val head: Bitmap, val front: Bitmap, val dot: Bitmap, val label: Bitmap?, val labelV: Float,
-                      val centre: Float, val ring: Float)
+                      val centre: Float, val ring: Float, val dropped: Boolean = false)
     private var lastArt: Art? = null // worker-only: reuse when the same place is reselected
     private val entries = linkedMapOf<String, Entry>()
     private val smallIcons = mutableMapOf<BadgeKey, BitmapDescriptor>()
@@ -190,7 +191,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
                 entry.from = if (isMarkedId(place.id)) 0f else (if (badge != null) LiveTune.resultMarkerDp else IOS_POI_CIRCLE_PT) / art.ring
                 entry.tilt = (Math.random().toFloat() * 9f + 9f) * if (Math.random() < 0.5) -1f else 1f
                 marker.setAnchor(0.5f, 1f); marker.zIndex = 1f; marker.setIcon(BitmapDescriptorFactory.fromBitmap(art.head))
-                entry.parts = Parts(part(entry, BitmapDescriptorFactory.fromBitmap(art.front), FRONT_TIP / FRONT, 1.1f).also { it.touchable = false },
+                entry.parts = Parts(part(entry, BitmapDescriptorFactory.fromBitmap(art.front), FRONT_TIP / FRONT, if (art.dropped) 0.95f else 1.1f).also { it.touchable = false },
                     part(entry, BitmapDescriptorFactory.fromBitmap(art.dot), 0.5f, 0.9f),
                     art.label?.let { part(entry, BitmapDescriptorFactory.fromBitmap(it), art.labelV, 0.8f) },
                     badge?.let { part(entry, it, 0.5f, 1.2f) })
@@ -249,6 +250,13 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val turn = if (swing <= 0f || swing >= 1f) 0f
             else entry.tilt * Math.pow(2.0, -6.0 * swing).toFloat() * kotlin.math.sin(4.0 * Math.PI * swing).toFloat()
         entry.turn = turn
+        if (art.dropped) {   // red pin of a long press: nothing fades (owner 2026-12-28), so [fade] is its size here; the tail slides out from behind the head
+            val tuck = TUCK * (1f - quadOut((t - 0.2f) / 0.1f)) * scale * density
+            entry.marker.pose(scale * fade, shift * fade, turn, 1f)
+            parts.front.pose(scale * fade, (shift - tuck) * fade, turn, 1f)
+            parts.dot.pose(over((t - 0.3f) / 0.2f) * fade, 0f, 0f, if (t > 0.3f) 1f else 0f)
+            return
+        }
         entry.marker.pose(scale, shift, turn, quadOut(t / 0.1f) * fade)
         parts.front.pose(scale, shift, turn, quadOut((t - 0.2f) / 0.1f) * fade)
         parts.dot.pose(over((t - 0.3f) / 0.2f), 0f, 0f, if (t > 0.3f) fade else 0f)
@@ -282,6 +290,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         val art = entry.art; val parts = entry.parts; val alpha = entry.marker.alpha
         DiagLog.post("pin leaves small=${entry.small} icon=$hasIcon t=${entry.time}")
         when {
+            art?.dropped == true && parts != null -> animate(entry, FADE_MS, { p -> poseIn(entry, entry.time, 1f - quadOut(p)) }, end)
             entry.small || art == null || parts == null -> animate(entry, FADE_MS, { p ->
                 entry.size = 1f - quadOut(p); entry.marker.pose(entry.size, 0f, 0f, alpha * entry.size) }, end)
             entry.time < 0.5f -> animate(entry, FADE_MS, { p -> poseIn(entry, entry.time, 1f - p) }, end)
@@ -312,9 +321,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
     private fun selectedArt(place: PlaceResult): Art {
         val key = "${place.id}|${place.name}|${place.type}|${LiveTune.selectedPinLabelSp}|${LiveTune.selectedPinRingRatio}|${LiveTune.selectedPinLabelMaxDp}"
         lastArt?.takeIf { it.key == key }?.let { return it }
-        val marked = isMarkedId(place.id)
-        val badge = if (marked) droppedPinBadge()
-            else BitmapFactory.decodeResource(res, placeGlyph(place.type, place.poiType), BitmapFactory.Options().apply { inScaled = false })
+        if (isMarkedId(place.id)) return droppedArt(key).also { lastArt = it }
+        val badge = BitmapFactory.decodeResource(res, placeGlyph(place.type, place.poiType), BitmapFactory.Options().apply { inScaled = false })
         val r = 59f / 2f
         val k = 2f * r * 0.87f / (IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT) // dp per badge pixel: badge circle = old inner disc
         val bw = badge.width * k; val bh = badge.height * k
@@ -324,8 +332,7 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
             typeface = Typeface.DEFAULT_BOLD; textSize = LiveTune.selectedPinLabelSp; color = 0xFF1C1C1E.toInt(); textAlign = Paint.Align.CENTER
         }
         val halo = Paint(text).apply { style = Paint.Style.STROKE; strokeWidth = 3f; strokeJoin = Paint.Join.ROUND; color = Color.WHITE }
-        // Dropped pin: no name under it (the traced iOS dropped pin shows only balloon + ground dot).
-        val lines = if (marked) emptyList() else wrapLabel(place.name, text, LiveTune.selectedPinLabelMaxDp)
+        val lines = wrapLabel(place.name, text, LiveTune.selectedPinLabelMaxDp)
         val cx = SIZE / 2f
         val ringW = bw * LiveTune.selectedPinRingRatio; val ringH = bh * LiveTune.selectedPinRingRatio
         // Place by the CIRCLE, not the PNG box: the 114 px box is mostly transparent padding (circle = 19 pt = 38 px,
@@ -362,24 +369,30 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         return Art(key, head, front, dotArt, name, -(DOT_R + 2f) / nameH, TIP - cy, 2f * ringR).also { lastArt = it }
     }
 
-    /** Worker-only. "Dropped pin badge": red disc (LiveTune.markedPinColor) with a thin white edge and a white pushpin
-     * (round head + tapering needle), laid out like an iOS badge PNG (114 px box, 19 pt circle at 2 px/pt) so
-     * selectedArt sizes, rims and colours it exactly like a category badge. Shape per the maps.apple.com dropped-pin
-     * trace (reference_apple_pin_traced_shape_sway_2026_07_13). */
-    private fun droppedPinBadge(): Bitmap {
-        val box = 114
-        val bmp = Bitmap.createBitmap(box, box, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val cx = box / 2f; val cy = box / 2f; val r = IOS_POI_CIRCLE_PT * IOS_POI_PX_PER_PT / 2f
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        c.drawCircle(cx, cy, r, p)
-        p.color = LiveTune.markedPinColor; c.drawCircle(cx, cy, r - 1.5f, p)
-        p.color = Color.WHITE
-        c.drawCircle(cx, cy - r * 0.20f, r * 0.27f, p)
-        c.drawPath(Path().apply {
-            moveTo(cx - r * 0.13f, cy + r * 0.02f); lineTo(cx + r * 0.13f, cy + r * 0.02f); lineTo(cx, cy + r * 0.50f); close()
-        }, p)
-        return bmp
+    /** Worker-only. The red pin of a long press, drawn as in the iPhone app (measured in its finished pin at 3x, 2026-12-28, in points = dp):
+     * disc 60 from pink to red with a white pushpin, white ring 68, middle of the head 49 above the place, a tail that flows out of the
+     * ring, red dot 6 in a white ring 10. No name under it. front = the tail only; it lies under the head and slides out of it.
+     * Same drawing as the web map (modern-atlas/vector/dropped.js). */
+    private fun droppedArt(key: String): Art {
+        fun picture(w: Float, h: Float, draw: Canvas.(Paint) -> Unit): Bitmap =
+            Bitmap.createBitmap((w * density).roundToInt().coerceAtLeast(1), (h * density).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                .also { val c = Canvas(it); c.scale(density, density); c.draw(Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }) }
+        val tail = Path().apply {   // 0,0 = middle of the head
+            moveTo(-11f, 32f); cubicTo(-7f, 33.4f, -4f, 36.5f, -1.1f, 40.7f); quadTo(0f, 41.8f, 1.1f, 40.7f); cubicTo(4f, 36.5f, 7f, 33.4f, 11f, 32f); close()
+        }
+        val needle = Path().apply {
+            moveTo(-2.35f, 0f); lineTo(2.35f, 0f); lineTo(1.65f, 16.7f); quadTo(1.5f, 18f, 0f, 18f); quadTo(-1.5f, 18f, -1.65f, 16.7f); close()
+        }
+        val head = picture(SIZE, TIP) { white ->
+            translate(SIZE / 2f, TIP - DROPPED_RISE)
+            drawCircle(0f, 0f, 34f, white)
+            drawCircle(0f, 0f, 30f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = android.graphics.LinearGradient(0f, -30f, 0f, 30f, 0xFFF96DA3.toInt(), DROPPED_RED, android.graphics.Shader.TileMode.CLAMP) })
+            drawCircle(0f, -9.7f, 8f, white); drawPath(needle, white)
+        }
+        val front = picture(FRONT, FRONT) { white -> translate(FRONT / 2f, FRONT_TIP - DROPPED_RISE); drawPath(tail, white) }
+        val dot = picture(12f, 12f) { white -> drawCircle(6f, 6f, 5f, white); drawCircle(6f, 6f, 3f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = DROPPED_RED }) }
+        return Art(key, head, front, dot, null, 0f, DROPPED_RISE, 68f, dropped = true)
     }
 
     /** Greedy word wrap to at most 2 lines of maxWidth; the second line is ellipsized. */
@@ -476,5 +489,8 @@ internal class ResultPinMotion(private val map: GoogleMap, private val density: 
         const val FRONT = 176f      // picture of tail + badge with its shadow, dp square
         const val FRONT_TIP = 132f  // the place in it, from the top
         const val DOT_R = 3.5f // selected balloon's category dot on the place (dp); the marker anchor is its centre
+        const val DROPPED_RISE = 49f   // red pin of a long press: middle of its head above the place, dp
+        const val TUCK = 11f           // its tail starts this far up, hidden behind the head, dp
+        const val DROPPED_RED = 0xFFD30B2C.toInt()
     }
 }

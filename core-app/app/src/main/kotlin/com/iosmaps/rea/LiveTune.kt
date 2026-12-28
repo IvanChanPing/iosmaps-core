@@ -103,7 +103,6 @@ object LiveTune {
     // Verification: source/PSI; rendered dimensions/colors pending device acceptance.
     var markedPinDiameterDp = 38f
     var markedPinStemDp = 11f
-    var markedPinColor = 0xFFFF3B30.toInt()
     var markedPinForeground = 0xFFFFFFFF.toInt()
     var markedPinDotRatio = 0.30f
     var markedCardGapDp = 10f

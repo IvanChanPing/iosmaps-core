@@ -3,6 +3,9 @@
 Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/native-map-build2-vulkan. Task journal:
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
+## 2026-12-28
+- 2026-12-28 15:20 — The red pin of a long press now looks as on the iPhone, in the same size: it grows out of the spot and sways, the small dot grows last and stays still, and nothing fades.
+
 ## 2026-12-25
 - 2026-12-26 01:30 — Offline Maps moves like on the iPhone now: when you choose a place the page drops in from the top into the small panel, the map switches to the place and the frame closes in; Cancel and Download bring the page back up out of the panel. Also: the panel shows the size of the whole map, the last lines no longer lie under Android's buttons, and letters and signs look closer to Apple's. On mobile data the Downloads setting is there before the first map, so you can allow cellular.
 - 2026-12-26 01:00 — Offline Maps: larger areas now finish downloading. Before, a map with a big list of places (for example a whole New York county) stayed at "Download paused" for good. Tap the arrow on a paused map and it goes on with what is missing.
