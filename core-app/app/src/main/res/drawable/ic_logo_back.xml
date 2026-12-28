@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App icon, back: cream ground, green park top left, blue water bottom right, white streets, yellow highway, blue route. Made by projects/iosmaps-core/tools-notes/logo/logo.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group>
+        <path android:pathData="M0,0H108V108H0Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="54" android:startY="0" android:endX="54" android:endY="108" android:startColor="#FBF8F1" android:endColor="#EFEADF" />
+            </aapt:attr>
+        </path>
+        <path android:pathData="M0,0H60C57,19 47,33 30,41C19,46 9,47 0,47Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="10" android:startY="6" android:endX="40" android:endY="44" android:startColor="#8FDD78" android:endColor="#55BF57" />
+            </aapt:attr>
+        </path>
+        <path android:pathData="M108,64C93,61 84,70 79,82C75,91 73,99 73,108H108Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="88" android:startY="62" android:endX="100" android:endY="106" android:startColor="#7AD2F8" android:endColor="#2E9DEB" />
+            </aapt:attr>
+        </path>
+        <path android:pathData="M-4,74L112,34" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineJoin="round" android:strokeLineCap="round" />
+        <path android:pathData="M20,112L46,-4" android:strokeColor="#FFFFFF" android:strokeWidth="5" android:strokeLineJoin="round" android:strokeLineCap="round" />
+        <path android:pathData="M-4,95L76,112" android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineJoin="round" android:strokeLineCap="round" />
+        <path android:pathData="M60,112L88,36" android:strokeColor="#FFFFFF" android:strokeWidth="4" android:strokeLineJoin="round" android:strokeLineCap="round" />
+        <path android:pathData="M66,-6C67,20 80,38 114,44" android:strokeColor="#E8A02E" android:strokeWidth="13" android:strokeLineJoin="round" android:strokeLineCap="round" />
+        <path android:pathData="M66,-6C67,20 80,38 114,44" android:strokeColor="#FFD45C" android:strokeWidth="9.5" android:strokeLineJoin="round" android:strokeLineCap="round" />
+        <path android:pathData="M30,114C30,92 36,78 51,62" android:strokeColor="#FFFFFF" android:strokeWidth="13" android:strokeLineJoin="round" android:strokeLineCap="round" />
+        <path android:pathData="M30,114C30,92 36,78 51,62" android:strokeColor="#1F7CF4" android:strokeWidth="8.5" android:strokeLineJoin="round" android:strokeLineCap="round" />
+    </group>
+</vector>
