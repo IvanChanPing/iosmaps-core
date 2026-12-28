@@ -1,0 +1,36 @@
+# Compiles a locked source package. The package, its address and its password come from repo secrets; nothing of it is printed or kept readable here.
+# The result is signed with the app's fixed keystore on the owner's machine, never here.
+name: Locked build
+on:
+  push:
+    branches: ["build/locked"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      KEY: ${{ secrets.LOCKED_KEY }}
+    steps:
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "21" }
+      - name: Tools
+        run: |
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "cmake;3.22.1" "ndk;27.0.12077973" "build-tools;36.1.0" > /dev/null
+          rustup toolchain install 1.95.0 --profile minimal --target aarch64-linux-android > /dev/null 2>&1
+      - name: Unlock and compile
+        env:
+          FROM: ${{ secrets.LOCKED_URL }}
+        run: |
+          set -euo pipefail
+          umask 077; mkdir "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"; cd "$RUNNER_TEMP/src"
+          curl -sSf "$FROM" | gpg --quiet --batch --decrypt --passphrase-fd 3 3<<<"$KEY" 2>/dev/null | tar xz
+          echo "sdk.dir=$ANDROID_HOME" >> local.properties
+          ok=0; RUSTUP_TOOLCHAIN=1.95.0 ./gradlew --no-daemon --console=plain :app:assembleRelease > ../out/log.txt 2>&1 || ok=$?
+          cp app/build/outputs/apk/release/app-release.apk ../out/ 2>/dev/null || true
+          cd ../out && tar cz . | gpg --quiet --batch --symmetric --cipher-algo AES256 --passphrase-fd 3 -o ../out.gpg 3<<<"$KEY"
+          cd .. && rm -rf src out; echo "compile exit $ok"; echo "ok=$ok" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v6
+        with: { name: out, path: "${{ runner.temp }}/out.gpg", retention-days: 1 }
+      - run: exit "$ok"
