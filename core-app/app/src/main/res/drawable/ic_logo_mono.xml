@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App icon in one colour for themed home screens: route and arrow. Made by projects/iosmaps-core/tools-notes/logo/logo.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group>
+        <path android:pathData="M30,114C30,92 36,78 42,70" android:strokeColor="#000000" android:strokeWidth="7" android:strokeLineJoin="round" android:strokeLineCap="round" />
+    </group>
+    <group android:rotation="38" android:pivotX="54" android:pivotY="54">
+        <path android:pathData="M54,27 L70.5,67 C71.3,69 69.2,70.9 67.3,69.9 L55.4,63.7 C54.5,63.2 53.5,63.2 52.6,63.7 L40.7,69.9 C38.8,70.9 36.7,69 37.5,67 Z" android:fillColor="#000000" />
+    </group>
+</vector>
+
