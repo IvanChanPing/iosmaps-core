@@ -1,5 +1,7 @@
 # Changelog
 
+- 2026-12-28 UTC — (source only, not built) In a tunnel without GPS your position now moves as on iPhone: at the speed Apple expects on that stretch instead of your last speed, and it waits at the end of the tunnel until GPS is back. Outside tunnels it no longer moves on by itself.
+
 ## small22-source-20261225 — 2026-12-25 15:53 UTC — source-only / unreleased
 
 - Implements all22 audited small issues using Rust policies and existing Android/JNI/C++ wiring: destination and route preference handoff, bounded voice levels, scheduled ETA, picker selection and saved-trip resume; link restoration, query generation recovery and Look Around retry; transit refresh and Apple place ETA; wrapped map bounds; photo pan bounds and identity; updater retry deadlines, complete release notes, validated canonical artifacts and callback ownership.
