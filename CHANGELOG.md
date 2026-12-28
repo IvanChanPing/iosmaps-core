@@ -1,5 +1,7 @@
 # Changelog
 
+- 2026-12-28 UTC — (source only) In the road tunnels of New York the app now listens to the Bluetooth beacons on the tunnel walls, so your position keeps up where there is no GPS. It asks for permission the first time a route goes through one. Without permission or beacons it estimates your position as before.
+
 - 2026-12-28 UTC — (source only, not built) In a tunnel without GPS your position now moves as on iPhone: at the speed Apple expects on that stretch instead of your last speed, and it waits at the end of the tunnel until GPS is back. Outside tunnels it no longer moves on by itself.
 
 ## small22-source-20261225 — 2026-12-25 15:53 UTC — source-only / unreleased
