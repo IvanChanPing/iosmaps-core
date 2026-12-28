@@ -80,7 +80,27 @@ private val SheetOrange = Color(0xFFFF7A00)
 private val SheetStar = Color(0xFFF5A623)
 
 private fun sheetText(size: Float = 17f, color: Color = SheetText, weight: FontWeight = FontWeight.Normal) =
-    TextStyle(fontFamily = MapsTypography.family, fontSize = size.sp, color = color, fontWeight = weight)
+    TextStyle(fontFamily = MapsTypography.family, fontSize = size.sp, color = color, fontWeight = weight, letterSpacing = sheetTracking(size).sp)
+
+/** iOS sets its text tighter than the bare font. Measured against the iPhone card captures of 2026-12-05 (same words, same size). */
+private fun sheetTracking(size: Float): Float = when (size) {
+    20f -> -0.75f
+    17f -> -0.43f
+    16f -> -0.4f
+    15f -> -0.23f
+    14f, 13f -> -0.1f
+    else -> 0f
+}
+
+/** The round place badge at [sizeDp]. The picture has a wide clear edge for its shadow: 34 of its pixels are the circle itself. */
+@Composable
+private fun RelatedBadge(p: RelatedPlace, sizeDp: Float) {
+    val art = painterResource(relatedBadge(p))
+    val k = sizeDp / 32f // the white ring stays outside, as on iPhone
+    Box(Modifier.size(sizeDp.dp).clip(CircleShape), contentAlignment = Alignment.Center) {
+        Image(art, null, Modifier.requiredSize((art.intrinsicSize.width * k).dp, (art.intrinsicSize.height * k).dp))
+    }
+}
 
 /** Lets a sideways row run from edge to edge of the card although its section is padded by sideMarginDp. */
 internal fun Modifier.sheetBleed(): Modifier = layout { measurable, constraints ->
@@ -350,7 +370,7 @@ internal fun SheetRelated(places: List<RelatedPlace>) {
             places.forEachIndexed { i, p ->
                 if (i > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).background(SheetLine))
                 Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { openRelated(p) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Image(painterResource(relatedBadge(p)), null, Modifier.size(32.dp)); Spacer(Modifier.width(10.dp))
+                    RelatedBadge(p, 28f); Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) { BasicText(p.name, style = sheetText(weight = FontWeight.Medium)); RelatedRating(p, oneLine = true) }
                     SheetGlyph(R.drawable.ic_chevron_forward_semibold, SheetMuted, Modifier.size(13.dp))
                 }
@@ -359,8 +379,8 @@ internal fun SheetRelated(places: List<RelatedPlace>) {
             items(places.size) { i ->
                 val p = places[i]
                 SheetTile(PlaceSheetTune.relatedWidthDp, PlaceSheetTune.relatedHeightDp, { openRelated(p) }) {
-                    Image(painterResource(relatedBadge(p)), null, Modifier.size(28.dp))
-                    Spacer(Modifier.height(2.dp))
+                    RelatedBadge(p, 24f)
+                    Spacer(Modifier.height(6.dp))
                     BasicText(p.name, style = sheetText(16f, weight = FontWeight.SemiBold), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.weight(1f))
                     RelatedRating(p, oneLine = false)
