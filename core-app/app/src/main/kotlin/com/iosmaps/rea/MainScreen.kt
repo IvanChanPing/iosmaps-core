@@ -484,7 +484,7 @@ fun MainScreen(
             }
             onDispose { PlaceSearch.onResultsListed = {}; PlaceSearch.onBackToResults = {} }
         }
-        fun collapse() {
+        fun collapse(to: HomeCardDetent = restDetent) {
             cancelCardRequest()
             HomeWorkPlaces.cancelChoosing() // explicit Close/Back abandons the picker; clear() below invalidates its requests
             val generation = ++closeGeneration
@@ -496,8 +496,8 @@ fun MainScreen(
                     withTimeoutOrNull(Provisional.keyboardCloseWaitMs) { snapshotFlow { imeInsets.getBottom(density) }.first { it == 0 } }
                     ensureActive()
                     if (generation != closeGeneration) return@launch
-                    DiagLog.post("card settle target=${restDetent.name} (after keyboard)")
-                    cardState.animateTo(restDetent, tween(Provisional.detentAnimMs, easing = FastOutSlowInEasing))
+                    DiagLog.post("card settle target=${to.name} (after keyboard)")
+                    cardState.animateTo(to, tween(Provisional.detentAnimMs, easing = FastOutSlowInEasing))
                 } finally {
                     if (generation == closeGeneration) { pendingClose = null; SearchCloseHold.active = false }
                 }
@@ -674,7 +674,7 @@ fun MainScreen(
             enabled = homeEnabled,
             query = query,
             searching = searching,
-            onClose = { if (homeEnabled) collapse() },
+            onClose = { if (homeEnabled) collapse(HomeCardDetent.Medium) },   // X of the search: down to half, as on the iPhone (seen there 2026-12-28)
             bottomSafeOffset = bottomSafeOffset,
             onHeaderMeasured = { measuredHeaderHeightPx = it },
             onBodyScrolling = { bodyScrolling = it },

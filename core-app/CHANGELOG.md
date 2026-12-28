@@ -4,6 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-28
+- 2026-12-28 17:49 — The X of the search now drops the sheet to half, as on the iPhone. Delis, steakhouses and the like get the fork picture.
 - 2026-12-28 17:38 — The pin has the soft shadow of the iPhone's pin under it now.
 - 2026-12-28 17:16 — The picture in the pin of a place is sharp now, and the map's own icon and name no longer show under the pin. Places from the suggestions get their own picture instead of a grey one.
 - 2026-12-28 17:16 — A tap on an empty spot of the map now makes the card of a place small instead of closing it. The X closes it.
