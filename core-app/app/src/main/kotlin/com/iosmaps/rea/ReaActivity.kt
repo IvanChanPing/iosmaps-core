@@ -873,7 +873,7 @@ abstract class ReaActivity : ComponentActivity() {
 
     // Tunnel beacons (core/nav/TunnelBeacons.kt): asked once, when a car trip's route passes some; refused = the tunnel estimate as before.
     private val beaconPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        DiagLog.post("beacon permission granted=$ok")
+        DiagLog.post("beacon permission granted=$ok"); com.iosmaps.core.nav.TunnelBeacons.permissionAnswered()
     }
     private suspend fun askForBeacons() {
         var seen = 0
