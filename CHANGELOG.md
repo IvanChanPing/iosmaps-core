@@ -11,3 +11,4 @@
 
 - 2026-12-25 16:17 UTC — Source-only small22-source-20261225 administrative finalization supersedes the earlier helper blocker; preserves isolated feature branch and all22 audited fixes.
 - 2026-12-25 17:15 — Keep outgoing tile styles stable while replacements fade in, preventing dark road-edge flashes during zoom transitions; native capture checks preserve the final map appearance.
+- 2026-12-29 16:18 UTC — Add REBUILD_GUIDE.md: instructions for building or porting the map, from the basics to small details: layers, data sources, tile formats, navigation and voice. Text only, no app change.
