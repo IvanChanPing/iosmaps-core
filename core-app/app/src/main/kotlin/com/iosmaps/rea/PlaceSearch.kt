@@ -125,8 +125,8 @@ object PlaceSearch {
     var onResultsListed: () -> Unit = {}
     /** Place X went back to the results (user 2026-12-05 "search minimize but return"): MainScreen lowers the sheet. */
     var onBackToResults: () -> Unit = {}
-    /** Lowers the open place card to its title bar, the place stays selected (set by MainScreen); called for a tap on the empty map. */
-    var minimizeCard: () -> Unit = {}
+    /** Closes the open place card exactly like its X (set by MainScreen); called for a tap on the empty map, as on the iPhone. */
+    var closeCard: () -> Unit = {}
     var onPlaceSelected: (PlaceResult) -> Unit = {}
     /** The area Apple wants shown for the results just listed; null = fit the pins. */
     internal var resultsArea: AppleSearch.Region? = null
@@ -279,18 +279,6 @@ object PlaceSearch {
      * search's results; the place X then goes back home instead of to a results list (user 2026-12-05 "X in place should
      * go back to previous, whether that be the existing search or ..."). */
     var openedDirect by mutableStateOf(false); private set
-
-    /** Opens a place we know from Apple's lists without its kind (suggestions): its kind and with it the picture of its pin come from Apple first. */
-    fun openKnown(place: PlaceResult) {
-        val muid = AppleSearch.muidOf(place.id)
-        if (muid == null || place.poiType != null) return openPlace(place)
-        val gen = ++generation
-        Thread {
-            val kind = AppleSearch.lookup(muid)?.poiType
-            DiagLog.post("place kind by id found=${kind != null}")
-            main.post { if (gen == generation) openPlace(place.copy(poiType = kind)) }
-        }.start()
-    }
 
     /** Open a known place without a search (Places tile, favourite star): same steps openPlaceId runs after its fetch,
      * so the in-sheet card (selectedPlace = a member of results) can show it. */
@@ -854,8 +842,6 @@ private val GlyphCategories = listOf(
 
 /** Broad words checked after hotel/cafe/food: any shop -> bag [22]; any remaining park/garden -> tree [18]. */
 private val GlyphBroad = listOf(
-    listOf("deli", "delicatessen", "steakhouse", "steak house", "sandwich", "burger", "hamburger", "cuisine", "bistro", "brasserie", "eatery", "buffet",
-        "barbecue", "bbq", "sushi", "taco", "gastropub") to R.drawable.ios_poi_restaurant, // [20] eating places without "restaurant" in their kind
     listOf("store", "shop", "mall", "outlet", "boutique") to R.drawable.ios_poi_store,
     listOf("park", "garden", "playground", "plaza", "square") to R.drawable.ios_poi_park,
 )

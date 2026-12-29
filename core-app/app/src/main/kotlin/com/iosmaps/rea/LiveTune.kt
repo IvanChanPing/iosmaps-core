@@ -217,8 +217,7 @@ object LiveTune {
     var iosModeTileBorder = true
     var favouriteMapStars = true // gold star badge on the map for each favourite place (user 2026-12-05)
     var favouriteMarkerDp = 23f // its size, dp
-    var homeWorkMarkerDp = 16f // saved Home/Work map icon, dp: as large as a place's icon in Apple Maps (47 px at 3x, 2026-12-28)
-    var homeWorkDotZoom = 13.6f; var homeWorkIconZoom = 15f // from here a dot / the icon (Apple 14.6 and 16, its zoom = ours + 1)
+    var homeWorkMarkerDp = 26f // saved Home/Work map badge, dp (iOS point feature 30 pt incl. ring; by eye)
     var resultMarkerDp = 23f // unselected search-result map marker (reference collapsed balloon 23/59); selected = full balloon
     // Selected-place iOS balloon (ResultPinMotion.selectedArt): name label size/wrap width under the pin, white rim scale.
     var selectedPinLabelSp = 13f

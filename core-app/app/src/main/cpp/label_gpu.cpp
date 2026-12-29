@@ -394,10 +394,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         if(source.arrow&&!(ready.arrows&&ready.arrows->half[zoom]>0&&ready.artwork))continue;
         const float rowPart=row==zoom?zoomFraction:row<zoom?1.f:0.f;
         if(source.floor&&!(source.floor<=t.style->floors.size()&&job.floors.shows(t.style->floors[source.floor-1])))continue;   // a name on another floor
-        if((job.hideIcons&&placeNames(t.style->kind)&&!source.sign)||(job.hidePlace.id&&source.place==job.hidePlace.id))continue;
-        if(!source.place&&source.point&&source.path.count&&source.path.start<t.style->labelPoints.size()&&!job.hidePlace.name.empty()){   // no id: the same name on the same spot
-            const auto p=t.style->labelPoints[source.path.start];const auto w=worldOf(t,p.x,p.y);
-            if(std::hypot(w[0]-job.hidePlace.x,w[1]-job.hidePlace.y)<job.hidePlace.reach&&bareName(source.text)==job.hidePlace.name)continue;}
+        if((job.hideIcons&&placeNames(t.style->kind)&&!source.sign)||(job.hidePlace&&source.place==job.hidePlace))continue;
         tracked.cuts.clear();tracked.glyphs.clear();
         path.clear();letters.clear();quads.clear();held.clear();badgeBoxes.clear();shadeLines.clear();
         if(const float at=source.isShield?signZoom:float(zoom);at<std::max(float(source.minZoom),ready.minZoom)||at>=ready.endZoom||source.path.start+std::uint64_t(source.path.count)>t.style->labelPoints.size()||!source.path.count)continue;
@@ -473,7 +470,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             continue;}
         TextLook look;std::shared_ptr<const Word> lowerRun,upperRun;const Word* run=nullptr;
         if(ready.looks){look=(*ready.looks)[row];look.height+=((*ready.looks)[std::min(23,row+1)].height-look.height)*rowPart;
-            if(job.hidePlace.id&&ready.muted&&((*ready.muted)[row].fill>>24)){look.fill=(*ready.muted)[row].fill;look.halo=(*ready.muted)[row].halo;}   // a place is open: the other names step back
+            if(job.hidePlace&&ready.muted&&((*ready.muted)[row].fill>>24)){look.fill=(*ready.muted)[row].fill;look.halo=(*ready.muted)[row].halo;}   // a place is open: the other names step back
             const int lower=source.isShield?12:std::clamp(int(std::floor(look.height)),7,23);
             if(look.height>0&&(look.fill>>24))for(const auto& v:ready.variants)if(v.font==look.font&&v.stretch==look.stretch){
                 if(v.trackingBucket==lower)lowerRun=v.word;
@@ -497,7 +494,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
                 }else if(!compatible&&fraction>=.5f)run=upperRun.get();
             }}
         const Word* artwork=ready.artwork.get();if(!run&&!artwork)continue;
-        const Word* const town=!artwork&&source.point&&ready.ranks?(job.hidePlace.id&&ready.ranks->greyDot[zoom]?ready.ranks->greyDot:ready.ranks->dot)[zoom].get():nullptr;if(town)artwork=town;   // the dot of a town, under its name's rules
+        const Word* const town=!artwork&&source.point&&ready.ranks?(job.hidePlace&&ready.ranks->greyDot[zoom]?ready.ranks->greyDot:ready.ranks->dot)[zoom].get():nullptr;if(town)artwork=town;   // the dot of a town, under its name's rules
         if(source.sign&&ready.signs.empty())continue;
         float anchorX=path[0][0],anchorY=path[0][1];
         const float art=density;   // pixels per point of the drawing and what is written on it
@@ -693,7 +690,7 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
             if(!sign&&collision.overlaps(roomy(rough,pastHalo)))continue;   // the signs of a road have their room already
             const float haloPoints=ready.looks?ready.looks->haloWidth[row]:0;
             const float edge=std::max(1.f/255.f,.5f-(haloPoints*density/pixelScale)/(2*std::max(1,glyphPadding())));
-            const bool shaded=source.point&&!source.isShield&&ready.looks&&ready.looks->shadowAt[row][2]>0&&!(job.hidePlace.id&&ready.muted);
+            const bool shaded=source.point&&!source.isShield&&ready.looks&&ready.looks->shadowAt[row][2]>0&&!(job.hidePlace&&ready.muted);
             for(const auto& glyph:run->glyphs){const auto key=glyphKey(*run,glyph,bucket);
                 auto cell=useGlyph(key,*run,glyph,bucket);
                 if(!cell||cell->state.load(std::memory_order_acquire)==0){++out.pending;pending=drawing=true;continue;}

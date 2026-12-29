@@ -189,8 +189,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setExactGlobe
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setBuildingLines(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setBuildingLines(on == JNI_TRUE);
 }
-extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setPinnedPlace(JNIEnv* env, jobject, jlong id, jstring name, jdouble lat, jdouble lon) {
-    iosmaps::core::setPinnedPlace(std::uint64_t(id), text(env, name), lat, lon);
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setPinnedPlace(JNIEnv*, jobject, jlong place) {
+    iosmaps::core::setPinnedPlace(std::uint64_t(place));
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setMarkingsVisible(JNIEnv*, jobject, jboolean visible) {
     iosmaps::core::setMarkingsVisible(visible == JNI_TRUE);

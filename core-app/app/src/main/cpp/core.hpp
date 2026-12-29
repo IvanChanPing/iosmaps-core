@@ -56,9 +56,7 @@ void setHiking(bool on, bool feet);
 // The place whose card is open; the hiking map shows with it when Apple says so (style 88). Not a number = none. Any thread, returns at once.
 void setHikingPlace(double lat, double lon);
 void setPlaceIcons(bool on);               // the map's own place icons with their names
-// The place under the selected pin: the map's own icon and name of it hide. id = Apple's place id, 0 = none known; name and spot find the icon when
-// the map has the place under another id (seen with suggestions, 2026-12-28). id 0 and no name = no pin. Any thread.
-void setPinnedPlace(std::uint64_t id, std::string name, double lat, double lon);
+void setPinnedPlace(std::uint64_t place);  // Apple place id whose map icon hides under the selected pin, 0 = none
 // The blue location dot (puck.hpp): where the user is and how sure that is, which way the phone points (accuracy < 0 = unknown), off.
 void setUserLocation(double lat, double lon, float accuracyM);
 void setUserHeading(float degrees, float accuracyDeg);

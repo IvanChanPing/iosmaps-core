@@ -224,7 +224,7 @@ jobs:
 
       - name: Keep it as a hidden draft
         timeout-minutes: 2
-        if: github.event_name != 'pull_request'   # test builds of a branch too: the emulator needs the one with logs
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
