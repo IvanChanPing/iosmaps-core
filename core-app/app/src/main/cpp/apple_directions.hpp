@@ -28,6 +28,7 @@ struct Request {
     std::uint32_t pedestrianAvoids = 0;
     std::vector<std::array<double, 2>> stops;   // {lat, lng} on the way, in order: a route then carries the stretches after the first stop as "next"
     double departAt = 0, now = 0;     // route planner, Unix seconds: leave then (0 = now), and the time of asking
+    bool liveTransit = false;         // route planner: departures as they really run now, not as in the timetable
     std::vector<int> avoidedTransit;  // route planner, Apple's TransitOptionsAvoidedModes: 1 metro, 2 rail, 3 light rail, 4 bus, 5 ferry
     double course = -1;               // the car's course 0..360 at the origin, -1 none
     bool live = false;                // a drive with traffic alerts: routes also carry "alerts" and what tripUpdate needs ("update")
@@ -39,8 +40,9 @@ std::vector<std::uint8_t> envelope(const Request& request, bool phonetic);
 Json compactFromResponses(const std::vector<std::uint8_t>& written, const std::vector<std::uint8_t>* phonetic, bool live = false,
                           Json* whole = nullptr);   // whole: gets the full decoded written reply
 // The rows of the route planner from one written reply: {status, routes: [{name, expectedTime, distanceMeters, arrives (Unix seconds, public transport
-// only, else 0), polyline, elevationCm, trafficColors, trafficColorOffsets, steps [{text, stops "A → B", meters, at (Unix seconds, 0 = none)}],
-// climb {samples (metres, at even distances), up, down} or null}]}. Stops on the way are joined into one route.
+// only, else 0), polyline, elevationCm, trafficColors, trafficColorOffsets, steps [text], climb {samples (metres, at even distances), up, down} or null,
+// hills ("Gentle hill" or empty), transit (public transport only: departures, price, signs, advisory, incidents, steps, parts, stations; written in
+// apple_planner.cpp)}]}. Stops on the way are joined into one route.
 Json plannedFromResponse(const std::vector<std::uint8_t>& written);
 constexpr double kAppleEpoch = 978307200;   // Apple counts seconds from 2001, Unix from 1970
 std::vector<std::uint8_t> bytesOf(const Json& base64);   // a bytes field of a decoded reply; anything else = empty

@@ -955,7 +955,8 @@ std::vector<std::uint8_t> envelope(const Request& r, bool phonetic) {
     points.push_back(waypoint(place(r.toLat, r.toLng, -1)));
     Json wishes = attributes(transport, r.avoidTolls, r.avoidHighways, r.pedestrianAvoids);
     if (r.departAt > 0) wishes["timepoint"] = {{"time", r.departAt - kAppleEpoch}, {"type", 0}, {"currentUserTime", r.now - kAppleEpoch}};
-    if (transport == 1 && !r.avoidedTransit.empty()) wishes["transitOptions"] = {{"avoidedModes", r.avoidedTransit}};
+    if (transport == 1 && !r.avoidedTransit.empty()) wishes["transitOptions"]["avoidedModes"] = r.avoidedTransit;
+    if (transport == 1 && r.liveTransit) wishes["transitOptions"]["routingBehavior"] = 1;   // REAL_TIME_DISPLAY
     const auto body = encode(REQUEST, {{"waypointTypeds", points},
                                        {"routeAttributes", wishes}, {"mainTransportTypeMaxRouteCount", 3},
                                        {"clientCapabilities", capabilities(phonetic, r.live)}});

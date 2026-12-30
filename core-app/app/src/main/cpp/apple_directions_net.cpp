@@ -85,6 +85,7 @@ Json directions(const Request& request) {
 Json plan(const Request& request) {
     Request configured = request;
     configured.pedestrianAvoids = ui_route_avoids(request.mode == "walk" ? 2 : request.mode == "cycle" ? 3 : 0);
+    configured.liveTransit = request.departAt <= 0;
     Json result = plannedFromResponse(fetch(envelope(configured, false)));
     diag::log("directions plan %s stops=%zu later=%d routes=%zu", request.mode.c_str(), request.stops.size(), request.departAt > 0 ? 1 : 0, result["routes"].size());
     heights(result);
