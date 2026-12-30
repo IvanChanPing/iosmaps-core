@@ -1,5 +1,5 @@
 //! zilch: the packed track shapes in Apple's public transport routes (geo.TransitDecoderData.zilchPoints), one piece per stretch between
-//! two stops, and the even height samples of a walking or cycling route. Used by apple_planner.cpp.
+//! two stops, the even height samples of a walking or cycling route, and the dashes of a walk on the map. Used by apple_planner.cpp, core_jni.cpp.
 //!
 //! Read from GeoServices, iOS 24B156: zilch::Message::decode 0x190869918 -> decode_v3_v4 0x19086a760, getEliasGamma 0x19086b9cc,
 //! getRice 0x19086ba9c. Bits count from the lowest bit of each byte; a number of several bits has its highest bit first. Longitude comes
@@ -82,6 +82,43 @@ pub fn even(at: &[f64], heights: &[f64], count: usize) -> Vec<f64> {
     }).collect()
 }
 
+/// The drawn pieces of a dashed line: `on` metres drawn, `off` metres left out, beginning with a drawn piece; a pair of NaN ends each piece.
+/// Longer steps when there would be more than `most` pieces.
+pub fn dashes(line: &[[f64; 2]], on: f64, off: f64, most: f64) -> Vec<[f64; 2]> {
+    let r = 6371000.0f64.to_radians();
+    let length = |a: [f64; 2], b: [f64; 2]| ((b[0] - a[0]) * r).hypot((b[1] - a[1]) * r * a[0].to_radians().cos());
+    let total: f64 = line.windows(2).map(|w| length(w[0], w[1])).sum();
+    if !(on > 0.0 && off > 0.0 && total > 0.0 && total.is_finite()) { return Vec::new(); }
+    let longer = (total / (on + off) / most).max(1.0);
+    let (on, off) = (on * longer, off * longer);
+    let (mut drawn, mut left, mut out) = (true, on, vec![line[0]]);
+    for w in line.windows(2) {
+        let all = length(w[0], w[1]);
+        let mut at = 0.0;
+        while all - at > left {
+            at += left;
+            let part = at / all;
+            out.push([w[0][0] + (w[1][0] - w[0][0]) * part, w[0][1] + (w[1][1] - w[0][1]) * part]);
+            if drawn { out.push([f64::NAN; 2]); }
+            drawn = !drawn;
+            left = if drawn { on } else { off };
+        }
+        left -= all - at;
+        if drawn { out.push(w[1]); }
+    }
+    out
+}
+
+/// # Safety
+/// `line` has `n` points; `out` has room for `room` points (or is null with room 0). Returns how many points there are.
+#[no_mangle]
+pub unsafe extern "C" fn route_dashes(line: *const [f64; 2], n: usize, on: f64, off: f64, out: *mut [f64; 2], room: usize) -> usize {
+    if line.is_null() || n < 2 { return 0; }
+    let all = dashes(std::slice::from_raw_parts(line, n), on, off, 60.0);
+    if !out.is_null() { for (i, p) in all.iter().take(room).enumerate() { *out.add(i) = *p; } }
+    all.len()
+}
+
 /// # Safety
 /// `data` has `size` bytes; `out` has room for `room` points (or is null with room 0). Returns how many points there are, 0 = not readable.
 #[no_mangle]
@@ -124,6 +161,17 @@ mod tests {
         for n in 0..good.len() - 4 { assert!(points(&good[..n]).is_none(), "{n}"); }
         assert!(points(&[0xff; 64]).is_none() && points(&[0; 64]).is_none());
         for i in 0..good.len() * 8 { let mut b = good.clone(); b[i / 8] ^= 1 << (i % 8); points(&b); }   // any wrong bit: no crash
+    }
+    #[test] fn a_walk_becomes_dashes() {
+        let line = [[40.0, -74.0], [40.0003, -74.0], [40.001, -74.0]];   // 111 m to the north, a corner at 33 m
+        let d = dashes(&line, 10.0, 20.0, 60.0);
+        let pieces: Vec<&[[f64; 2]]> = d.split(|p| p[0].is_nan()).filter(|p| p.len() > 1).collect();
+        assert_eq!(pieces.len(), 4);
+        for p in &pieces[..3] { assert!((metres(p[0], p[p.len() - 1]) - 10.0).abs() < 0.01, "{p:?}"); }
+        assert!((metres(pieces[0][1], pieces[1][0]) - 20.0).abs() < 0.01);
+        assert_eq!(pieces[1].len(), 3);   // goes around the corner
+        assert!(dashes(&line, 0.01, 0.01, 60.0).iter().filter(|p| p[0].is_nan()).count() <= 60);
+        assert!(dashes(&line, 0.0, 1.0, 60.0).is_empty() && dashes(&[line[0]; 2], 1.0, 1.0, 60.0).is_empty() && dashes(&[], 1.0, 1.0, 60.0).is_empty());
     }
     #[test] fn heights_become_even() {
         assert_eq!(even(&[0.0, 10.0, 100.0], &[0.0, 10.0, 100.0], 5), [0.0, 25.0, 50.0, 75.0, 100.0]);

@@ -42,23 +42,42 @@ int main(int argc, char** argv) {
         const Json train = plannedFromResponse(read("transit.bin")).at("routes");
         check(train.size() == 1, "one train route");
         const Json& t = train.at(0);
-        std::cout << t.at("steps").dump(1) << "\n" << t.at("name") << " " << length(t.at("polyline")) << " m\n";
+        const Json& ride = t.at("transit");
+        std::cout << ride.at("steps").dump(1) << "\n" << ride.at("signs").dump() << "\n" << t.at("name") << " " << length(t.at("polyline")) << " m\n";
         check(t.at("expectedTime") == 1640, "train seconds");
         check(t.at("distanceMeters") == 799 + 353 + 397 + 672 + 524 + 654 + 385 + 460 + 734 + 76 + 1030, "train metres");
         check(std::abs(length(t.at("polyline")) - t.at("distanceMeters").get<double>()) < 200, "the line is as long as the trip");
         check(t.at("arrives").get<double>() > 1798500000, "arrival is a Unix time");
-        bool board = false, walk = false;
-        for (const auto& s : t.at("steps")) {
-            const auto say = s.at("text").get<std::string>();
-            check(!say.empty() && say.find('{') == std::string::npos, "a step has words: " + say);
-            if (s.at("at") != 0) {
-                board = true;
-                check(say == "Board the 4, 5, 6 or 6 Express train", "the trains by name");
-                check(s.at("stops") == "Grand Central–42 St → Brooklyn Bridge–City Hall", "from and to by the names of the stations");
+        const auto say = [](const Json& pieces) {   // a sentence, the diamond of an express as <6>
+            std::string s;
+            for (const auto& p : pieces) s += p.contains("line") ? (p.at("shape") == 240387 ? "<" + p.at("line").get<std::string>() + ">" : p.at("line").get<std::string>()) : p.contains("t") ? p.at("t").get<std::string>() : "#";
+            return s;
+        };
+        std::string order;
+        for (const auto& s : ride.at("steps")) {
+            order += s.at("icon").get<std::string>() + " ";
+            check(!say(s.at("title")).empty() && say(s.at("title")).find('{') == std::string::npos, "a step has words: " + say(s.at("title")));
+            if (s.at("icon") == "board") {
+                check(say(s.at("title")) == "Board the 4, 5, 6 or <6> train", "the trains by name");
+                check(s.at("title").at(1).at("color").get<std::uint32_t>() >> 24 == 0xFF, "a sign has its colour");
+                check(!s.at("departures").at("times").empty(), "the board of the station");
             }
-            walk = walk || s.at("meters").get<double>() > 0;
+            if (s.at("icon") == "exit") {
+                const Json& r = s.at("ride");
+                check(r.at("from") == "Grand Central–42 St" && r.at("to") == "Brooklyn Bridge–City Hall" && r.at("stops").size() == 8, "from, to and the stops between");
+                check(!say(r.at("text")).empty(), "how long the ride is");
+            }
         }
-        check(board && walk, "a train and a walk in the list");
+        check(order == "start board exit walk arrive ", "the steps in order: " + order);
+        check(ride.at("departures").at("words").size() == 3 && ride.at("departures").at("times").at(0) == 820332720 + 978307200 && !ride.at("departures").at("live").get<bool>(), "next trains, from the timetable");
+        check(ride.at("price").at("price") == 3.0 && ride.at("price").at("currency") == "USD", "price");
+        check(ride.at("signs").size() == 2 && ride.at("signs")[0].size() == 5 && ride.at("signs")[0][0].at("warn") == true && ride.at("signs")[1][1].at("s") == 867, "signs of the card");
+        check(ride.at("advisory") == "Burnside Av skipped on 4" && ride.at("incidents").size() == 1, "warnings");
+        std::size_t next = 0;
+        for (const auto& p : ride.at("parts")) { check(p.at("from") == next && p.at("to") > p.at("from"), "the parts follow each other"); next = p.at("to").get<std::size_t>(); }
+        check(next + 1 == t.at("polyline").size() && ride.at("parts").front().at("color") != 0 && ride.at("parts").back().at("color") == 0, "the parts cover the line: a ride, then a walk");
+        const Json& dots = ride.at("stations");
+        check(dots.size() == 10 && dots.front().at("end") == true && dots.back().at("end") == true && dots[1].at("end") == false, "stations of the ride");
 
         const Json foot = plannedFromResponse(read("walk.bin")).at("routes");
         check(foot.size() == 1 && foot[0].at("distanceMeters") == 1649 && foot[0].at("expectedTime") == 1489, "walk time and distance");
@@ -79,6 +98,8 @@ int main(int argc, char** argv) {
     const Json a = attributes(r);
     check(a.at("timepoint").at("time") == 1800000000 - 978307200 && a.at("timepoint").at("currentUserTime") == 1799990000 - 978307200, "later departure");
     check(a.at("transitOptions").at("avoidedModes") == Json::array({"TRANSIT_OPTIONS_AVOIDED_MODES_AVOID_BUS", "TRANSIT_OPTIONS_AVOIDED_MODES_AVOID_FERRY"}), "no bus, no ferry");
+    r = Request{}; r.fromLat = 40.7527; r.fromLng = -73.9772; r.toLat = 40.7061; r.toLng = -73.9969; r.mode = "transit"; r.liveTransit = true;
+    check(attributes(r).at("transitOptions").contains("routingBehavior") && !attributes(r).at("transitOptions").contains("avoidedModes"), "live departures");
     const auto good = read("transit.bin");
     for (std::size_t n = 0; n < good.size(); n += 97) {   // damaged replies: an error or fewer rows, never a crash
         auto bad = good; bad[std::max<std::size_t>(n, 10)] ^= 0x15;

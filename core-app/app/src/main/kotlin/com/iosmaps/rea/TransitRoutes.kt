@@ -1,0 +1,430 @@
+package com.iosmaps.rea
+
+import android.graphics.Bitmap
+import android.graphics.Paint
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.applemaps.map.TransitIncident
+import com.example.applemaps.map.TransitShield
+import com.iosmaps.core.NativeCore
+import com.iosmaps.core.R
+import com.iosmaps.rea.coremap.BitmapDescriptorFactory
+import com.iosmaps.rea.coremap.CoreMap
+import com.iosmaps.rea.coremap.LatLng
+import com.iosmaps.rea.coremap.Marker
+import com.iosmaps.rea.coremap.MarkerOptions
+import com.iosmaps.rea.coremap.Polyline
+import com.iosmaps.rea.coremap.PolylineOptions
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Currency
+import java.util.Date
+import java.util.Locale
+
+/**
+ * TransitRoutes: a public transport route in Directions as on the iPhone (seen in the iOS 26 simulator, 2026-12-30: sim-art/transit-card).
+ *  - transitRouteCard: "16 min", "Train departs now, 7 min ((· · 10:27 AM ETA · $3.00", a row of signs (walk 3 min ▸ B D train ▸ walk 2 min),
+ *    "3 advisories More", and a Steps button. OURS: the selected card is blue with white text (owner 2026-12-30), on the iPhone it is grey.
+ *  - transitStepsSheet: the steps on their own page. The iPhone has the logo of the operator there; Apple's reply does not carry the picture,
+ *    so ours shows the train or bus icon.
+ *  - TransitRouteLine: the ride in the colour of its line with its stations, walks as dashes.
+ * Data: NativeCore.plannedRoutes "transit" (apple_planner.cpp). The page and the advisories use the sheet of the station card (TransitDepartures.kt).
+ */
+
+/** A piece of one of Apple's sentences. */
+sealed interface RoutePiece {
+    data class Words(val text: String) : RoutePiece
+    /** A line. wide = a sign for its whole name (bus lines), not a round one. */
+    data class Sign(val shield: TransitShield, val wide: Boolean, val warn: Boolean) : RoutePiece
+    /** Apple's number of a picture. */
+    data class Picture(val kind: Int) : RoutePiece
+}
+/** The next departures, soonest first. words = "Train departs in {CountdownList}", "Train departs now, {CountdownList}", "Train departs now". */
+data class RouteDepartures(val times: List<Long>, val words: List<String>, val live: Boolean) {
+    /** null = the last one has left. Under an hour in minutes, else as a time of day. */
+    fun text(now: Long): String? {
+        val next = times.filter { it >= now - 30_000 }.distinct().sorted().take(2)
+        if (next.isEmpty() || words.isEmpty()) return null
+        val minutes = next.map { ((it - now) / 60_000).coerceAtLeast(0) }
+        if (minutes[0] >= 60) return words.first().replace("in $LIST", "at " + clock(next[0])).replace(LIST, clock(next[0]))
+        val near = minutes.filter { it in 1..59 }.joinToString(", ").let { if (it.isEmpty()) "" else "$it min" }
+        return when {
+            minutes[0] >= 1 -> words.first().replace(LIST, near)
+            near.isEmpty() -> words.last()
+            words.size > 2 -> words[1].replace(LIST, near)
+            else -> words.last() + ", " + near
+        }
+    }
+    private companion object { const val LIST = "{CountdownList}" }
+}
+data class RouteRide(val color: Int, val from: String, val to: String, val text: String, val stops: List<String>, val follow: String)
+/** One row of the Steps page. icon = walk, start, board, exit, arrive. */
+data class TransitStep(val icon: String, val title: List<RoutePiece>, val note: String, val fare: String, val departures: RouteDepartures?, val leaves: String, val ride: RouteRide?)
+/** A stretch of the route's line, by point numbers. color 0 = on foot. */
+data class RoutePart(val from: Int, val to: Int, val color: Int)
+/** end = you get on or off here. */
+data class RouteStation(val lat: Double, val lon: Double, val name: String, val color: Int, val end: Boolean)
+data class TransitRoute(
+    val departures: RouteDepartures?, val leaves: String, val price: String, val signs: List<List<RoutePiece>>, val advisory: String,
+    val incidents: List<TransitIncident>, val steps: List<TransitStep>, val parts: List<RoutePart>, val stations: List<RouteStation>,
+) {
+    companion object {
+        private fun <T> rows(a: JSONArray?, make: (JSONObject) -> T): List<T> = if (a == null) emptyList() else List(a.length()) { make(a.getJSONObject(it)) }
+        private fun price(j: JSONObject) = NumberFormat.getCurrencyInstance().apply { runCatching { currency = Currency.getInstance(j.optString("currency")) } }.format(j.optDouble("price"))
+        private fun pieces(a: JSONArray?): List<RoutePiece> = rows(a) { p ->
+            when {
+                p.has("line") -> RoutePiece.Sign(TransitShield(p.getString("line"), p.optLong("color").takeIf { it != 0L }, p.optInt("shape") == EXPRESS), p.optInt("shape") == BUS, p.optBoolean("warn"))
+                p.has("icon") -> RoutePiece.Picture(p.getInt("icon"))
+                p.has("m") -> RoutePiece.Words(DistanceUnits.format(p.getDouble("m")))
+                p.has("s") -> RoutePiece.Words(durationText(p.getLong("s")))
+                p.has("price") -> RoutePiece.Words(price(p))
+                p.has("at") -> RoutePiece.Words(clock(p.getLong("at") * 1000))
+                else -> RoutePiece.Words(p.optString("t"))
+            }
+        }
+        private fun plain(a: JSONArray?) = pieces(a).joinToString("") { when (it) { is RoutePiece.Words -> it.text; is RoutePiece.Sign -> it.shield.text; is RoutePiece.Picture -> "" } }
+        private fun departures(j: JSONObject?): RouteDepartures? = j?.let {
+            val times = it.getJSONArray("times"); val words = it.getJSONArray("words")
+            RouteDepartures(List(times.length()) { i -> times.getLong(i) * 1000 }, List(words.length()) { i -> words.getString(i) }, it.optBoolean("live"))
+        }
+        private const val EXPRESS = 240387; private const val BUS = 200010
+
+        fun of(j: JSONObject) = TransitRoute(
+            departures(j.optJSONObject("departures")), plain(j.optJSONArray("leaves")), j.optJSONObject("price")?.let { price(it) }.orEmpty(),
+            (j.optJSONArray("signs") ?: JSONArray()).let { a -> List(a.length()) { pieces(a.getJSONArray(it)) } }, j.optString("advisory"),
+            rows(j.optJSONArray("incidents")) { TransitIncident(it.optString("title"), it.optString("message").ifBlank { null }, it.optString("details").ifBlank { null },
+                it.optLong("updated").takeIf { t -> t > 0 }?.times(1000), null, emptyList()) },
+            rows(j.optJSONArray("steps")) { s -> TransitStep(s.optString("icon"), pieces(s.optJSONArray("title")), plain(s.optJSONArray("note")), plain(s.optJSONArray("fare")),
+                departures(s.optJSONObject("departures")), plain(s.optJSONArray("leaves")), s.optJSONObject("ride")?.let { r ->
+                    val stops = r.optJSONArray("stops") ?: JSONArray()
+                    RouteRide(r.optLong("color").toInt(), r.optString("from"), r.optString("to"), plain(r.optJSONArray("text")), List(stops.length()) { stops.getString(it) }, plain(r.optJSONArray("follow")))
+                }) },
+            rows(j.optJSONArray("parts")) { RoutePart(it.getInt("from"), it.getInt("to"), it.optLong("color").toInt()) },
+            rows(j.optJSONArray("stations")) { RouteStation(it.getDouble("lat"), it.getDouble("lng"), it.optString("name"), it.optLong("color").toInt(), it.optBoolean("end")) },
+        )
+    }
+}
+
+private fun clock(ms: Long): String = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ms))
+private fun type(size: Float, color: Color, weight: FontWeight = FontWeight.Normal) = TextStyle(fontFamily = MapsTypography.family, fontSize = size.sp, color = color, fontWeight = weight)
+private val linkBlue = Color(0xFF007AFF)
+private val liveGreen = Color(0xFF34C759)
+
+/** lineSign: the sign of a line, with a yellow triangle over it when there is a warning for it. */
+@Composable
+private fun LineSign(sign: RoutePiece.Sign, sizeDp: Float) {
+    Box {
+        if (sign.wide || sign.shield.text.length > 2) LineMark(MapLine.Line(0L, (sign.shield.color ?: 0xFF8E8E93).toInt(), sign.shield.text, "", ""), sizeDp)
+        else TransitBadge(sign.shield, sizeDp)
+        if (sign.warn) Canvas(Modifier.align(Alignment.Center).offset((sizeDp * 0.2f).dp, (sizeDp * 0.16f).dp).size((sizeDp * 0.7f).dp)) {
+            val w = size.width
+            val path = Path().apply { moveTo(w * 0.5f, w * 0.12f); lineTo(w * 0.92f, w * 0.86f); lineTo(w * 0.08f, w * 0.86f); close() }
+            drawPath(path, Color(0xFFFFCC00)); drawPath(path, Color(0xFFFFCC00), style = Stroke(w * 0.14f, join = StrokeJoin.Round))
+            drawLine(Color.Black, Offset(w * 0.5f, w * 0.38f), Offset(w * 0.5f, w * 0.6f), w * 0.1f, StrokeCap.Round)
+            drawCircle(Color.Black, w * 0.055f, Offset(w * 0.5f, w * 0.77f))
+        }
+    }
+}
+
+/** A sentence with the signs of the lines in it. */
+@Composable
+private fun Sentence(pieces: List<RoutePiece>, style: TextStyle, modifier: Modifier = Modifier) {
+    val size = style.fontSize.value * 1.2f
+    val signs = pieces.filterIsInstance<RoutePiece.Sign>()
+    val sizeDp = with(LocalDensity.current) { size.sp.toDp().value }
+    BasicText(buildAnnotatedString {
+        var n = 0
+        pieces.forEach { p -> when (p) { is RoutePiece.Words -> append(p.text); is RoutePiece.Sign -> appendInlineContent("sign${n++}", p.shield.text); is RoutePiece.Picture -> Unit } }
+    }, modifier, style, inlineContent = signs.mapIndexed { i, s ->
+        val letters = s.shield.text.length   // the width LineMark takes, a little generous
+        val width = if (s.wide || letters > 2) size * (0.5f + letters * if (letters > 2) 0.32f else 0.42f) else size
+        "sign$i" to InlineTextContent(Placeholder(width.sp, size.sp, PlaceholderVerticalAlign.TextCenter)) { LineSign(s, sizeDp) }
+    }.toMap())
+}
+
+/** signsRow: what to take in order: grey pill with a walking figure and its minutes, the signs of the lines, their kind of transport. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SignsRow(signs: List<List<RoutePiece>>, foreground: Color, secondary: Color) {
+    val known = signs.filter { row -> row.any { it is RoutePiece.Sign || it is RoutePiece.Picture && (it.kind in WALKING || it.kind == TRAIN || it.kind == BUS_ICON) } }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        known.forEachIndexed { i, row ->
+            Row(Modifier.height(24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (i > 0) Canvas(Modifier.padding(end = 4.dp).size(6.dp, 7.dp)) { drawPath(Path().apply { lineTo(size.width, size.height / 2); lineTo(0f, size.height); this.close() }, foreground) }
+                if (row.any { it is RoutePiece.Picture && it.kind in WALKING }) Row(Modifier.fillMaxHeight().clip(CircleShape).background(foreground.copy(alpha = 0.1f)).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Image(painterResource(R.drawable.sf_figure_walk), "Walk", Modifier.height(14.dp), colorFilter = ColorFilter.tint(secondary))
+                    val time = row.filterIsInstance<RoutePiece.Words>().joinToString("") { it.text }
+                    if (time.isNotEmpty()) BasicText(time, Modifier.padding(start = 4.dp), style = type(13f, secondary))
+                } else row.forEach { p -> when {
+                    p is RoutePiece.Sign -> LineSign(p, 22f)
+                    p is RoutePiece.Picture && p.kind == TRAIN -> Image(painterResource(R.drawable.sf_tram_fill), "Train", Modifier.height(18.dp), colorFilter = ColorFilter.tint(secondary))
+                    p is RoutePiece.Picture && p.kind == BUS_ICON -> VehicleIcon(bus = true, 22f)
+                } }
+            }
+        }
+    }
+}
+private val WALKING = setOf(210002, 210004)
+private const val TRAIN = 220001
+private const val BUS_ICON = 220003
+
+/** The map's own blue train or bus icon; its picture has wide room for the shadow around the disc. */
+@Composable
+private fun VehicleIcon(bus: Boolean, sizeDp: Float) = Box(Modifier.size(sizeDp.dp), contentAlignment = Alignment.Center) {
+    Image(painterResource(if (bus) R.drawable.ios_poi_bus else R.drawable.ios_poi_tram), if (bus) "Bus" else "Train", Modifier.requiredSize((sizeDp * 2.7f).dp))
+}
+
+/** transitRouteCard: see the head of the file. A tap selects the route, Steps opens its page, More the warnings. */
+@Composable
+internal fun TransitRouteCard(route: RouteOption, transit: TransitRoute, selected: Boolean, interactive: Boolean, onSelect: () -> Unit, onSteps: () -> Unit, onAdvisories: () -> Unit) {
+    val now = rememberNow()
+    val bg by animateColorAsState(if (selected) linkBlue else MapsAppearance.panel, tween(200), label = "transitRouteFill")
+    val foreground = if (selected) Color.White else MapsAppearance.foreground
+    val secondary = if (selected) Color.White.copy(alpha = 0.85f) else MapsAppearance.secondary
+    val link = if (selected) Color.White else linkBlue
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(bg).clickable(enabled = interactive, onClick = onSelect).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column {
+                BasicText(durationText(route.seconds), style = type(22f, foreground, FontWeight.Bold))
+                val leaves = transit.departures?.text(now) ?: transit.leaves
+                val live = transit.departures?.live == true && leaves.isNotEmpty()
+                val eta = clock(if (route.arrivesAtMs > 0) route.arrivesAtMs else now + route.seconds * 1000) + " ETA"
+                BasicText(buildAnnotatedString {
+                    append(leaves)
+                    if (live) { append(" "); appendInlineContent("live", "live") }
+                    if (leaves.isNotEmpty()) append(" · ")
+                    append(eta)
+                    if (transit.price.isNotEmpty()) append(" · ${transit.price}")
+                }, style = type(17f, secondary), inlineContent = mapOf("live" to InlineTextContent(Placeholder(14.sp, 14.sp, PlaceholderVerticalAlign.TextCenter)) { LiveIcon(if (selected) Color.White else liveGreen, 13f) }))
+            }
+            SignsRow(transit.signs, foreground, secondary)
+            if (transit.advisory.isNotEmpty()) Row(Modifier.clickable(enabled = interactive && transit.incidents.isNotEmpty(), role = Role.Button, onClick = onAdvisories), verticalAlignment = Alignment.CenterVertically) {
+                WarningBadge(18f)
+                BasicText(transit.advisory, Modifier.weight(1f, fill = false).padding(start = 8.dp), style = type(16f, secondary), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (transit.incidents.isNotEmpty()) BasicText("More", Modifier.padding(start = 5.dp), style = type(16f, link, if (selected) FontWeight.SemiBold else FontWeight.Normal))
+            }
+        }
+        // stepsButton: two blue arrows above "Steps" on pale blue; white on the blue card
+        Column(Modifier.padding(start = 12.dp).size(62.dp).clip(RoundedCornerShape(14.dp)).background(link.copy(alpha = if (selected) 0.2f else 0.1f)).clickable(enabled = interactive, role = Role.Button, onClick = onSteps),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Canvas(Modifier.padding(bottom = 4.dp).size(17.dp, 16.dp)) {
+                for (x in listOf(0.06f, 0.52f)) drawPath(Path().apply { moveTo(size.width * x, size.height * 0.06f); lineTo(size.width * (x + 0.42f), size.height * 0.5f); lineTo(size.width * x, size.height * 0.94f) },
+                    link, style = Stroke(2.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            BasicText("Steps", style = type(14f, link, FontWeight.SemiBold))
+        }
+    }
+}
+
+/** transitStepsSheet: the page of the Steps button. [address] stands under "Arrive" when it is known. */
+@Composable
+internal fun TransitStepsSheet(transit: TransitRoute, destination: String, address: String?, onDismiss: () -> Unit) {
+    val now = rememberNow()
+    TransitSheet(fullHeight = true, onDismiss = onDismiss) { close ->
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(destination, Modifier.weight(1f), style = type(28f, MapsAppearance.foreground, FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            CloseX(close)
+        }
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+            transit.steps.forEachIndexed { i, step ->
+                StepRow(step, now, first = i == 0, address = address)
+                if (i < transit.steps.lastIndex) Box(Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp).height(0.5.dp).background(MapsAppearance.divider))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepRow(step: TransitStep, now: Long, first: Boolean, address: String?) {
+    val foreground = MapsAppearance.foreground; val secondary = MapsAppearance.secondary
+    Row(Modifier.fillMaxWidth().background(if (first) foreground.copy(alpha = 0.05f) else Color.Transparent).padding(start = 12.dp, end = 16.dp, top = 24.dp, bottom = 20.dp)) {
+        Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { StepIcon(step, foreground) }
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Sentence(step.title, type(21f, foreground, FontWeight.Bold))
+            val note = if (step.icon == "arrive" && address != null) address else step.note
+            if (note.isNotEmpty()) BasicText(note, style = type(17f, secondary))
+            if (step.fare.isNotEmpty()) BasicText(step.fare, style = type(16f, secondary))
+            if (step.departures != null || step.leaves.isNotEmpty()) StepDepartures(step, now)
+            step.ride?.let { Ride(it) }
+        }
+    }
+}
+
+/** "Departs in 6, 9 min ((·      More": More lists the times of the next departures. */
+@Composable
+private fun StepDepartures(step: TransitStep, now: Long) {
+    var more by remember(step) { mutableStateOf(false) }
+    val ahead = step.departures?.times.orEmpty().filter { it >= now - 30_000 }.distinct().sorted()
+    val text = step.departures?.text(now) ?: step.leaves
+    if (text.isEmpty()) return
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        BasicText(text, style = type(17f, MapsAppearance.foreground))
+        if (step.departures?.live == true) { Spacer(Modifier.width(4.dp)); LiveIcon(liveGreen, 13f) }
+        Spacer(Modifier.weight(1f))
+        if (ahead.size > 2) BasicText(if (more) "Less" else "More", Modifier.clickable(role = Role.Button) { more = !more }.padding(start = 12.dp), style = type(17f, linkBlue))
+    }
+    Unfold(more) { BasicText(ahead.take(12).joinToString("   ") { clock(it) }, Modifier.padding(top = 6.dp), style = type(16f, MapsAppearance.secondary)) }
+}
+
+@Composable
+private fun StepIcon(step: TransitStep, foreground: Color) = when (step.icon) {
+    "walk" -> Image(painterResource(R.drawable.sf_figure_walk), null, Modifier.height(27.dp), colorFilter = ColorFilter.tint(foreground))
+    "arrive" -> StopIcon(Stop("", "", uid = 0L), isLast = true)
+    // exitIcon: an open frame with an arrow out of it
+    "exit" -> Canvas(Modifier.size(28.dp, 24.dp)) {
+        val w = size.width; val h = size.height; val stroke = Stroke(2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawPath(Path().apply { moveTo(w * 0.62f, h * 0.28f); lineTo(w * 0.62f, h * 0.06f); lineTo(w * 0.06f, h * 0.06f); lineTo(w * 0.06f, h * 0.94f); lineTo(w * 0.62f, h * 0.94f); lineTo(w * 0.62f, h * 0.72f) }, foreground, style = stroke)
+        drawPath(Path().apply { moveTo(w * 0.34f, h * 0.5f); lineTo(w * 0.95f, h * 0.5f); moveTo(w * 0.78f, h * 0.31f); lineTo(w * 0.95f, h * 0.5f); lineTo(w * 0.78f, h * 0.69f) }, foreground, style = stroke)
+    }
+    else -> VehicleIcon(bus = step.title.any { it is RoutePiece.Words && it.text.contains("bus", ignoreCase = true) }, 32f)
+}
+
+/** The ride in the colour of its line: first station, "Ride 3 stops, 6 min" (a tap lists the stops), last station, which signs to follow there. */
+@Composable
+private fun Ride(ride: RouteRide) {
+    var open by remember(ride) { mutableStateOf(false) }
+    val color = Color(ride.color); val name = type(17f, MapsAppearance.foreground, FontWeight.SemiBold)
+    Column(Modifier.padding(top = 14.dp)) {
+        RideRow(color, RideMark.First) { BasicText(ride.from, style = name) }
+        RideRow(color, if (open) RideMark.Line else RideMark.Dots) {
+            BasicText(ride.text, Modifier.clickable(enabled = ride.stops.isNotEmpty(), role = Role.Button) { open = !open }.padding(vertical = 6.dp), style = type(17f, if (ride.stops.isEmpty()) MapsAppearance.secondary else linkBlue))
+        }
+        Unfold(open) { Column { ride.stops.forEach { RideRow(color, RideMark.Stop) { BasicText(it, style = type(16f, MapsAppearance.secondary)) } } } }
+        RideRow(color, RideMark.Last) {
+            BasicText(ride.to, style = name)
+            if (ride.follow.isNotEmpty()) BasicText(ride.follow, style = type(16f, MapsAppearance.secondary))
+        }
+    }
+}
+private enum class RideMark { First, Dots, Line, Stop, Last }
+@Composable
+private fun RideRow(color: Color, mark: RideMark, content: @Composable ColumnScope.() -> Unit) = Row(Modifier.height(IntrinsicSize.Min)) {
+    Canvas(Modifier.width(18.dp).fillMaxHeight()) {
+        val x = size.width / 2; val y = 16.dp.toPx().coerceAtMost(size.height); val line = 5.dp.toPx()   // y = the middle of the first line of text
+        fun bar(from: Float, to: Float) = drawLine(color, Offset(x, from), Offset(x, to), line)
+        when (mark) {
+            RideMark.First -> { bar(y, size.height); drawCircle(color, 7.5.dp.toPx(), Offset(x, y)); drawCircle(Color.White, 4.dp.toPx(), Offset(x, y)) }
+            RideMark.Dots -> { for (k in 1..3) drawCircle(color, line / 2, Offset(x, size.height * k / 4)) }
+            RideMark.Line -> bar(0f, size.height)
+            RideMark.Stop -> { bar(0f, size.height); drawCircle(Color.White, 1.8.dp.toPx(), Offset(x, y)) }
+            RideMark.Last -> { bar(0f, y); drawCircle(color, 7.5.dp.toPx(), Offset(x, y)) }
+        }
+    }
+    Column(Modifier.padding(start = 10.dp, top = 5.dp, bottom = 5.dp), content = content)
+}
+
+/** A piece that opens and closes smoothly. */
+@Composable
+internal fun Unfold(open: Boolean, content: @Composable () -> Unit) = AnimatedVisibility(open,
+    enter = fadeIn(tween(LiveTune.dirResizeMs)) + expandVertically(tween(LiveTune.dirResizeMs)), exit = fadeOut(tween(LiveTune.dirResizeMs)) + shrinkVertically(tween(LiveTune.dirResizeMs))) { content() }
+
+/**
+ * TransitRouteLine: the selected public transport route on the map (ReaActivity.drawRoutes). Main thread.
+ * Rides lie in the colour of their line with a dot at every stop and a name where you get on and off; walks are dashes, cut again when the
+ * zoom changes, so that they keep their length on the screen (NativeCore.routeDashes).
+ */
+internal class TransitRouteLine(private val map: CoreMap, private val points: List<LatLng>, private val transit: TransitRoute, private val d: Float) {
+    private val rides = ArrayList<Polyline>(); private val walks = ArrayList<Polyline>(); private val dots = ArrayList<Marker>()
+    private var shown = false
+    private var cutAt = Float.NaN
+
+    private fun of(part: RoutePart) = points.subList(part.from.coerceIn(0, points.size), (part.to + 1).coerceIn(0, points.size))
+
+    fun show(zoom: Float) {
+        if (shown) return
+        shown = true
+        transit.parts.filter { it.color != 0 }.forEach { rides += map.addPolyline(PolylineOptions().addAll(of(it)).width(5 * d).color(it.color).zIndex(3f)) }
+        var off = false   // you get on, then off, then on
+        transit.stations.forEach { s ->
+            dots += map.addMarker(MarkerOptions().position(LatLng(s.lat, s.lon)).anchor(0.5f, 0.5f).icon(BitmapDescriptorFactory.fromBitmap(dot(s.color, s.end, filled = s.end && off))).title(s.name).zIndex(5f))
+            if (s.end) { dots += map.addMarker(MarkerOptions().position(LatLng(s.lat, s.lon)).anchor(0f, 0.5f).icon(BitmapDescriptorFactory.fromBitmap(name(s.name))).title(s.name).zIndex(6f)); off = !off }
+        }
+        zoomed(zoom)
+    }
+
+    fun zoomed(zoom: Float) {
+        if (!shown || kotlin.math.abs(zoom - cutAt) < 0.25f) return
+        cutAt = zoom
+        walks.forEach { it.remove() }; walks.clear()
+        transit.parts.filter { it.color == 0 }.map(::of).filter { it.size > 1 }.forEach { path ->
+            val dash = 4.5 * 40075016.7 * kotlin.math.cos(Math.toRadians(path[0].latitude)) / (256 * Math.pow(2.0, zoom.toDouble()))   // 4.5 dp in metres
+            val cut = NativeCore.routeDashes(DoubleArray(path.size * 2) { val p = path[it / 2]; if (it % 2 == 0) p.latitude else p.longitude }, dash * 0.6, dash * 1.4)
+            var piece = ArrayList<LatLng>()
+            fun done() { if (piece.size > 1) walks += map.addPolyline(PolylineOptions().addAll(piece).width(3 * d).color(0xFF46546E.toInt()).zIndex(2f)); piece = ArrayList() }
+            for (i in cut.indices step 2) if (cut[i].isNaN()) done() else piece.add(LatLng(cut[i], cut[i + 1]))
+            done()
+        }
+    }
+
+    fun hide() {
+        shown = false; cutAt = Float.NaN
+        (rides + walks).forEach { it.remove() }; dots.forEach { it.remove() }
+        rides.clear(); walks.clear(); dots.clear()
+    }
+
+    private fun dot(color: Int, end: Boolean, filled: Boolean): Bitmap {
+        val size = kotlin.math.ceil((if (end) 16 else 11) * d).toInt()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { b ->
+            b.density = Bitmap.DENSITY_NONE
+            val canvas = android.graphics.Canvas(b); val c = size / 2f
+            paint.color = 0xFFFFFFFF.toInt(); canvas.drawCircle(c, c, c, paint)
+            paint.color = color; canvas.drawCircle(c, c, c - 1.2f * d, paint)
+            if (!filled) { paint.color = 0xFFFFFFFF.toInt(); canvas.drawCircle(c, c, c - (if (end) 4 else 3) * d, paint) }
+        }
+    }
+    /** The name beside its dot: the room of the dot is part of the picture. */
+    private fun name(text: String): Bitmap {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 14 * d; typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD); strokeJoin = Paint.Join.ROUND }
+        val left = 11 * d; val m = paint.fontMetrics
+        val b = Bitmap.createBitmap(kotlin.math.ceil(left + paint.measureText(text) + 3 * d).toInt(), kotlin.math.ceil(m.descent - m.ascent + 2 * d).toInt(), Bitmap.Config.ARGB_8888)
+        b.density = Bitmap.DENSITY_NONE
+        val canvas = android.graphics.Canvas(b); val y = d - m.ascent
+        val night = MapsAppearance.night
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 3 * d; paint.color = if (night) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt(); canvas.drawText(text, left, y, paint)
+        paint.style = Paint.Style.FILL; paint.color = if (night) 0xFFFFFFFF.toInt() else 0xFF46546E.toInt(); canvas.drawText(text, left, y, paint)
+        return b
+    }
+}

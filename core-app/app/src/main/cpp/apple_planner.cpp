@@ -24,36 +24,72 @@ void addLine(Json& line, const Json& more) {
     for (const auto& p : all(more)) if (line.empty() || line.back() != p) line.push_back(p);
 }
 
-// ---- public transport ----
-// Apple's sentence with its {tokens} filled in: "Board the {Line0} train" -> "Board the G train". Empty when one cannot be filled.
-// Two lines can carry the same sign (6 and 6 Express differ in its shape only): the later one then gets its name from [lines].
-std::string sentence(const Json& f, const Json& lines = kNone) {
-    std::vector<std::string> used;
-    std::string s = text(at(at(f, "formatStrings"), std::int64_t(0)));
+// ---- sentences ----
+// Apple's colours are "RRGGBBAA"; ours 0xAARRGGBB. 0 = none.
+std::uint32_t colour(const Json& v) {
+    const std::string s = text(v);
+    if (s.size() != 8 || s.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return 0;
+    const auto n = std::uint32_t(std::stoul(s, nullptr, 16));
+    return n >> 8 | n << 24;
+}
+// A sign: a line {line, color, shape (Apple's number: 240387 = the diamond of an express), warn} or a picture {icon (Apple's number)}.
+Json sign(const Json& art) {
+    const Json& shield = at(art, "shield");
+    const Json& own = shield.is_object() ? shield : at(art, "iconFallbackShield");
+    if (!own.is_object()) return nullptr;
+    const std::string word = text(at(own, "shieldText"));
+    if (word.empty()) return {{"icon", number(at(own, "shieldEnumValue"))}};
+    return {{"line", word}, {"color", colour(at(own, "shieldColor"))}, {"shape", number(at(own, "shieldEnumValue"))}, {"warn", text(at(art, "badge")) == "ARTWORK_BADGE_WARNING"}};
+}
+// Apple's sentence in pieces: "Board the {Line0} train" -> {t "Board the "}, a sign, {t " train"}. Metres (m), seconds (s), money (price, currency)
+// and times of day (at, Unix seconds) stay numbers, the app writes them its own way. A gap that cannot be filled is left out.
+Json pieces(const Json& f) {
+    const std::string s = text(at(at(f, "formatStrings"), std::int64_t(0)));
+    Json out = Json::array();
+    for (std::size_t i = 0; i < s.size();) {
+        const std::size_t open = s.find('{', i), close = open == std::string::npos ? open : s.find('}', open);
+        if (close == std::string::npos) { out.push_back({{"t", s.substr(i)}}); break; }
+        if (open > i) out.push_back({{"t", s.substr(i, open - i)}});
+        const std::string token = s.substr(open, close - open + 1);
+        i = close + 1;
+        for (const auto& a : all(at(f, "formatArguments"))) if (text(at(a, "token")) == token) {
+            const std::string kind = text(at(a, "format"));
+            const Json& price = at(a, "price"); const Json& count = at(at(a, "numberData"), "value");
+            if (at(a, "artwork").is_object()) { Json one = sign(at(a, "artwork")); if (!one.is_null()) out.push_back(std::move(one)); }
+            else if (price.is_object()) out.push_back({{"price", number(at(price, "amount"))}, {"currency", text(at(price, "currencyCode"))}});
+            else if (count.is_number()) out.push_back({{"t", std::to_string(std::int64_t(number(count)))}});
+            else if (kind.find("DISTANCE") != std::string::npos) out.push_back({{"m", number(at(a, "valInt1"))}});
+            else if (kind.find("TIMESTAMP") != std::string::npos) out.push_back({{"at", number(at(a, "valInt1")) + kAppleEpoch}});
+            else if (kind.find("DURATION") != std::string::npos) out.push_back({{"s", number(at(a, "valInt1"))}});
+            else if (!text(at(a, "valString")).empty()) out.push_back({{"t", text(at(a, "valString"))}});
+            break;
+        }
+    }
+    return out;
+}
+std::string plain(const Json& f) {   // only the words
+    std::string s;
+    for (const auto& p : pieces(f)) s += text(at(p, "t"));
+    return s;
+}
+// The next departures: {times (Unix seconds), words ["Train departs in {CountdownList}", "Train departs now, {CountdownList}", "Train departs now"] (or only the
+// first and the last), live (Apple knows where the train is)}. null = no countdown: a line that runs seldom has a sentence with a time of day instead.
+Json departures(const Json& f) {
     for (const auto& a : all(at(f, "formatArguments"))) {
-        const std::string token = text(at(a, "token"));
-        const Json& art = at(a, "artwork");
-        std::string word = text(at(at(art, "shield"), "shieldText"));
-        if (word.empty()) word = text(at(at(art, "iconFallbackShield"), "shieldText"));
-        if (word.empty()) word = text(at(art, "accessibilityString"));
-        if (word.empty()) word = text(at(a, "valString"));
-        if (token.empty() || word.empty()) continue;
-        if (std::find(used.begin(), used.end(), word) != used.end())
-            for (const auto& l : all(lines)) if (at(at(l, "artwork"), "accessibilityString") == at(art, "accessibilityString") && at(l, "nameDisplayString").is_string()) word = text(at(l, "nameDisplayString"));
-        used.push_back(word);
-        for (std::size_t p = s.find(token); p != std::string::npos; p = s.find(token, p + word.size())) s.replace(p, token.size(), word);
+        const Json& c = at(a, "countdownData");
+        if (!c.is_object()) continue;
+        Json times = Json::array();
+        for (const auto& t : all(at(c, "timestampValues"))) if (t.is_number()) times.push_back(number(t) + kAppleEpoch);
+        return {{"times", times}, {"words", all(at(c, "alternateFormatStrings"))}, {"live", !text(at(at(f, "metaData"), "realtimeStatus")).empty()}};
     }
-    return s.find('{') == std::string::npos ? s : std::string();
+    return nullptr;
 }
-std::string instruction(const Json& step, const char* part, const Json& lines) {
-    const Json& both = at(step, "instructions");
-    for (const char* kind : {"transitListInstruction", "transitSignInstruction"}) {
-        const std::string s = sentence(at(at(at(both, kind), part), std::int64_t(0)), lines);
-        if (!s.empty()) return s;
-    }
-    return {};
-}
+
+// ---- public transport ----
 bool isA(const Json& step, const char* what) { return text(at(step, "maneuverType")) == std::string("TRANSIT_STEP_MANEUVER_TYPE_") + what; }
+const Json& instruction(const Json& step, const char* kind, const char* part) { return at(at(at(at(step, "instructions"), kind), part), std::int64_t(0)); }
+constexpr const char* kSign = "transitSignInstruction";   // what the Steps page of the iPhone shows
+constexpr const char* kList = "transitListInstruction";
 
 Json track(const Json& base64) {
     const auto bytes = bytesOf(base64);
@@ -82,44 +118,86 @@ Json transit(const Json& route, const Json& data) {
         const Json& p = at(stop(i), "latLng");
         return at(p, "lat").is_number() && at(p, "lng").is_number() ? Json::array({Json::array({at(p, "lat"), at(p, "lng")})}) : Json::array();
     };
-    Json line = Json::array(), steps = Json::array();
+    Json line = Json::array(), parts = Json::array(), dots = Json::array(), steps = Json::array(), ride = nullptr;
     double metres = 0;
-    for (std::size_t n = 0; n < way.size(); ++n) {
-        const Json& s = *way[n];
+    std::uint32_t tint = 0;   // of the line being ridden
+    const auto draw = [&](const Json& more, std::uint32_t c) {   // parts: {from, to (points of the line), color, 0 = on foot}
+        const std::size_t from = line.empty() ? 0 : line.size() - 1;
+        addLine(line, more);
+        if (more.empty() || line.size() < 2 || line.size() - 1 <= from) return;
+        if (!parts.empty() && parts.back()["color"] == c && parts.back()["to"] == from) parts.back()["to"] = line.size() - 1;
+        else parts.push_back({{"from", from}, {"to", line.size() - 1}, {"color", c}});
+    };
+    const auto dot = [&](const Json& i, bool end) {
+        const Json p = place(i);
+        if (!p.empty()) dots.push_back({{"lat", p[0][0]}, {"lng", p[0][1]}, {"name", station(i)}, {"color", tint}, {"end", end}});
+    };
+    for (const Json* w : way) {
+        const Json& s = *w;
         metres += number(at(s, "distanceInMeters"));
-        // the line on the map
-        const Json walk = pointsOf(at(at(at(at(data, "walkings"), index(at(s, "walkingIndex"))), "basicPoints"), std::int64_t(0)));
-        Json ride = track(at(at(data, "zilchPoints"), index(at(s, "zilchIndex"))));
-        Json door = track(at(at(data, "zilchPoints"), index(at(s, "accessPointZilchIndex"))));
-        if (isA(s, "PASS_STOP") && ride.empty()) { ride = place(at(s, "startingStopIndex")); addLine(ride, place(at(s, "endingStopIndex"))); }   // no shape: straight
-        if (!line.empty() && door.size() > 1 && apart(line.back(), door.back()) < apart(line.back(), door.front())) std::reverse(door.begin(), door.end());
-        addLine(line, door); addLine(line, walk); addLine(line, ride);
-        // the words in the list
+        const Json& title = instruction(s, kSign, "commandFormatteds"); const Json& note = instruction(s, kSign, "detailFormatteds");
         if (isA(s, "BOARD_VEHICLE")) {
-            std::string on; Json names = Json::array(), time = at(s, "startingTime");
-            for (const auto& v : all(at(s, "vehicleInfos"))) {
-                const Json& name = at(at(at(data, "lines"), index(at(v, "lineIndex"))), "nameDisplayString");
-                if (name.is_string() && std::find(names.begin(), names.end(), name) == names.end()) { names.push_back(name); on += (on.empty() ? "" : " / ") + text(name); }
+            tint = colour(at(at(at(data, "lines"), index(at(at(at(s, "vehicleInfos"), std::int64_t(0)), "lineIndex"))), "lineColor"));
+            if (!tint) tint = 0xFF8E8E93;
+            dot(at(s, "startingStopIndex"), true);
+            Json next = nullptr, seldom = Json::array();   // the board of the station: one entry per departure, the words of the first one count
+            for (const auto& e : all(at(at(s, "boardingInfo"), "entrys"))) {
+                const Json& words = at(at(e, "mainTimeInstruction"), "primaryText");
+                const Json one = departures(words);
+                if (!one.is_object()) { if (next.is_null()) { seldom = pieces(words); break; } continue; }
+                if (next.is_null()) next = one; else for (const auto& t : one["times"]) next["times"].push_back(t);
             }
-            const Json& first = at(at(at(at(s, "vehicleInfos"), std::int64_t(0)), "departureTime"), "absTime");
-            if (first.is_number()) time = first;
-            std::string say = instruction(s, "commandFormatteds", at(data, "lines")), between = station(at(s, "startingStopIndex"));
-            for (std::size_t k = n + 1; k < way.size(); ++k) if (isA(*way[k], "ALIGHT")) {
-                const std::string off = station(at(*way[k], "endingStopIndex"));
-                if (!off.empty()) between += (between.empty() ? "" : " → ") + off;
-                break;
-            }
-            steps.push_back({{"text", say.empty() ? on : say}, {"stops", between}, {"meters", 0}, {"at", time.is_number() ? number(time) + kAppleEpoch : 0}});
-        } else if (isA(s, "WALK") || isA(s, "LEAVE_STOP")) {
-            const std::string say = instruction(s, isA(s, "WALK") ? "commandFormatteds" : "detailFormatteds", at(data, "lines"));
-            if (!say.empty()) steps.push_back({{"text", say}, {"stops", ""}, {"meters", number(at(s, "distanceInMeters"))}, {"at", 0}});
+            steps.push_back({{"icon", "board"}, {"title", pieces(title)}, {"note", pieces(note)}, {"fare", pieces(instruction(s, kSign, "noticeFormatteds"))}, {"departures", next}, {"leaves", seldom}});
+            ride = {{"color", tint}, {"from", station(at(s, "startingStopIndex"))}, {"to", ""}, {"text", Json::array()}, {"stops", Json::array()}, {"follow", Json::array()}};
+        } else if (isA(s, "GOTO_STOP") || isA(s, "WALK") || isA(s, "ARRIVE_AT_DESTINATION")) {
+            const Json words = pieces(title);
+            if (!words.empty()) steps.push_back({{"icon", isA(s, "WALK") ? "walk" : isA(s, "GOTO_STOP") ? "start" : "arrive"}, {"title", words}, {"note", pieces(note)}});
+        } else if (isA(s, "PASS_STOP") && ride.is_object()) {
+            ride["stops"].push_back(station(at(s, "endingStopIndex")));
+            dot(at(s, "endingStopIndex"), false);
+        } else if (isA(s, "ALIGHT") && ride.is_object()) {
+            ride["to"] = station(at(s, "endingStopIndex"));
+            if (!ride["stops"].empty()) ride["stops"].erase(ride["stops"].size() - 1);   // the last one is where you get off
+            if (!dots.empty()) dots.back()["end"] = true;
+            steps.push_back({{"icon", "exit"}, {"title", pieces(title)}, {"note", pieces(note)}, {"ride", std::move(ride)}});
+            ride = nullptr; tint = 0;
+        } else if (isA(s, "LEAVE_STOP") && !steps.empty() && steps.back().contains("ride")) steps.back()["ride"]["follow"] = pieces(instruction(s, kList, "detailFormatteds"));
+        const Json& folded = at(at(at(s, "instructions"), kList), "expandableListFormatted");   // "Ride 3 stops, 6 min"
+        if (folded.is_object()) { if (ride.is_object()) ride["text"] = pieces(folded); else if (!steps.empty() && steps.back().contains("ride")) steps.back()["ride"]["text"] = pieces(folded); }
+        // the line on the map
+        Json rail = track(at(at(data, "zilchPoints"), index(at(s, "zilchIndex"))));
+        Json door = track(at(at(data, "zilchPoints"), index(at(s, "accessPointZilchIndex"))));
+        if (isA(s, "PASS_STOP") && rail.empty()) { rail = place(at(s, "startingStopIndex")); addLine(rail, place(at(s, "endingStopIndex"))); }   // no shape: straight
+        if (!line.empty() && door.size() > 1 && apart(line.back(), door.back()) < apart(line.back(), door.front())) std::reverse(door.begin(), door.end());
+        draw(door, 0);
+        draw(pointsOf(at(at(at(at(data, "walkings"), index(at(s, "walkingIndex"))), "basicPoints"), std::int64_t(0))), 0);
+        draw(rail, tint);
+    }
+    Json signs = Json::array();   // the row in the card: one list of signs per stretch
+    for (const auto& stretch : all(at(route, "routePlanningArtworks"))) {
+        Json row = Json::array();
+        for (const auto& c : all(at(stretch, "clusters"))) for (const auto& item : all(at(c, "artworkItems"))) {
+            Json one = sign(at(at(data, "artworks"), index(at(item, "artworkIndex"))));
+            if (!one.is_null()) row.push_back(std::move(one));
+            for (auto& p : pieces(at(item, "text"))) row.push_back(p);
         }
+        if (!row.empty()) signs.push_back(std::move(row));
+    }
+    Json incidents = Json::array();
+    const Json& advice = at(at(at(route, "advisoriesInfo"), "genericAdvisorys"), std::int64_t(0));
+    for (const auto& item : all(at(advice, "advisoryItems"))) {
+        const Json& i = at(at(data, "transitIncidents"), index(at(item, "transitIncidentIndex")));
+        if (i.is_object()) incidents.push_back({{"title", text(at(i, "titleString"))}, {"message", text(at(i, "messageString"))}, {"details", text(at(i, "longDescriptionString"))},
+                                                {"updated", at(i, "updatedDatetime").is_number() ? number(at(i, "updatedDatetime")) + kAppleEpoch : 0}});
     }
     const double from = number(at(route, "absStartTime")), to = number(at(route, "absEndTime"));
-    const Json& display = at(route, "displayStrings");
+    const Json& display = at(route, "displayStrings"); const Json& planning = at(display, "planningDescription");
     const double seconds = from > 0 && to > from ? to - from : number(at(at(at(at(display, "duration"), "formatArguments"), std::int64_t(0)), "valInt1"));
-    return {{"name", sentence(at(display, "travelDescription"))}, {"expectedTime", seconds}, {"distanceMeters", metres}, {"arrives", to > 0 ? to + kAppleEpoch : 0},
-            {"polyline", line}, {"steps", steps}};
+    Json price = nullptr;
+    for (const auto& a : all(at(planning, "formatArguments"))) if (at(a, "price").is_object()) price = {{"price", number(at(at(a, "price"), "amount"))}, {"currency", text(at(at(a, "price"), "currencyCode"))}};
+    return {{"name", plain(at(display, "travelDescription"))}, {"expectedTime", seconds}, {"distanceMeters", metres}, {"arrives", to > 0 ? to + kAppleEpoch : 0}, {"polyline", line}, {"steps", Json::array()},
+            {"transit", {{"departures", departures(planning)}, {"leaves", pieces(planning)}, {"price", price}, {"signs", signs}, {"advisory", plain(at(advice, "noticeText"))}, {"incidents", incidents},
+                         {"steps", steps}, {"parts", parts}, {"stations", dots}}}};
 }
 
 // ---- car, walk, ride: the stretches between stops as one route ----
@@ -154,7 +232,7 @@ Json whole(const Json& route, const std::vector<const Json*>& legs) {
         else for (std::size_t i = 0; i < c.size(); ++i) { colours.push_back(c[i]); offsets.push_back(std::int64_t(metres + number(o[i]))); slow = true; }
         for (const auto& s : all(at(part, "steps"))) {
             const std::string say = text(at(s, "list")).empty() ? text(at(s, "sign")) : text(at(s, "list"));
-            if (!say.empty()) steps.push_back({{"text", say}, {"stops", ""}, {"meters", 0}, {"at", 0}});
+            if (!say.empty()) steps.push_back(say);
         }
         metres += number(at(part, "distanceMeters")); seconds += number(at(part, "expectedTime"));
     };
@@ -162,7 +240,7 @@ Json whole(const Json& route, const std::vector<const Json*>& legs) {
     for (const auto& next : all(at(route, "next"))) add(next);
     return {{"name", at(route, "name")}, {"expectedTime", seconds}, {"distanceMeters", metres}, {"arrives", 0}, {"polyline", line}, {"elevationCm", heights},
             {"trafficColors", slow ? colours : Json(nullptr)}, {"trafficColorOffsets", slow ? offsets : Json(nullptr)}, {"steps", steps},
-            {"climb", legs.size() == starts.size() ? climb(legs, starts) : Json(nullptr)}};
+            {"climb", legs.size() == starts.size() ? climb(legs, starts) : Json(nullptr)}, {"hills", ""}};
 }
 }  // namespace
 
@@ -172,16 +250,17 @@ Json plannedFromResponse(const std::vector<std::uint8_t>& raw) {
     Json routes = Json::array();
     for (const auto& r : all(at(reply, "suggestedRoutes"))) routes.push_back(transit(r, at(reply, "decoderData")));
     // the raw legs, in the order compactFromResponses reads them
-    std::vector<const Json*> legs;
-    for (const auto& w : all(at(reply, "waypointRoutes"))) for (const auto& l : all(at(w, "routeLegs"))) legs.push_back(&l);
+    std::vector<const Json*> legs, ways;   // ways: the route a leg belongs to
+    for (const auto& w : all(at(reply, "waypointRoutes"))) for (const auto& l : all(at(w, "routeLegs"))) { legs.push_back(&l); ways.push_back(&w); }
     if (legs.empty()) for (const auto& r : all(at(reply, "routes"))) legs.push_back(&r);
     std::size_t used = 0;
     for (const auto& r : all(at(compacted, "routes"))) {
         const std::size_t n = 1 + all(at(r, "next")).size();
         std::vector<const Json*> own;
         if (used + n <= legs.size()) own.assign(legs.begin() + std::ptrdiff_t(used), legs.begin() + std::ptrdiff_t(used + n));
-        used += n;
         routes.push_back(whole(r, own));
+        if (used < ways.size()) routes.back()["hills"] = plain(at(at(at(*ways[used], "routePlanningInfo"), "routePlanningDescription"), "detail"));   // "Gentle hill"
+        used += n;
     }
     return {{"status", at(compacted, "status")}, {"routes", routes}};
 }

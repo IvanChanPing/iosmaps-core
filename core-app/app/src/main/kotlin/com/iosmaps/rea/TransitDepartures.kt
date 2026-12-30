@@ -107,7 +107,7 @@ private fun resumesText(t: TransitDetails, group: TransitGroup, now: Long): Stri
 }
 
 @Composable
-private fun rememberNow(): Long {
+internal fun rememberNow(): Long {
     val now by produceState(System.currentTimeMillis()) { while (true) { delay(15_000); value = System.currentTimeMillis() } }
     return now
 }
@@ -126,7 +126,7 @@ internal fun TransitBadge(shield: TransitShield?, sizeDp: Float) {
 
 /** liveSignalIcon — small dot with two arcs opening up-right (iOS "dot.radiowaves.up.forward"): green live / red delayed. */
 @Composable
-private fun LiveIcon(color: Color, sizeDp: Float) {
+internal fun LiveIcon(color: Color, sizeDp: Float) {
     Canvas(Modifier.size(sizeDp.dp)) {
         val w = size.width
         val c = Offset(w * 0.22f, w * 0.78f)
@@ -196,7 +196,7 @@ internal fun TransitDeparturesSection(t: TransitDetails, station: Pair<Double, D
 
 /** Shared bottom sheet frame: no platform dim, slides up (tween), tap outside / back closes. */
 @Composable
-private fun TransitSheet(fullHeight: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+internal fun TransitSheet(fullHeight: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
     val anim = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
@@ -218,7 +218,7 @@ private fun TransitSheet(fullHeight: Boolean, onDismiss: () -> Unit, content: @C
 
 /** sheetCloseButton — grey round X at the top right. */
 @Composable
-private fun CloseX(onClose: () -> Unit) {
+internal fun CloseX(onClose: () -> Unit) {
     Box(Modifier.size(32.dp).clip(CircleShape).background(MapsAppearance.foreground.copy(alpha = 0.08f)).clickable(onClick = onClose),
         contentAlignment = Alignment.Center) { BasicText("✕", style = ts(15f, TransitMuted, FontWeight.SemiBold)) }
 }
@@ -290,7 +290,7 @@ private fun ago(ms: Long, now: Long): String {
 
 /** warningBadge — yellow circle with a black "!" (iOS incident glyph stand-in). */
 @Composable
-private fun WarningBadge(sizeDp: Float) {
+internal fun WarningBadge(sizeDp: Float) {
     Box(Modifier.size(sizeDp.dp).clip(CircleShape).background(Color(0xFFFFCC00)), contentAlignment = Alignment.Center) {
         BasicText("!", style = ts(sizeDp * 0.62f, Color.Black, FontWeight.Bold))
     }
@@ -298,7 +298,7 @@ private fun WarningBadge(sizeDp: Float) {
 
 /** transitAdvisoriesSheet — "N Advisories" with one white card per alert (see file header). */
 @Composable
-private fun TransitAdvisoriesSheet(incidents: List<TransitIncident>, onDismiss: () -> Unit) {
+internal fun TransitAdvisoriesSheet(incidents: List<TransitIncident>, onDismiss: () -> Unit) {
     val uri = LocalUriHandler.current
     val fmt = remember { DateTimeFormatter.ofPattern("MM/dd/yyyy, h:mm a", Locale.US).withZone(ZoneId.systemDefault()) }
     TransitSheet(fullHeight = true, onDismiss = onDismiss) { close ->
@@ -386,7 +386,7 @@ internal object MapLine {
 
 /** A line's badge: its colour with its letter or number, round, wider for longer texts; a plain dot of its colour without one. */
 @Composable
-private fun LineMark(line: MapLine.Line, sizeDp: Float) {
+internal fun LineMark(line: MapLine.Line, sizeDp: Float) {
     val fill = Color(line.color)
     if (line.badge.isBlank()) Box(Modifier.size(sizeDp.dp), contentAlignment = Alignment.Center) { Box(Modifier.size((sizeDp * 0.55f).dp).clip(CircleShape).background(fill)) }
     else Box(Modifier.height(sizeDp.dp).widthIn(min = sizeDp.dp).clip(CircleShape).background(fill).padding(horizontal = if (line.badge.length > 1) (sizeDp * 0.25f).dp else 0.dp), contentAlignment = Alignment.Center) {

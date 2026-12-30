@@ -29,18 +29,15 @@ import kotlin.math.roundToInt
 
 /** Climb of a walk or a ride from Apple: heights in metres at even distances along the route, and the metres that go up. */
 data class RouteElevation(val samples: List<Double>, val ascentMeters: Double)
-/** One line of the list under a route: Apple's sentence, below it [note] (stations, or how far to walk), before it the departure of a train or bus. */
-data class RouteStepDetail(val instruction: String, val note: String? = null, val departure: String? = null)
 
 /** Purpose: add the original Walk/Cycle blue selected card, real climb chart and expandable step details.
- * Invocation: RouteRow dispatches non-Drive modes only; original car function is unchanged.
- * Contract: profile absence is explicit, never a made-up flat chart or bike-lane claim. Transit shows
- * provider line/station/departure details instead of attempting unsupported turn-by-turn guidance.
+ * Invocation: RouteRow, walk and cycle only; public transport has its own card (TransitRoutes.kt).
+ * Contract: profile absence is explicit, never a made-up flat chart or bike-lane claim. The words for the climb are
+ * Apple's when it sends any ("Gentle hill"), else the climb in feet or metres. Small chart at the left as on the iPhone.
  * Visual: blue selected/appearance-colored alternate cards, contrasting chart, green GO only for Walk/Cycle.
  * Verification: source comparison and syntax only; actual Compose layout/input remains unverified. */
 @Composable
-internal fun ModeRouteCard(route: RouteOption, mode: TravelMode, selected: Boolean, interactive: Boolean, onSelect: () -> Unit, onGo: () -> Unit) {
-    val active = mode == TravelMode.Walk || mode == TravelMode.Cycle
+internal fun ModeRouteCard(route: RouteOption, selected: Boolean, interactive: Boolean, onSelect: () -> Unit, onGo: () -> Unit) {
     val bg by animateColorAsState(if (selected) Color(0xFF007AFF) else MapsAppearance.panel, tween(200), label = "modeRouteFill")
     val foreground = if (selected) Color.White else MapsAppearance.foreground
     val secondary = if (selected) Color.White.copy(alpha = 0.85f) else MapsAppearance.secondary
@@ -52,39 +49,33 @@ internal fun ModeRouteCard(route: RouteOption, mode: TravelMode, selected: Boole
             Column(Modifier.weight(1f)) {
                 BasicText(durationText(route.seconds), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = foreground))
                 BasicText("$eta ETA · ${DistanceUnits.format(route.meters.toDouble())}", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = secondary))
-                if (active) {
-                    val elevation = route.elevation
-                    val climb = elevation?.let { ((it.ascentMeters * if (DistanceUnits.imperial()) 3.28084 else 1.0).roundToInt()).toString() + if (DistanceUnits.imperial()) " ft climb" else " m climb" }
-                    BasicText(climb ?: "Elevation unavailable", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = secondary))
-                }
+                val climb = route.elevation?.let { ((it.ascentMeters * if (DistanceUnits.imperial()) 3.28084 else 1.0).roundToInt()).toString() + if (DistanceUnits.imperial()) " ft climb" else " m climb" }
+                BasicText(route.hills.ifBlank { climb ?: "Elevation unavailable" }, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = secondary))
             }
             Box(Modifier.size(36.dp).clip(CircleShape).clickable(enabled = interactive, role = Role.Button) { expanded = !expanded }, contentAlignment = Alignment.Center) {
                 BasicText(if (expanded) "−" else "ⓘ", style = TextStyle(fontSize = 22.sp, color = foreground))
             }
-            if (active && selected) {
+            if (selected) {
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.size(64.dp, 48.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF34C759)).clickable(enabled = interactive, role = Role.Button, onClick = onGo), contentAlignment = Alignment.Center) {
                     BasicText("GO", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = Color.White))
                 }
             }
         }
-        if (active) route.elevation?.let { profile ->
+        route.elevation?.let { profile ->
             Spacer(Modifier.height(10.dp))
-            RouteElevationChart(profile.samples, foreground, Modifier.fillMaxWidth().height(40.dp))
+            RouteElevationChart(profile.samples, secondary, Modifier.size(76.dp, 24.dp))
         }
-        if (mode == TravelMode.Transit || expanded) {
-            Spacer(Modifier.height(10.dp))
-            if (route.steps.isEmpty()) BasicText("Route details unavailable", style = TextStyle(fontSize = 15.sp, color = secondary))
-            route.steps.forEach { step ->
-                val title = listOfNotNull(step.departure, step.instruction).joinToString(" · ")
-                BasicText(title, Modifier.padding(top = 8.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = foreground))
-                step.note?.let { BasicText(it, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 14.sp, color = secondary)) }
+        Unfold(expanded) {
+            Column(Modifier.padding(top = 10.dp)) {
+                if (route.steps.isEmpty()) BasicText("Route details unavailable", style = TextStyle(fontSize = 15.sp, color = secondary))
+                route.steps.forEach { BasicText(it, Modifier.padding(top = 8.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = foreground)) }
             }
         }
     }
 }
 
-/** Purpose/Visual: first-repository elevation trace, full-width line and translucent fill below it.
+/** Purpose/Visual: first-repository elevation trace, line and translucent fill below it.
  * Invocation: Walk/Cycle cards with real samples. Contract: requires finite data; normalizes only chart
  * scale, preserving actual samples and flat terrain. No networking or animation loop in composition.
  * Verification: source parity with reference ElevationChart; rendering pending. */
