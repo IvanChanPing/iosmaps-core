@@ -174,7 +174,11 @@ object Directions {
     val routes = mutableStateListOf<RouteOption>()
     var selected by mutableStateOf(0); private set
     /** The stairs whose card is open (RouteNotes.kt), null = none. */
-    var openNote by mutableStateOf<RouteNote?>(null)
+    private var note by mutableStateOf<RouteNote?>(null)
+    var openNote: RouteNote?
+        get() = note
+        set(v) { if (v != note) { note = v; onNoteChanged() } }
+    var onNoteChanged: () -> Unit = {}   // the map shows the open one large
     var status by mutableStateOf(DirectionsStatus.Idle); private set
     val stops = mutableStateListOf<Stop>()
     var addingStop by mutableStateOf(false); private set

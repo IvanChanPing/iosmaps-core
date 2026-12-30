@@ -207,6 +207,7 @@ abstract class ReaActivity : ComponentActivity() {
         wireMapChrome(map)
         wirePlaceSearch(map)
         Directions.onRoutesChanged = { drawRoutes(map) }
+        Directions.onNoteChanged = { updateRouteLabels(map) }
         drawRoutes(map, viewportChanged = true)
         map.setOnPolylineClickListener { pl -> (pl.tag as? Int)?.let { Directions.select(it) } }
         map.setOnMapLoadedCallback { DiagLog.post("core map loaded (first frame)"); mapTilesLoaded = true }
