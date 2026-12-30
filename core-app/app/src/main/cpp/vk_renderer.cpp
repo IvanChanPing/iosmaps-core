@@ -124,9 +124,9 @@ const unsigned char kSkyGrey[] = {
 const unsigned char kSkyStars[] = {
 #include "sky_stars.bin.inc"
 };
-// Sky push blocks (S2): sky_atmo.* = mvp (turned), radii (outer, horizonDistance, night, colorMidPoint), horizon, mid, light;
+// Sky push blocks (S2): sky_atmo.* = mvp, radii (outer, horizonDistance, inner, colorMidPoint), horizon, mid, rotation;
 // sky_stars.vert = mvp, rotation, params (fadein, point size). One 128-byte range serves both.
-struct SkyAtmoPush { float mvp[16], radii[4], horizon[4], mid[4], light[4]; };
+struct SkyAtmoPush { float mvp[16], radii[4], horizon[4], mid[4], rotation[4]; };
 struct SkyStarsPush { float mvp[16], rotation[4], params[4]; };
 static_assert(sizeof(SkyAtmoPush) == 128 && sizeof(SkyStarsPush) == 96, "sky push blocks within 128 bytes");
 // globe_base push block (shaders/globe_base.vert): exactly Vulkan's guaranteed 128-byte push-constant minimum.
@@ -1499,7 +1499,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // Satellite from far away: the real sun and how much of the night side shows (navcam/src/sun.rs).
     double sun[3]{};
     const float night = satelliteOn_ && globeOn_ ? float(satellite_night_strength(globeAltitude())) : 0.f;
-    if (satelliteOn_ && globeOn_) satellite_sun_direction(std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(), sun);
+    if (night > 0) satellite_sun_direction(std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(), sun);
     if ((night > 0) != nightShown_) {
         nightShown_ = night > 0;
         diag::log("satellite night %s altitude=%.0f km sun above %.1f N %.1f E", nightShown_ ? "on" : "off", globeAltitude() / 1000,
@@ -1545,12 +1545,9 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 ap.radii[0] = skyNow.outerRadius; ap.radii[1] = skyNow.horizonDistance;
                 ap.radii[2] = night; ap.radii[3] = skyNow.colorMidPoint;
                 colorOf(skyHorizonArgb_, ap.horizon); colorOf(skyMidArgb_, ap.mid);
-                const globe::RingLight ring = globe::ringLight(skyNow, camera_.cx, camera_.cy, globeView_.centreZoomIos, night, satelliteOn_ ? sun : nullptr);
-                ap.horizon[3] = ring.x; ap.mid[3] = ring.y; ap.light[0] = ring.base; ap.light[1] = ring.gain;
-                for (int col = 0; col < 4; ++col) {   // the surface pre-rotation goes into the matrix, the push block is full
-                    const float x = ap.mvp[4*col], y = ap.mvp[4*col+1];
-                    ap.mvp[4*col] = push.rotation[0]*x + push.rotation[1]*y; ap.mvp[4*col+1] = push.rotation[2]*x + push.rotation[3]*y;
-                }
+                const auto inRing = [&](int row) { const float* m = skyNow.ringFromWorld + 3 * row; return float(m[0] * sun[0] + m[1] * sun[1] + m[2] * sun[2]); };
+                ap.horizon[3] = inRing(0); ap.mid[3] = inRing(1);
+                std::copy(push.rotation, push.rotation + 4, ap.rotation);
                 vkCmdSetScissor(f.cmd, 0, 1, &full);
                 vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyAtmoPipe_);
                 vkCmdPushConstants(f.cmd, skyLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ap, &ap);
