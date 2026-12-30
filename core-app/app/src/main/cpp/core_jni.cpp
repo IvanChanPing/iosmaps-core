@@ -480,6 +480,29 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_directions
     }
     return env->NewStringUTF(out.c_str());
 }
+// plannedRoutes(...): the rows of the route planner (apple_directions.hpp plannedFromResponse); like directions, one request.
+extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_plannedRoutes(JNIEnv* env, jobject, jdoubleArray points, jstring mode,
+        jboolean avoidTolls, jboolean avoidHighways, jintArray avoidedTransit, jdouble departAt, jdouble now) {
+    namespace dir = iosmaps::core::directions;
+    dir::Request r;
+    std::string out;
+    try {
+        std::vector<double> p(static_cast<std::size_t>(points ? env->GetArrayLength(points) : 0));
+        if (p.size() < 4 || p.size() % 2) throw std::invalid_argument("a route needs two points");
+        env->GetDoubleArrayRegion(points, 0, static_cast<jsize>(p.size()), p.data());
+        r.fromLat = p[0]; r.fromLng = p[1]; r.toLat = p[p.size() - 2]; r.toLng = p[p.size() - 1]; r.mode = text(env, mode);
+        for (std::size_t i = 2; i + 2 < p.size(); i += 2) r.stops.push_back({p[i], p[i + 1]});
+        std::vector<jint> kinds(static_cast<std::size_t>(avoidedTransit ? env->GetArrayLength(avoidedTransit) : 0));
+        if (!kinds.empty()) env->GetIntArrayRegion(avoidedTransit, 0, static_cast<jsize>(kinds.size()), kinds.data());
+        r.avoidedTransit.assign(kinds.begin(), kinds.end());
+        r.avoidTolls = avoidTolls; r.avoidHighways = avoidHighways; r.departAt = departAt; r.now = now;
+        out = dir::plan(r).dump(-1, ' ', true);
+    } catch (const std::exception& e) {
+        iosmaps::core::diag::log("directions plan failed mode=%s: %s", r.mode.c_str(), e.what());
+        out = dir::Json{{"error", e.what()}}.dump(-1, ' ', true);
+    }
+    return env->NewStringUTF(out.c_str());
+}
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_mapCamera(JNIEnv* env, jobject) {
     const auto c = iosmaps::core::mapCamera();
     jdoubleArray out = env->NewDoubleArray(static_cast<jsize>(c.size()));

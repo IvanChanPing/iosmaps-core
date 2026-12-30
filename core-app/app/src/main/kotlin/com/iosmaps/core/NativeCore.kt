@@ -212,6 +212,12 @@ object NativeCore {
      *  car's course 0..360 or -1. On failure returns {"error": "..."} (also in the core log). */
     external fun directions(fromLat: Double, fromLng: Double, toLat: Double, toLng: Double, mode: String,
                             avoidTolls: Boolean, avoidHighways: Boolean, course: Double): String
+    /** The rows of the route planner from Apple (C++ apple_planner.cpp). [points] = lat, lng of the start, every stop and the end;
+     *  [avoidedTransit] = 1 metro, 2 rail, 3 light rail, 4 bus, 5 ferry; [departAt] and [now] in Unix seconds, departAt 0 = leave now.
+     *  Returns {status, routes:[{name, expectedTime, distanceMeters, arrives, polyline, steps, climb ...}]} or {"error": "..."}.
+     *  Blocks for the network: call from a worker thread. */
+    external fun plannedRoutes(points: DoubleArray, mode: String, avoidTolls: Boolean, avoidHighways: Boolean, avoidedTransit: IntArray,
+                               departAt: Double, now: Double): String
 
     // ---- live trip (C++ nav_session.cpp, owner 2026-12-19). Only com.iosmaps.core.nav.NavTrip calls these. ----
     /** Starts a trip to [lat]/[lng] named [name] (replaces a running one); [stepsOnly] = iOS "Steps" trip, nothing spoken;

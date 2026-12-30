@@ -112,7 +112,8 @@ enum class TravelMode(val api: String?, val icon: Int, val label: String) {
  * Invocation: Routes parsing, route row GO. Contract: token stays in memory/NavigationRequest, never diagnostics;
  * userPosition is the request's coordinate snapshot for any reordered Your Location stop, not a new fix.
  * Absent tokens do not imply exact route parity. Verification: SDK8.1 signatures; runtime pending. */
-data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<RouteStepDetail> = emptyList(), val traffic: IntArray? = null) {
+data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<RouteStepDetail> = emptyList(), val traffic: IntArray? = null,
+    val elevation: RouteElevation? = null, /* walk and cycle: Apple's climb profile */ val arrivesAtMs: Long = 0L /* transit: Apple's arrival, 0 = now + seconds */) {
     // Purpose/Invocation: compute constructs alternatives on fetch's worker before main publication.
     // Contract: immutable value geometry and cumulative distances; no native map/View access off main.
     // Verification: constructor/caller review and PSI; perf: geometry preparation span on next phone use.
@@ -310,7 +311,6 @@ object Directions {
         val id = s.placeId
         coordinatesOf(id)?.let { return Stop(s.main, id, lat = it.first, lon = it.second) }
         val muid = AppleSearch.muidOf(id)
-        if (id != null && muid == null && PlaceSearch.apiKeyForRoutes().isNotEmpty()) return Stop(s.main, id) // older Google recents
         val p = if (muid != null) AppleSearch.lookup(muid) else AppleSearch.search(s.full, vp)?.places?.firstOrNull()
         return p?.let { Stop(s.main, it.id, lat = it.lat, lon = it.lon) }
     }
@@ -414,109 +414,43 @@ object Directions {
         }.start()
     }
 
-    /** Purpose: obtain route alternatives and their individual Drive tokens. Invocation: fetch worker.
-     * Contract: blocking worker only; existing traffic-aware Drive request supports tokens and intermediates.
-     * Other modes omit token field; no token or successful response body is logged. null = request failed.
-     * Verification: saved real API contract and SDK8.1 signatures; new handoff runtime pending. */
+    /** Apple's routes for the rows (worker thread: NativeCore.plannedRoutes blocks on the network). null = the request failed.
+     * Contract: every stop has a point; a later departure counts for Drive and Transit only, like the Now pill. */
     private fun compute(from: Pair<Double, Double>?, stops: List<Stop>, api: String): List<RouteOption>? {
-        // iOS Maps' own routes (owner 2026-12-19 "this v uses iOS nav"): Apple's directions server through the C++ client
-        // (NativeCore.directions = apple_directions.cpp) whenever Apple's request can say it: Drive / Walk / Cycle, origin + one
-        // destination, both with coordinates, leaving now. Everything else (stops, Transit, a later departure) keeps the Routes API.
-        val appleMode = when (api) { "DRIVE" -> "drive"; "WALK" -> "walk"; "BICYCLE" -> "cycle"; else -> null }
-        fun coord(s: Stop): Pair<Double, Double>? = if (s.placeId == null) from else if (s.lat != null && s.lon != null) s.lat to s.lon else null
-        val o = stops.firstOrNull()?.let(::coord); val dst = stops.lastOrNull()?.let(::coord)
-        if (appleMode != null && stops.size == 2 && o != null && dst != null && departAtMs <= System.currentTimeMillis() + 60_000)
-            return appleRoutes(o, dst, appleMode, from)
-        val key = PlaceSearch.apiKeyForRoutes()
-        if (key.isEmpty()) { DiagLog.post("dir no API key"); return null }
         if (stops.size < 2) return emptyList()
-        fun latLng(lat: Double, lon: Double) = JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", lat).put("longitude", lon)))
-        fun wp(s: Stop): JSONObject = when {
-            s.placeId == null -> latLng(from!!.first, from.second)
-            isCoordinateId(s.placeId) && s.lat != null && s.lon != null -> latLng(s.lat, s.lon) // Mark My Location: no place ID
-            else -> JSONObject().put("placeId", s.placeId)
-        }
-        val body = JSONObject()
-            .put("origin", wp(stops.first()))
-            .put("destination", wp(stops.last()))
-            .put("travelMode", api).put("languageCode", "en-US").put("units", DistanceUnits.apiUnits())
-        if (stops.size > 2) body.put("intermediates", JSONArray(stops.subList(1, stops.size - 1).map(::wp)))
-        if (api == "DRIVE") body.put("routingPreference", "TRAFFIC_AWARE")
-        if (api != "TRANSIT") body.put("computeAlternativeRoutes", true)
-        // routeModifiers apply only to DRIVE/TWO_WHEELER; departureTime may be in the past only for TRANSIT (Routes API ref,
-        // read 2026-12-01), so a pick that is already reached is sent as "now" (field omitted).
-        if (api == "DRIVE" && (avoidTolls || avoidHighways)) body.put("routeModifiers", JSONObject().put("avoidTolls", avoidTolls).put("avoidHighways", avoidHighways))
-        // Profile > Preferences > Transit kinds (Routes API transitPreferences, TRANSIT only; docs read 2026-12-06).
-        if (api == "TRANSIT") RoutePrefs.transitModes()?.let { body.put("transitPreferences", JSONObject().put("allowedTravelModes", JSONArray(it))); DiagLog.post("dir transit modes=$it") }
-        if ((api == "DRIVE" || api == "TRANSIT") && departAtMs > System.currentTimeMillis() + 60_000) body.put("departureTime", java.time.Instant.ofEpochMilli(departAtMs).toString())
+        val points = stops.mapNotNull { s -> if (s.placeId == null) from else if (s.lat != null && s.lon != null) s.lat to s.lon else null }
+        if (points.size != stops.size) { DiagLog.post("dir stop without a point"); return null }
+        val way = when (api) { "WALK" -> "walk"; "BICYCLE" -> "cycle"; "TRANSIT" -> "transit"; else -> "drive" }
+        val now = System.currentTimeMillis()
+        val departAt = departAtMs.takeIf { (api == "DRIVE" || api == "TRANSIT") && it > now + 60_000 } ?: 0L
         return try {
-            val c = URL("https://routes.googleapis.com/directions/v2:computeRoutes").openConnection() as HttpURLConnection
-            c.requestMethod = "POST"; c.connectTimeout = 10_000; c.readTimeout = 15_000; c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("X-Goog-Api-Key", key)
-            c.setRequestProperty("X-Goog-FieldMask", "routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline" + if (api == "DRIVE") ",routes.routeToken" else ",routes.legs.steps.navigationInstruction,routes.legs.steps.distanceMeters,routes.legs.steps.travelMode,routes.legs.steps.transitDetails")
-            c.outputStream.use { it.write(body.toString().toByteArray()) }
-            try {
-                if (c.responseCode != 200) {
-                    val err = c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    DiagLog.post("dir http ${c.responseCode} ${err.replace(Regex("\\s+"), " ").take(600)}"); null
-                } else {
-                    val arr = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optJSONArray("routes")
-                    (0 until (arr?.length() ?: 0)).mapNotNull { i ->
-                        val r = arr!!.optJSONObject(i) ?: return@mapNotNull null
-                        val enc = r.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
-                        RouteOption(
-                            seconds = r.optString("duration").removeSuffix("s").toDoubleOrNull()?.toLong() ?: 0L,
-                            meters = r.optInt("distanceMeters"),
-                            description = r.optString("description").ifEmpty { null },
-                            points = decode(enc),
-                            routeToken = r.optString("routeToken").takeIf { it.isNotBlank() },
-                            userPosition = from,
-                            steps = if (api == "DRIVE") emptyList() else RouteEnrichment.steps(r),
-                        )
-                    }
-                }
-            } finally { c.disconnect() }
-        } catch (e: Exception) {
-            DiagLog.post("dir failed ${e.javaClass.simpleName} ${e.message}"); null
-        }
+            val j = JSONObject(com.iosmaps.core.NativeCore.plannedRoutes(points.flatMap { listOf(it.first, it.second) }.toDoubleArray(), way,
+                way == "drive" && avoidTolls, way == "drive" && avoidHighways, RoutePrefs.avoidedTransit(), departAt / 1000.0, now / 1000.0))
+            if (j.has("error")) { DiagLog.post("dir apple failed ${j.optString("error").take(200)}"); return null }
+            val arr = j.optJSONArray("routes") ?: JSONArray()
+            (0 until arr.length()).map { i -> routeOf(arr.getJSONObject(i), from) }
+                .also { DiagLog.post("dir apple routes mode=$way n=${it.size} stops=${stops.size - 2} later=${departAt > 0} status=${j.optString("status")}") }
+        } catch (e: Exception) { DiagLog.post("dir apple failed ${e.javaClass.simpleName} ${e.message}"); null }
     }
 
-    /** Apple routes as RouteOption rows (worker thread: NativeCore.directions blocks on two HTTPS requests). null = failed. */
-    private fun appleRoutes(o: Pair<Double, Double>, dst: Pair<Double, Double>, mode: String, from: Pair<Double, Double>?): List<RouteOption>? = try {
-        val j = JSONObject(com.iosmaps.core.NativeCore.directions(o.first, o.second, dst.first, dst.second, mode,
-            mode == "drive" && avoidTolls, mode == "drive" && avoidHighways, -1.0))
-        if (j.has("error")) { DiagLog.post("dir apple failed ${j.optString("error").take(200)}"); null }
-        else {
-            val arr = j.optJSONArray("routes") ?: JSONArray()
-            (0 until arr.length()).mapNotNull { i ->
-                val r = arr.optJSONObject(i) ?: return@mapNotNull null
-                val pl = r.optJSONArray("polyline") ?: JSONArray()
-                RouteOption(
-                    seconds = r.optLong("expectedTime"),
-                    meters = r.optDouble("distanceMeters", 0.0).toInt(),
-                    description = r.optString("name").takeIf { it.isNotBlank() && it != "null" },
-                    points = (0 until pl.length()).map { k -> pl.getJSONArray(k).let { it.getDouble(0) to it.getDouble(1) } },
-                    routeToken = null, userPosition = from, traffic = com.iosmaps.core.nav.NavModel.trafficOf(r),
-                )
-            }.also { DiagLog.post("dir apple routes mode=$mode n=${it.size} status=${j.optString("status")}") }
-        }
-    } catch (e: Exception) { DiagLog.post("dir apple failed ${e.javaClass.simpleName} ${e.message}"); null }
-
-    /** Google encoded-polyline decoder (precision 5). */
-    fun decode(enc: String): List<Pair<Double, Double>> {
-        val out = ArrayList<Pair<Double, Double>>()
-        var i = 0; var lat = 0; var lng = 0
-        while (i < enc.length) {
-            var shift = 0; var result = 0; var b: Int
-            do { b = enc[i++].code - 63; result = result or ((b and 0x1f) shl shift); shift += 5 } while (b >= 0x20 && i < enc.length)
-            lat += if (result and 1 != 0) (result shr 1).inv() else result shr 1
-            shift = 0; result = 0
-            do { b = enc[i++].code - 63; result = result or ((b and 0x1f) shl shift); shift += 5 } while (b >= 0x20 && i < enc.length)
-            lng += if (result and 1 != 0) (result shr 1).inv() else result shr 1
-            out += lat / 1e5 to lng / 1e5
-        }
-        return out
+    private fun routeOf(r: JSONObject, from: Pair<Double, Double>?): RouteOption {
+        val line = r.optJSONArray("polyline") ?: JSONArray(); val steps = r.optJSONArray("steps") ?: JSONArray()
+        val clock = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
+        return RouteOption(
+            seconds = r.optLong("expectedTime"),
+            meters = r.optDouble("distanceMeters", 0.0).toInt(),
+            description = r.optString("name").takeIf { it.isNotBlank() && it != "null" },
+            points = List(line.length()) { k -> line.getJSONArray(k).let { it.getDouble(0) to it.getDouble(1) } },
+            routeToken = null, userPosition = from,
+            steps = List(steps.length()) { k -> steps.getJSONObject(k).let { s ->
+                val meters = s.optDouble("meters", 0.0); val at = s.optLong("at")
+                RouteStepDetail(s.optString("text"), s.optString("stops").ifBlank { if (meters > 0) DistanceUnits.format(meters) else null },
+                    if (at > 0) clock.format(java.util.Date(at * 1000)) else null)
+            } },
+            traffic = com.iosmaps.core.nav.NavModel.trafficOf(r),
+            elevation = r.optJSONObject("climb")?.let { c -> c.getJSONArray("samples").let { s -> RouteElevation(List(s.length()) { s.getDouble(it) }, c.getDouble("up")) } },
+            arrivesAtMs = r.optLong("arrives") * 1000,
+        )
     }
 }
 
@@ -608,8 +542,8 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
                     Directions.onStartNavigation(NavigationRequest.forGo(last.placeId?.takeUnless(::isCoordinateId), last.name, lastCoordinates, presentation.mode, r.routeToken,
                         if (multi) destinationStops.map { it.placeId?.takeUnless(::isCoordinateId).orEmpty() } else emptyList(),
                         if (multi) destinationStops.map { it.name } else emptyList(),
-                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.first ?: Double.NaN else if (isCoordinateId(it.placeId)) it.lat ?: Double.NaN else Double.NaN } else emptyList(),
-                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.second ?: Double.NaN else if (isCoordinateId(it.placeId)) it.lon ?: Double.NaN else Double.NaN } else emptyList(),
+                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.first ?: Double.NaN else it.lat ?: Double.NaN } else emptyList(),
+                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.second ?: Double.NaN else it.lon ?: Double.NaN } else emptyList(),
                         Directions.avoidTolls, Directions.avoidHighways, routeIndex = i))
                 })
                 }
