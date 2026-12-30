@@ -642,6 +642,8 @@ abstract class ReaActivity : ComponentActivity() {
             return
         }
         val rs = if (Directions.place == null) emptyList() else Directions.routes.toList()
+        if (!routesHidden && rs.size == routeLines.size && rs.indices.all { rs[it] === routeLines[it].route || rs[it].transit?.sameWay(routeLines[it].route.transit) == true && rs[it].points == routeLines[it].route.points })
+            rs.forEachIndexed { i, r -> routeLines[i].route = r }
         val replaced = routesHidden || rs.size != routeLines.size || rs.indices.any { rs[it] !== routeLines[it].route }
         if (replaced) {
             routeMotion.clear()
