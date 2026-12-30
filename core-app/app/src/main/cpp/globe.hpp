@@ -43,7 +43,7 @@ struct Sky {
     bool atmosphere = false, stars = false;
     float atmosphereMvp[16]{}, starsMvp[16]{};
     float outerRadius = 0, horizonDistance = 1, innerRadius = 6356752.5f, colorMidPoint = 1, starFade = 0;
-    float ringFromWorld[9]{};   // rows: turns an Earth direction into the frame of the ring (x, y in its plane), for the sun
+    float ringFromWorld[9]{};   // rows: turns an Earth direction into the camera's (x right, y up), which iOS holds against the ring's points
 };
 Sky sky(const View&);
 // Light of the atmosphere ring (iOS LightingLogic::writeLogicContext 0x1b6fd8658 + globe_atmosphere_fragment, read 2026-12-30).
