@@ -321,11 +321,8 @@ Sky sky(const View& v) {
                              2*X*Z+2*Y*W, 2*Y*Z-2*X*W, 1-2*X*X-2*Y*Y};
         for (int col = 0; col < 3; ++col) for (int row = 0; row < 3; ++row) rot[4*col+row] = m[3*col+row];
     }
-    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {   // transpose(rot) * view, both rotations
-        double sum = 0;
-        for (int k = 0; k < 3; ++k) sum += rot[4*i+k] * v.view[4*j+k];
-        s.ringFromWorld[3*i+j] = float(sum);
-    }
+    // iOS turns the light with the camera only (matrix +0xc58 in GlobeSkyRenderLayer::layout), not with the ring's own rotation above.
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) s.ringFromWorld[3*i+j] = float(v.view[4*j+i]);
     rot[12] = v.view[12]; rot[13] = v.view[13]; rot[14] = v.view[14];   // Translate(V.col3): Earth centre in view space
     double out[16];
     mul4(v.proj, rot, out);
