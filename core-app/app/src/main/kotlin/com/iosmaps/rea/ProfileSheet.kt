@@ -69,9 +69,8 @@ import kotlinx.coroutines.launch
  * RoutePrefs — iOS Profile > Preferences: default travel mode (Driving / Walking / Transit / Cycling) and the Driving
  * "Avoid" switches. Stored in prefs "route_prefs"; Directions.open() starts with this mode and these avoids (it was
  * always Drive with no avoids). 2026-12-06 (user: 'and the settings', iOS sim frames): full iOS list added.
- * Transit Bus / Subway & Light Rail / Commuter Rail -> Routes API transitPreferences.allowedTravelModes (BUS / SUBWAY+
- * LIGHT_RAIL / TRAIN, docs read 2026-12-06). Walking/Cycling Hills / Busy Roads / Stairs are published through Rust
- * to the native Apple routing preferences. Ferry has no Google TransitTravelMode value.
+ * Transit Bus / Subway & Light Rail / Commuter Rail / Ferry -> the kinds Apple should leave out (avoidedTransit). Walking/Cycling Hills / Busy Roads / Stairs are published through Rust
+ * to the native Apple routing preferences.
  */
 object RoutePrefs {
     var defaultMode by mutableStateOf(TravelMode.Drive); private set
@@ -86,11 +85,10 @@ object RoutePrefs {
     fun setFlag(c: Context, k: String, v: Boolean) { flags[k] = v; prefs(c).edit().putBoolean(k, v).apply(); pushAvoids(); DiagLog.post("route prefs $k=$v") }
     /** Existing preference lifecycle -> Rust value mask; no request is started here. Checked with the native schema fields. */
     private fun pushAvoids() = com.iosmaps.core.SmallIssues.avoids(flag("walk_stairs"), flag("walk_hills"), flag("walk_busy"), flag("cycle_hills"), flag("cycle_busy"))
-    /** null = all kinds (field omitted). Ferry cannot be expressed in allowedTravelModes. */
-    fun transitModes(): List<String>? {
-        val bus = flag("t_bus"); val sub = flag("t_subway"); val rail = flag("t_rail")
-        if (bus && sub && rail) return null
-        return buildList { if (bus) add("BUS"); if (sub) { add("SUBWAY"); add("LIGHT_RAIL") }; if (rail) add("TRAIN") }.ifEmpty { null }
+    /** Kinds of public transport that are switched off, in Apple's numbers (NativeCore.plannedRoutes). All off = no wish, as before. */
+    fun avoidedTransit(): IntArray {
+        val off = listOf("t_bus" to listOf(4), "t_subway" to listOf(1, 3), "t_rail" to listOf(2), "t_ferry" to listOf(5)).filter { !flag(it.first) }
+        return if (off.size == 4) IntArray(0) else off.flatMap { it.second }.toIntArray()
     }
     fun load(c: Context) {
         val p = prefs(c)

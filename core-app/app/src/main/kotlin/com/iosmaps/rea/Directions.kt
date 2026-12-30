@@ -75,8 +75,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * Directions — the iOS Directions sheet (user template screenshot 2026-11-30): "Directions" title + X circle,
@@ -84,18 +82,15 @@ import java.net.URL
  * From/To group (Your Location / destination / Add Stop with mic + reorder handles), then route rows
  * ("N min", "h:mm ETA · X mi", via-description) each with a green GO that starts turn-by-turn on the same map (MainActivity.startNavigation).
  *
- * Routes come from the Routes API computeRoutes (contract read 2026-11-30 with curl: placeId destination
- * accepted for DRIVE/WALK/BICYCLE/TRANSIT; duration "414s", distanceMeters, description, encodedPolyline;
- * languageCode must be set or instructions come back in a local language). Rideshare has no API → message.
+ * Routes come from Apple's directions server for every mode (NativeCore.plannedRoutes, 2026-12-30). Rideshare has no API → message.
  * The map side (route lines, camera fit, tap-a-line-to-select) lives in MainActivity via [onRoutesChanged].
  * Logs: "dir ..." to DiagLog (imelog iosmaps-map). Icons: original CoreGlyphs @3x previews (journal).
  *
  * Stops (user 2026-11-30 "all of it"): [Directions.stops] = ordered list, Your Location first by default.
  * Add Stop opens an inline search (Places autocomplete) and appends the picked place as the new destination;
  * drag a row's three-line handle up/down to reorder; long-press a row to remove it (min two stops). Grey dots
- * join the stop icons. Routes API: first = origin, last = destination, middle = intermediates (contract curl
- * 2026-11-30: placeId intermediates OK for DRIVE/WALK incl. alternatives; TRANSIT → 400 "Intermediate waypoints
- * are not supported for TRANSIT travel mode", so the sheet says so instead of requesting).
+ * join the stop icons. First = origin, last = destination, the others are stops on the way.
+ * Transit takes no stops, so the sheet says so instead of requesting.
  */
 data class Stop(val name: String, val placeId: String?, val uid: Long = nextStopUid++,
     val lat: Double? = null, val lon: Double? = null) // placeId null = Your Location; lat/lon = marked spot (isMarkedId)
@@ -118,10 +113,6 @@ data class RouteOption(val seconds: Long, val meters: Int, val description: Stri
     // Contract: immutable value geometry and cumulative distances; no native map/View access off main.
     // Verification: constructor/caller review and PSI; perf: geometry preparation span on next phone use.
     internal val geometry = RouteGeometry(points)
-    // Optional presentation-only enrichment: route identity, geometry and the GO token stay unchanged.
-    // The fetch generation owns publication on the main thread; null never means zero elevation.
-    var elevation by mutableStateOf<RouteElevation?>(null)
-    var elevationFinished by mutableStateOf(false)
 }
 
 /**
@@ -166,7 +157,7 @@ object Directions {
     var routesStale by mutableStateOf(false); private set
     var routesMode by mutableStateOf(TravelMode.Drive); private set
     // Now / Avoid pills (ported from applemaps-consumer-nav DirectionsSheet NowPill/AvoidPill, user 2026-12-01).
-    // departAtMs = 0 means leave now. Both re-fetch through Routes API departureTime / routeModifiers.
+    // departAtMs = 0 means leave now. Both fetch the routes again.
     var departAtMs by mutableStateOf(0L); private set
     var avoidTolls by mutableStateOf(false); private set
     var avoidHighways by mutableStateOf(false); private set
@@ -397,21 +388,6 @@ object Directions {
                 DiagLog.post("dir routes mode=$api n=${list?.size}")
                 onRoutesChanged()
             }
-            // Purpose: add the original Walk/Cycle profile after routes are already usable.
-            // Invocation: this same fetch worker. Contract: no main-thread I/O, no route replacement,
-            // and the existing request generation rejects results after close/mode/stop changes.
-            // Visual: real climb/profile appears below the non-car summary; failed data stays absent.
-            // Verification: provider sample and source review; Android execution remains unverified.
-            if ((api == "WALK" || api == "BICYCLE") && !list.isNullOrEmpty()) {
-                val profiles = RouteEnrichment.elevations(list)
-                main.post {
-                    if (g == gen) {
-                        profiles.forEach { (route, profile) -> route.elevation = profile }
-                        list.forEach { it.elevationFinished = true }
-                    }
-                }
-            }
-        }.start()
     }
 
     /** Apple's routes for the rows (worker thread: NativeCore.plannedRoutes blocks on the network). null = the request failed.
