@@ -173,6 +173,8 @@ object Directions {
     fun setTransit(context: android.content.Context, key: String, on: Boolean) { RoutePrefs.setFlag(context, key, on); fetch(keepOld = true) }
     val routes = mutableStateListOf<RouteOption>()
     var selected by mutableStateOf(0); private set
+    /** The stairs whose card is open (RouteNotes.kt), null = none. */
+    var openNote by mutableStateOf<RouteNote?>(null)
     var status by mutableStateOf(DirectionsStatus.Idle); private set
     val stops = mutableStateListOf<Stop>()
     var addingStop by mutableStateOf(false); private set
@@ -487,6 +489,7 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
     stepsOf?.let { opened -> val r = presentation.routes.firstOrNull { it.transit?.sameWay(opened.transit) == true } ?: opened   // with its newest times
         r.transit?.let { t -> TransitStepsSheet(t, presentation.stops.lastOrNull()?.name ?: place.name, place.address?.takeIf { presentation.stops.lastOrNull()?.placeId == place.id }) { stepsOf = null } } }
     advisoriesOf?.let { r -> TransitAdvisoriesSheet(r.transit?.incidents ?: r.warnings.map { com.example.applemaps.map.TransitIncident(it.title, null, it.details.ifBlank { null }, null, null, emptyList()) }) { advisoriesOf = null } }
+    if (interactive) Directions.openNote?.let { RouteNoteSheet(it) { Directions.openNote = null } }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(presentation.mode, interactive, owner) {
         if (interactive && presentation.mode == TravelMode.Transit) owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
