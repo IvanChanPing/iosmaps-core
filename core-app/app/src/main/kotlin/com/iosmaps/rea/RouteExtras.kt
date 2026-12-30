@@ -28,7 +28,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 /** Climb of a walk or a ride from Apple: heights in metres at even distances along the route, and the metres that go up. */
-data class RouteElevation(val samples: List<Double>, val ascentMeters: Double)
+data class RouteElevation(val samples: List<Double>, val ascentMeters: Double, /** heights the chart spans at least, so that a flat way looks flat */ val low: Double = 0.0, val high: Double = 0.0)
 
 /** Purpose: add the original Walk/Cycle blue selected card, real climb chart and expandable step details.
  * Invocation: RouteRow, walk and cycle only; public transport has its own card (TransitRoutes.kt).
@@ -37,7 +37,7 @@ data class RouteElevation(val samples: List<Double>, val ascentMeters: Double)
  * Visual: blue selected/appearance-colored alternate cards, contrasting chart, green GO only for Walk/Cycle.
  * Verification: source comparison and syntax only; actual Compose layout/input remains unverified. */
 @Composable
-internal fun ModeRouteCard(route: RouteOption, selected: Boolean, interactive: Boolean, onSelect: () -> Unit, onGo: () -> Unit) {
+internal fun ModeRouteCard(route: RouteOption, selected: Boolean, interactive: Boolean, onSelect: () -> Unit, onAdvisories: () -> Unit, onGo: () -> Unit) {
     val bg by animateColorAsState(if (selected) Color(0xFF007AFF) else MapsAppearance.panel, tween(200), label = "modeRouteFill")
     val foreground = if (selected) Color.White else MapsAppearance.foreground
     val secondary = if (selected) Color.White.copy(alpha = 0.85f) else MapsAppearance.secondary
@@ -64,7 +64,13 @@ internal fun ModeRouteCard(route: RouteOption, selected: Boolean, interactive: B
         }
         route.elevation?.let { profile ->
             Spacer(Modifier.height(10.dp))
-            RouteElevationChart(profile.samples, secondary, Modifier.size(76.dp, 24.dp))
+            RouteElevationChart(profile, secondary, Modifier.size(76.dp, 24.dp))
+        }
+        // walkWarning: yellow badge, the warning, More opens its text
+        if (route.warnings.isNotEmpty()) Row(Modifier.padding(top = 10.dp).clickable(enabled = interactive, role = Role.Button, onClick = onAdvisories), verticalAlignment = Alignment.CenterVertically) {
+            WarningBadge(18f)
+            BasicText(if (route.warnings.size == 1) route.warnings[0].title else "${route.warnings.size} advisories", Modifier.weight(1f, fill = false).padding(start = 8.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = secondary))
+            BasicText("More", Modifier.padding(start = 5.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (selected) Color.White else Color(0xFF007AFF)))
         }
         Unfold(expanded) {
             Column(Modifier.padding(top = 10.dp)) {
@@ -80,10 +86,12 @@ internal fun ModeRouteCard(route: RouteOption, selected: Boolean, interactive: B
  * scale, preserving actual samples and flat terrain. No networking or animation loop in composition.
  * Verification: source parity with reference ElevationChart; rendering pending. */
 @Composable
-private fun RouteElevationChart(samples: List<Double>, color: Color, modifier: Modifier) {
+private fun RouteElevationChart(profile: RouteElevation, color: Color, modifier: Modifier) {
+    val samples = profile.samples
     if (samples.size < 2 || samples.any { !it.isFinite() }) return
     Canvas(modifier) {
-        val min = samples.min(); val range = (samples.max() - min).coerceAtLeast(1.0)
+        val given = profile.high > profile.low
+        val min = if (given) minOf(samples.min(), profile.low) else samples.min(); val range = ((if (given) maxOf(samples.max(), profile.high) else samples.max()) - min).coerceAtLeast(1.0)
         val path = Path()
         samples.forEachIndexed { index, value ->
             val x = index.toFloat() / samples.lastIndex * size.width

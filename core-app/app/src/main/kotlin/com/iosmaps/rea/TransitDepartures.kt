@@ -225,7 +225,7 @@ internal fun CloseX(onClose: () -> Unit) {
 
 /** transitLineSheet — the iOS line card for one direction (see file header). */
 @Composable
-private fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDirection, station: Pair<Double, Double>, onDismiss: () -> Unit) {
+internal fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDirection, station: Pair<Double, Double>, onDismiss: () -> Unit) {
     val now = rememberNow()
     // Selected departure: the tapped chip, else the next one leaving (iOS). Its live train shows on the map (LiveTrain).
     val deps = upcoming(d, now)

@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -66,8 +67,7 @@ import java.util.Locale
  * TransitRoutes: a public transport route in Directions as on the iPhone (seen in the iOS 26 simulator, 2026-12-30: sim-art/transit-card).
  *  - transitRouteCard: "16 min", "Train departs now, 7 min ((· · 10:27 AM ETA · $3.00", a row of signs (walk 3 min ▸ B D train ▸ walk 2 min),
  *    "3 advisories More", and a Steps button. OURS: the selected card is blue with white text (owner 2026-12-30), on the iPhone it is grey.
- *  - transitStepsSheet: the steps on their own page. The iPhone has the logo of the operator there; Apple's reply does not carry the picture,
- *    so ours shows the train or bus icon.
+ *  - transitStepsSheet: the steps on their own page. The logo of the operator is Apple's own picture (SystemLogo).
  *  - TransitRouteLine: the ride in the colour of its line with its stations, walks as dashes.
  * Data: NativeCore.plannedRoutes "transit" (apple_planner.cpp). The page and the advisories use the sheet of the station card (TransitDepartures.kt).
  */
@@ -98,17 +98,24 @@ data class RouteDepartures(val times: List<Long>, val words: List<String>, val l
     }
     private companion object { const val LIST = "{CountdownList}" }
 }
-data class RouteRide(val color: Int, val from: String, val to: String, val text: String, val stops: List<String>, val follow: String)
-/** One row of the Steps page. icon = walk, start, board, exit, arrive. */
-data class TransitStep(val icon: String, val title: List<RoutePiece>, val note: String, val fare: String, val departures: RouteDepartures?, val leaves: String, val ride: RouteRide?)
+data class RouteRide(val color: Int, val from: String, val to: String, val text: String, val stops: List<String>, val follow: List<RoutePiece> /* "Follow signs for …", "Transfer to the E train" */)
+/** Where and what you board: finds the card of the line behind "More". lines, trips = Apple's ids. */
+data class Boarding(val station: Long, val name: String, val lat: Double, val lon: Double, val lines: Set<String>, val trips: Set<Long>)
+/** One row of the Steps page. icon = walk, start, board, exit, arrive. Beside a boarding row stands the sign of the line, or with several lines
+ * the logo of the operator (Apple's number, 0 = none). incidents = disruptions of these lines. */
+data class TransitStep(val icon: String, val logo: Int, val title: List<RoutePiece>, val note: String, val fare: String, val departures: RouteDepartures?, val leaves: String, val ride: RouteRide?,
+    val every: String = "" /* "Train runs every 5–10 min" */, val sign: RoutePiece.Sign? = null, val incidents: List<TransitIncident> = emptyList(), val boarding: Boarding? = null)
 /** A stretch of the route's line, by point numbers. color 0 = on foot. */
 data class RoutePart(val from: Int, val to: Int, val color: Int)
-/** end = you get on or off here. */
-data class RouteStation(val lat: Double, val lon: Double, val name: String, val color: Int, val end: Boolean)
+/** end = you get on or off here. change = the signs of the line you leave and the one you take ("7 ▸ E"); quiet = named where you got off. */
+data class RouteStation(val lat: Double, val lon: Double, val name: String, val color: Int, val end: Boolean, val change: List<RoutePiece.Sign> = emptyList(), val quiet: Boolean = false)
 data class TransitRoute(
     val departures: RouteDepartures?, val leaves: String, val price: String, val signs: List<List<RoutePiece>>, val advisory: String,
     val incidents: List<TransitIncident>, val steps: List<TransitStep>, val parts: List<RoutePart>, val stations: List<RouteStation>,
+    val doors: List<RouteStation>, /* entrances and exits to take */ val every: String, /* shown when the known departures are over */
 ) {
+    /** The same way with the same trains; only times and warnings may differ (Directions.refreshTransit). */
+    fun sameWay(o: TransitRoute?) = o != null && parts == o.parts && stations == o.stations && signs.flatten().filterIsInstance<RoutePiece.Sign>().map { it.shield } == o.signs.flatten().filterIsInstance<RoutePiece.Sign>().map { it.shield }
     companion object {
         private fun <T> rows(a: JSONArray?, make: (JSONObject) -> T): List<T> = if (a == null) emptyList() else List(a.length()) { make(a.getJSONObject(it)) }
         private fun price(j: JSONObject) = NumberFormat.getCurrencyInstance().apply { runCatching { currency = Currency.getInstance(j.optString("currency")) } }.format(j.optDouble("price"))
@@ -117,6 +124,7 @@ data class TransitRoute(
                 p.has("line") -> RoutePiece.Sign(TransitShield(p.getString("line"), p.optLong("color").takeIf { it != 0L }, p.optInt("shape") == EXPRESS), p.optInt("shape") == BUS, p.optBoolean("warn"))
                 p.has("icon") -> RoutePiece.Picture(p.getInt("icon"))
                 p.has("m") -> RoutePiece.Words(DistanceUnits.format(p.getDouble("m")))
+                p.optLong("to") > p.optLong("s") -> RoutePiece.Words("${(p.optLong("s") + 30) / 60}–${durationText(p.getLong("to"))}")
                 p.has("s") -> RoutePiece.Words(durationText(p.getLong("s")))
                 p.has("price") -> RoutePiece.Words(price(p))
                 p.has("at") -> RoutePiece.Words(clock(p.getLong("at") * 1000))
@@ -128,20 +136,25 @@ data class TransitRoute(
             val times = it.getJSONArray("times"); val words = it.getJSONArray("words")
             RouteDepartures(List(times.length()) { i -> times.getLong(i) * 1000 }, List(words.length()) { i -> words.getString(i) }, it.optBoolean("live"))
         }
+        private fun incidents(a: JSONArray?) = rows(a) { TransitIncident(it.optString("title"), it.optString("message").ifBlank { null }, it.optString("details").ifBlank { null },
+            it.optLong("updated").takeIf { t -> t > 0 }?.times(1000), null, emptyList()) }
+        private fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else List(a.length()) { a.getString(it) }
+        private fun boarding(s: JSONObject): Boarding? = s.optJSONArray("at")?.optJSONArray(0)?.let { p -> Boarding(s.optString("station").toULongOrNull()?.toLong() ?: 0L, s.optString("stationName"),
+            p.getDouble(0), p.getDouble(1), strings(s.optJSONArray("lines")).toSet(), strings(s.optJSONArray("trips")).mapNotNull { it.toULongOrNull()?.toLong() }.toSet()) }
         private const val EXPRESS = 240387; private const val BUS = 200010
 
         fun of(j: JSONObject) = TransitRoute(
             departures(j.optJSONObject("departures")), plain(j.optJSONArray("leaves")), j.optJSONObject("price")?.let { price(it) }.orEmpty(),
             (j.optJSONArray("signs") ?: JSONArray()).let { a -> List(a.length()) { pieces(a.getJSONArray(it)) } }, j.optString("advisory"),
-            rows(j.optJSONArray("incidents")) { TransitIncident(it.optString("title"), it.optString("message").ifBlank { null }, it.optString("details").ifBlank { null },
-                it.optLong("updated").takeIf { t -> t > 0 }?.times(1000), null, emptyList()) },
-            rows(j.optJSONArray("steps")) { s -> TransitStep(s.optString("icon"), pieces(s.optJSONArray("title")), plain(s.optJSONArray("note")), plain(s.optJSONArray("fare")),
+            incidents(j.optJSONArray("incidents")),
+            rows(j.optJSONArray("steps")) { s -> TransitStep(s.optString("icon"), s.optInt("logo"), pieces(s.optJSONArray("title")), plain(s.optJSONArray("note")), plain(s.optJSONArray("fare")),
                 departures(s.optJSONObject("departures")), plain(s.optJSONArray("leaves")), s.optJSONObject("ride")?.let { r ->
                     val stops = r.optJSONArray("stops") ?: JSONArray()
-                    RouteRide(r.optLong("color").toInt(), r.optString("from"), r.optString("to"), plain(r.optJSONArray("text")), List(stops.length()) { stops.getString(it) }, plain(r.optJSONArray("follow")))
-                }) },
+                    RouteRide(r.optLong("color").toInt(), r.optString("from"), r.optString("to"), plain(r.optJSONArray("text")), List(stops.length()) { stops.getString(it) }, pieces(r.optJSONArray("follow")))
+                }, plain(s.optJSONArray("every")), s.optJSONObject("sign")?.let { pieces(JSONArray().put(it)).firstOrNull() as? RoutePiece.Sign }, incidents(s.optJSONArray("incidents")), boarding(s)) },
             rows(j.optJSONArray("parts")) { RoutePart(it.getInt("from"), it.getInt("to"), it.optLong("color").toInt()) },
-            rows(j.optJSONArray("stations")) { RouteStation(it.getDouble("lat"), it.getDouble("lng"), it.optString("name"), it.optLong("color").toInt(), it.optBoolean("end")) },
+            rows(j.optJSONArray("stations")) { RouteStation(it.getDouble("lat"), it.getDouble("lng"), it.optString("name"), it.optLong("color").toInt(), it.optBoolean("end"), pieces(it.optJSONArray("change")).filterIsInstance<RoutePiece.Sign>(), it.optBoolean("quiet")) },
+            rows(j.optJSONArray("doors")) { RouteStation(it.getDouble("lat"), it.getDouble("lng"), it.optString("name"), 0xFF8FA3D1.toInt(), false) }, plain(j.optJSONArray("every")),
         )
     }
 }
@@ -228,8 +241,8 @@ internal fun TransitRouteCard(route: RouteOption, transit: TransitRoute, selecte
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Column {
                 BasicText(durationText(route.seconds), style = type(22f, foreground, FontWeight.Bold))
-                val leaves = transit.departures?.text(now) ?: transit.leaves
-                val live = transit.departures?.live == true && leaves.isNotEmpty()
+                val leaves = transit.departures?.text(now) ?: transit.leaves.ifEmpty { transit.every }
+                val live = transit.departures?.live == true && transit.departures.text(now) != null
                 val eta = clock(if (route.arrivesAtMs > 0) route.arrivesAtMs else now + route.seconds * 1000) + " ETA"
                 BasicText(buildAnnotatedString {
                     append(leaves)
@@ -286,26 +299,55 @@ private fun StepRow(step: TransitStep, now: Long, first: Boolean, address: Strin
             val note = if (step.icon == "arrive" && address != null) address else step.note
             if (note.isNotEmpty()) BasicText(note, style = type(17f, secondary))
             if (step.fare.isNotEmpty()) BasicText(step.fare, style = type(16f, secondary))
-            if (step.departures != null || step.leaves.isNotEmpty()) StepDepartures(step, now)
+            step.incidents.forEach { StepIncident(it) }
+            if (step.departures != null || step.leaves.isNotEmpty() || step.every.isNotEmpty()) StepDepartures(step, now)
             step.ride?.let { Ride(it) }
         }
     }
 }
 
-/** "Departs in 6, 9 min ((·      More": More lists the times of the next departures. */
+/** stepIncident: yellow box with the disruption of this line; a tap opens its text. */
+@Composable
+private fun StepIncident(incident: TransitIncident) {
+    var open by remember(incident) { mutableStateOf(false) }
+    Row(Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFFFFB300).copy(alpha = 0.22f)).clickable(role = Role.Button) { open = true }.padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        WarningBadge(18f)
+        BasicText(incident.title, Modifier.weight(1f).padding(horizontal = 8.dp), style = type(16f, MapsAppearance.foreground))
+        Canvas(Modifier.size(7.dp, 12.dp)) { drawPath(Path().apply { lineTo(size.width, size.height / 2); lineTo(0f, size.height) }, Color(0xFFC79A3A), style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+    }
+    if (open) TransitAdvisoriesSheet(listOf(incident)) { open = false }
+}
+
+/** The card of a line as from its station's card, for the train or bus of a step: next departures and all stops. Reads the station first. */
+@Composable
+private fun LineCard(b: Boarding, onDismiss: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var found by remember(b) { mutableStateOf<Triple<com.example.applemaps.map.TransitDetails, com.example.applemaps.map.TransitGroup, com.example.applemaps.map.TransitDirection>?>(null) }
+    LaunchedEffect(b) {
+        val details = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { PlaceSearch.placeAt(b.station, b.name, b.lat, b.lon)?.let { PlaceCardData.load(it) }?.transit }.getOrNull() }
+        val rows = details?.groups.orEmpty().flatMap { g -> g.directions.map { g to it } }
+        val byTrip = rows.firstOrNull { (_, d) -> d.departures.any { it.tripId in b.trips } }
+        val row = byTrip ?: rows.firstOrNull { (_, d) -> d.lineMuid in b.lines }
+        DiagLog.post("dir line card station=${b.station != 0L} rows=${rows.size} found=${if (byTrip != null) "trip" else if (row != null) "line" else "none"}")
+        if (details == null || row == null) { android.widget.Toast.makeText(context, "Departures aren't available right now", android.widget.Toast.LENGTH_SHORT).show(); onDismiss() } else found = Triple(details, row.first, row.second)
+    }
+    found?.let { (t, g, d) -> TransitLineSheet(t, g, d, b.lat to b.lon, onDismiss) }
+}
+
+/** "Departs in 6, 9 min ((·      More": More opens the card of the line. */
 @Composable
 private fun StepDepartures(step: TransitStep, now: Long) {
-    var more by remember(step) { mutableStateOf(false) }
-    val ahead = step.departures?.times.orEmpty().filter { it >= now - 30_000 }.distinct().sorted()
-    val text = step.departures?.text(now) ?: step.leaves
+    var more by remember { mutableStateOf(false) }
+    val text = step.departures?.text(now) ?: step.leaves.ifEmpty { step.every }
     if (text.isEmpty()) return
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         BasicText(text, style = type(17f, MapsAppearance.foreground))
         if (step.departures?.live == true) { Spacer(Modifier.width(4.dp)); LiveIcon(liveGreen, 13f) }
         Spacer(Modifier.weight(1f))
-        if (ahead.size > 2) BasicText(if (more) "Less" else "More", Modifier.clickable(role = Role.Button) { more = !more }.padding(start = 12.dp), style = type(17f, linkBlue))
+        if (step.boarding != null) BasicText("More", Modifier.clickable(role = Role.Button) { more = true }.padding(start = 12.dp), style = type(17f, linkBlue))
     }
-    Unfold(more) { BasicText(ahead.take(12).joinToString("   ") { clock(it) }, Modifier.padding(top = 6.dp), style = type(16f, MapsAppearance.secondary)) }
+    if (more && step.boarding != null) LineCard(step.boarding) { more = false }
 }
 
 @Composable
@@ -318,7 +360,23 @@ private fun StepIcon(step: TransitStep, foreground: Color) = when (step.icon) {
         drawPath(Path().apply { moveTo(w * 0.62f, h * 0.28f); lineTo(w * 0.62f, h * 0.06f); lineTo(w * 0.06f, h * 0.06f); lineTo(w * 0.06f, h * 0.94f); lineTo(w * 0.62f, h * 0.94f); lineTo(w * 0.62f, h * 0.72f) }, foreground, style = stroke)
         drawPath(Path().apply { moveTo(w * 0.34f, h * 0.5f); lineTo(w * 0.95f, h * 0.5f); moveTo(w * 0.78f, h * 0.31f); lineTo(w * 0.95f, h * 0.5f); lineTo(w * 0.78f, h * 0.69f) }, foreground, style = stroke)
     }
-    else -> VehicleIcon(bus = step.title.any { it is RoutePiece.Words && it.text.contains("bus", ignoreCase = true) }, 32f)
+    else -> if (step.sign != null) LineSign(step.sign, 30f) else SystemLogo(step.logo, bus = step.title.any { it is RoutePiece.Words && it.text.contains("bus", ignoreCase = true) })
+}
+
+/** The logo of an operator ("MTA"): assets/transit-logos, Apple's pictures of all transit systems in its sizes 6, 7 and 8; the page takes 7, as the iPhone.
+ * Made on the build box: projects/iosmaps-core/tools-notes/transit/signs/logos.py (file format there). No such system: the train or bus icon. */
+@Composable
+private fun SystemLogo(system: Int, bus: Boolean) {
+    val assets = androidx.compose.ui.platform.LocalContext.current.assets
+    val picture by produceState<Result<androidx.compose.ui.graphics.ImageBitmap?>?>(null, system) {   // null = still reading
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching {
+            if (system <= 0) return@runCatching null
+            val all = java.nio.ByteBuffer.wrap(assets.open("transit-logos/${system / 32}.bin").use { it.readBytes() }).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val row = (0 until all.getInt(4)).map { 8 + 12 * it }.firstOrNull { all.getShort(it).toInt() and 0xFFFF == system && all.get(it + 2).toInt() == 7 } ?: return@runCatching null
+            android.graphics.BitmapFactory.decodeByteArray(all.array(), all.getInt(row + 4), all.getInt(row + 8))?.asImageBitmap()
+        }.also { if (it.getOrNull() == null) DiagLog.post("transit logo missing system=$system ${it.exceptionOrNull()?.javaClass?.simpleName.orEmpty()}") } }
+    }
+    picture?.let { read -> read.getOrNull()?.let { Image(it, null, Modifier.size(32.dp)) } ?: VehicleIcon(bus, 32f) }
 }
 
 /** The ride in the colour of its line: first station, "Ride 3 stops, 6 min" (a tap lists the stops), last station, which signs to follow there. */
@@ -328,13 +386,13 @@ private fun Ride(ride: RouteRide) {
     val color = Color(ride.color); val name = type(17f, MapsAppearance.foreground, FontWeight.SemiBold)
     Column(Modifier.padding(top = 14.dp)) {
         RideRow(color, RideMark.First) { BasicText(ride.from, style = name) }
-        RideRow(color, if (open) RideMark.Line else RideMark.Dots) {
+        RideRow(color, if (open || ride.stops.isEmpty()) RideMark.Line else RideMark.Dots) {
             BasicText(ride.text, Modifier.clickable(enabled = ride.stops.isNotEmpty(), role = Role.Button) { open = !open }.padding(vertical = 6.dp), style = type(17f, if (ride.stops.isEmpty()) MapsAppearance.secondary else linkBlue))
         }
         Unfold(open) { Column { ride.stops.forEach { RideRow(color, RideMark.Stop) { BasicText(it, style = type(16f, MapsAppearance.secondary)) } } } }
         RideRow(color, RideMark.Last) {
             BasicText(ride.to, style = name)
-            if (ride.follow.isNotEmpty()) BasicText(ride.follow, style = type(16f, MapsAppearance.secondary))
+            if (ride.follow.isNotEmpty()) Sentence(ride.follow, type(16f, MapsAppearance.secondary))
         }
     }
 }
@@ -379,8 +437,10 @@ internal class TransitRouteLine(private val map: CoreMap, private val points: Li
         var off = false   // you get on, then off, then on
         transit.stations.forEach { s ->
             dots += map.addMarker(MarkerOptions().position(LatLng(s.lat, s.lon)).anchor(0.5f, 0.5f).icon(BitmapDescriptorFactory.fromBitmap(dot(s.color, s.end, filled = s.end && off))).title(s.name).zIndex(5f))
-            if (s.end) { dots += map.addMarker(MarkerOptions().position(LatLng(s.lat, s.lon)).anchor(0f, 0.5f).icon(BitmapDescriptorFactory.fromBitmap(name(s.name))).title(s.name).zIndex(6f)); off = !off }
+            if (s.end) off = !off
+            if (s.end && !s.quiet) name(s.name, s.change).let { (picture, middle) -> dots += map.addMarker(MarkerOptions().position(LatLng(s.lat, s.lon)).anchor(0f, middle).icon(BitmapDescriptorFactory.fromBitmap(picture)).title(s.name).zIndex(6f)) }
         }
+        transit.doors.forEach { s -> dots += map.addMarker(MarkerOptions().position(LatLng(s.lat, s.lon)).anchor(0.5f, 0.5f).icon(BitmapDescriptorFactory.fromBitmap(dot(s.color, false, filled = true))).title(s.name).zIndex(4f)) }
         zoomed(zoom)
     }
 
@@ -415,16 +475,29 @@ internal class TransitRouteLine(private val map: CoreMap, private val points: Li
             if (!filled) { paint.color = 0xFFFFFFFF.toInt(); canvas.drawCircle(c, c, c - (if (end) 4 else 3) * d, paint) }
         }
     }
-    /** The name beside its dot: the room of the dot is part of the picture. */
-    private fun name(text: String): Bitmap {
+    /** The name beside its dot (the room of the dot is part of the picture), under it "7 ▸ E" where you change; and where the middle of the name is, 0..1. */
+    private fun name(text: String, change: List<RoutePiece.Sign>): Pair<Bitmap, Float> {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 14 * d; typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD); strokeJoin = Paint.Join.ROUND }
-        val left = 11 * d; val m = paint.fontMetrics
-        val b = Bitmap.createBitmap(kotlin.math.ceil(left + paint.measureText(text) + 3 * d).toInt(), kotlin.math.ceil(m.descent - m.ascent + 2 * d).toInt(), Bitmap.Config.ARGB_8888)
+        val left = 11 * d; val m = paint.fontMetrics; val high = m.descent - m.ascent + 2 * d
+        val b = Bitmap.createBitmap(kotlin.math.ceil(left + maxOf(paint.measureText(text), if (change.size == 2) 46 * d else 0f) + 3 * d).toInt(), kotlin.math.ceil(high + if (change.size == 2) 17 * d else 0f).toInt(), Bitmap.Config.ARGB_8888)
         b.density = Bitmap.DENSITY_NONE
         val canvas = android.graphics.Canvas(b); val y = d - m.ascent
         val night = MapsAppearance.night
         paint.style = Paint.Style.STROKE; paint.strokeWidth = 3 * d; paint.color = if (night) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt(); canvas.drawText(text, left, y, paint)
         paint.style = Paint.Style.FILL; paint.color = if (night) 0xFFFFFFFF.toInt() else 0xFF46546E.toInt(); canvas.drawText(text, left, y, paint)
-        return b
+        if (change.size == 2) {
+            val r = 7.5f * d; val row = high + r
+            change.forEachIndexed { i, s ->
+                val x = left + r + i * 28 * d
+                paint.color = 0xFFFFFFFF.toInt(); canvas.drawCircle(x, row, r + d, paint)
+                paint.color = (s.shield.color ?: 0xFF8E8E93).toInt(); canvas.drawCircle(x, row, r, paint)
+                paint.color = 0xFFFFFFFF.toInt(); paint.textAlign = Paint.Align.CENTER; paint.textSize = (if (s.shield.text.length > 2) 6 else if (s.shield.text.length > 1) 8 else 11) * d
+                canvas.drawText(s.shield.text, x, row - (paint.ascent() + paint.descent()) / 2, paint)
+            }
+            paint.color = if (night) 0xFFFFFFFF.toInt() else 0xFF46546E.toInt()
+            val x = left + r + 11.5f * d
+            canvas.drawPath(android.graphics.Path().apply { moveTo(x, row - 3.5f * d); lineTo(x + 6 * d, row); lineTo(x, row + 3.5f * d); close() }, paint)
+        }
+        return b to high / 2 / b.height
     }
 }

@@ -111,7 +111,7 @@ abstract class ReaActivity : ComponentActivity() {
     private data class RouteLabelIcon(val image: BitmapDescriptor, val width: Int, val height: Int)
     private data class RouteLabelTag(val route: RouteOption)
     private inner class RouteVisual(var route: RouteOption, val points: List<LatLng>, val casing: Polyline, val stroke: Polyline,
-        val labelText: String, val transit: TransitRouteLine? = null /* drawn instead of casing and stroke, only while selected */, var label: Marker? = null, var labelSelected: Boolean? = null) {
+        val labelText: String, val transit: TransitRouteLine? = null /* drawn instead of casing and stroke, only while selected */, var notes: RouteNoteMarkers? = null /* stairs, only while selected */, var label: Marker? = null, var labelSelected: Boolean? = null) {
         val normalLabel by lazy { routeLabelIcon(labelText, false) }
         val selectedLabel by lazy { routeLabelIcon(labelText, true) }
     }
@@ -207,6 +207,7 @@ abstract class ReaActivity : ComponentActivity() {
         wireMapChrome(map)
         wirePlaceSearch(map)
         Directions.onRoutesChanged = { drawRoutes(map) }
+        Directions.onNoteChanged = { updateRouteLabels(map) }
         drawRoutes(map, viewportChanged = true)
         map.setOnPolylineClickListener { pl -> (pl.tag as? Int)?.let { Directions.select(it) } }
         map.setOnMapLoadedCallback { DiagLog.post("core map loaded (first frame)"); mapTilesLoaded = true }
@@ -595,7 +596,8 @@ abstract class ReaActivity : ComponentActivity() {
         }
         map.setOnMarkerClickListener { marker ->
             val routeTag = marker.tag as? RouteLabelTag
-            if (routeTag != null) {
+            val note = marker.tag as? RouteNote
+            if (note != null) { Directions.openNote = note; DiagLog.post("dir note open kind=${note.kind}"); true } else if (routeTag != null) {
                 val index = Directions.routes.indexOfFirst { it === routeTag.route }
                 if (index >= 0) Directions.select(index)
                 true
@@ -636,16 +638,19 @@ abstract class ReaActivity : ComponentActivity() {
                 routeFitSeq++
                 routeFitInFlight = 0
                 routeMotion.clear()
-                routeLines.forEach { it.casing.isVisible = false; it.stroke.isVisible = false; it.label?.isVisible = false; it.transit?.hide() }
+                routeLines.forEach { it.casing.isVisible = false; it.stroke.isVisible = false; it.label?.isVisible = false; it.transit?.hide(); it.notes?.hide() }
                 routesHidden = true
             }
             return
         }
         val rs = if (Directions.place == null) emptyList() else Directions.routes.toList()
+        if (!routesHidden && rs.size == routeLines.size && rs.indices.all { rs[it] === routeLines[it].route || rs[it].transit?.sameWay(routeLines[it].route.transit) == true && rs[it].points == routeLines[it].route.points })
+            rs.forEachIndexed { i, r -> routeLines[i].route = r }
         val replaced = routesHidden || rs.size != routeLines.size || rs.indices.any { rs[it] !== routeLines[it].route }
         if (replaced) {
             routeMotion.clear()
             routeFitPending = rs.isNotEmpty()
+            Directions.openNote = null
             val unused = routeLines.toMutableList()
             routeLines.clear(); routesHidden = false
             styledRoute = -1
@@ -655,6 +660,7 @@ abstract class ReaActivity : ComponentActivity() {
                 val retained = if (r.transit != null) null else unused.firstOrNull { it.transit == null && it.route.points == r.points && it.labelText == text }
                 if (retained != null) {
                     unused.remove(retained); reused++
+                    retained.notes?.hide(); retained.notes = r.notes.takeIf { it.isNotEmpty() }?.let { RouteNoteMarkers(map, it, d) }
                     retained.route = r; retained.stroke.tag = i; retained.stroke.isVisible = true
                     retained.casing.isVisible = false; retained.stroke.traffic = null; retained.stroke.color = 0xFF9CC9F5.toInt(); retained.stroke.zIndex = 1f
                     retained.label?.tag = RouteLabelTag(r)
@@ -664,9 +670,9 @@ abstract class ReaActivity : ComponentActivity() {
                 val points = r.geometry.points
                 val casing = map.addPolyline(PolylineOptions().addAll(points).width(LiveTune.routeCasingDp * d).color(0xFF004DE9.toInt()).zIndex(2f).visible(false))
                 val stroke = map.addPolyline(PolylineOptions().addAll(points).width(LiveTune.routeStrokeDp * d).color(0xFF9CC9F5.toInt()).clickable(true).zIndex(1f).visible(r.transit == null)).also { it.tag = i }
-                routeLines += RouteVisual(r, points, casing, stroke, text, r.transit?.let { TransitRouteLine(map, points, it, d) })
+                routeLines += RouteVisual(r, points, casing, stroke, text, r.transit?.let { TransitRouteLine(map, points, it, d) }, r.notes.takeIf { it.isNotEmpty() }?.let { RouteNoteMarkers(map, it, d) })
             }
-            unused.forEach { it.casing.remove(); it.stroke.remove(); it.label?.remove(); it.transit?.hide() }
+            unused.forEach { it.casing.remove(); it.stroke.remove(); it.label?.remove(); it.transit?.hide(); it.notes?.hide() }
             routeMotionToken = routeMotion.prepare(routeLines.filter { it.transit == null }.map { RouteLineMotion.Track(it.route.geometry, it.casing, it.stroke) })
             DiagLog.post("perf: route publication routes=${rs.size} reused=$reused removed=${unused.size}")
         }
@@ -688,10 +694,11 @@ abstract class ReaActivity : ComponentActivity() {
         if (!replaced && selected == styledRoute && !viewportChanged) return
         routeLines.getOrNull(styledRoute)?.let {
             it.casing.isVisible = false; it.stroke.traffic = null; it.stroke.color = 0xFF9CC9F5.toInt(); it.stroke.zIndex = 1f
-            if (selected != styledRoute) it.transit?.hide()
+            if (selected != styledRoute) { it.transit?.hide(); it.notes?.hide(); Directions.openNote = null }
         }
         val visual = routeLines[selected]
         if (visual.transit != null) visual.transit.show(map.cameraPosition.zoom) else visual.casing.isVisible = true
+        visual.notes?.show()
         visual.stroke.traffic = visual.route.traffic; visual.stroke.color = 0xFF00A1FE.toInt(); visual.stroke.zIndex = 3f
         routeMotion.refreshColors()
         styledRoute = selected
@@ -748,10 +755,11 @@ abstract class ReaActivity : ComponentActivity() {
             routeLabelKey = null
             routeLines.forEach { it.label?.isVisible = false }; return
         }
-        val key = listOf(map.cameraPosition, padding, panel.top, Directions.selected, mv.width, mv.height) + routeLines.map { System.identityHashCode(it) }
+        val key = listOf(map.cameraPosition, padding, panel.top, Directions.selected, mv.width, mv.height, Directions.openNote) + routeLines.map { System.identityHashCode(it) }
         if (key == routeLabelKey) return
         routeLabelKey = key
         routeLines.getOrNull(Directions.selected)?.transit?.zoomed(map.cameraPosition.zoom)
+        routeLines.getOrNull(Directions.selected)?.notes?.arrange(Directions.openNote)
         val origin = IntArray(2); mv.getLocationInWindow(origin)
         val left = padding[0].toFloat(); val top = padding[1].toFloat()
         val right = (mv.width - padding[2]).toFloat()

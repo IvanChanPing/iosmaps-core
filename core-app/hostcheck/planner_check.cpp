@@ -61,6 +61,9 @@ int main(int argc, char** argv) {
                 check(say(s.at("title")) == "Board the 4, 5, 6 or <6> train", "the trains by name");
                 check(s.at("title").at(1).at("color").get<std::uint32_t>() >> 24 == 0xFF, "a sign has its colour");
                 check(!s.at("departures").at("times").empty(), "the board of the station");
+                check(s.at("logo") == 11, "the logo of the operator (MTA Subway)");
+                check(s.at("sign").is_null(), "several lines: the logo, not one sign");
+                check(!s.at("station").get<std::string>().empty() && !s.at("trips").empty() && s.at("at").size() == 1, "what the card of the line needs");
             }
             if (s.at("icon") == "exit") {
                 const Json& r = s.at("ride");
@@ -68,6 +71,9 @@ int main(int argc, char** argv) {
                 check(!say(r.at("text")).empty(), "how long the ride is");
             }
         }
+        check(ride.at("doors").size() == 1 && ride.at("doors")[0].at("name") == "Park Row / City Hall Park, S", "the exit to take");
+        check(ride.at("steps")[1].at("every")[1].at("s") == 120, "how often the train runs");
+        check(ride.at("incidents")[0].at("title") == "Station skipped Woodlawn-bound", "a warning by its full name");
         check(order == "start board exit walk arrive ", "the steps in order: " + order);
         check(ride.at("departures").at("words").size() == 3 && ride.at("departures").at("times").at(0) == 820332720 + 978307200 && !ride.at("departures").at("live").get<bool>(), "next trains, from the timetable");
         check(ride.at("price").at("price") == 3.0 && ride.at("price").at("currency") == "USD", "price");
@@ -85,6 +91,13 @@ int main(int argc, char** argv) {
         check(c.at("samples").size() == 48 && c.at("up") == 4.05 && c.at("down") == 87.24, "climb");
         check(c.at("samples").front() == 85.88 && std::abs(c.at("samples").back().get<double>() - 2.69) < 1e-9, "climb from start to end");
         check(!foot[0].at("steps").empty() && foot[0].at("elevationCm").size() == foot[0].at("polyline").size(), "walk steps and heights");
+
+        check(c.at("low") == 1.97 && c.at("high") == 87.06, "heights the chart spans");
+        const Json& marks = foot[0].at("notes");
+        check(marks.size() == 6 && marks[0].at("kind") == 3 && marks[2].at("kind") == 1 && marks[5].at("kind") == 2 && marks[5].at("title") == "Stairs" && marks[5].at("text") == "This area has stairs going up.", "stairs and their direction");
+        check(length(Json::array({foot[0].at("polyline")[0], Json::array({marks[0].at("lat"), marks[0].at("lng")})})) < 38, "the first stairs lie 37 m along the way");
+        check( foot[0].at("warnings").size() == 1 && foot[0].at("warnings")[0].at("title") == "Coastal Flood Warning" &&
+              foot[0].at("warnings")[0].at("details").get<std::string>().find(" https://weatherkit.apple.com/") != std::string::npos, "stairs and the flood warning of the walk");
 
         const Json car = plannedFromResponse(read("stops.bin")).at("routes");
         check(car.size() == 1 && car[0].at("distanceMeters") == 2107 + 7554 && car[0].at("expectedTime") == 475 + 819, "both stretches of a trip with a stop");

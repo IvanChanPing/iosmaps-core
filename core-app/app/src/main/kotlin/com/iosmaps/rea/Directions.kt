@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.roundToInt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -103,13 +104,17 @@ enum class TravelMode(val api: String?, val icon: Int, val label: String) {
     Ride(null, R.drawable.sf_figure_wave, "Ride"),
 }
 
+/** A warning about a walk or a ride. */
+data class RouteWarning(val title: String, val details: String)
+
 /** Purpose: carry each alternative's opaque Drive token with its displayed geometry.
  * Invocation: Routes parsing, route row GO. Contract: token stays in memory/NavigationRequest, never diagnostics;
  * userPosition is the request's coordinate snapshot for any reordered Your Location stop, not a new fix.
  * Absent tokens do not imply exact route parity. Verification: SDK8.1 signatures; runtime pending. */
 data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<String> = emptyList(), val traffic: IntArray? = null,
     val elevation: RouteElevation? = null, /* walk and cycle: Apple's climb profile */ val arrivesAtMs: Long = 0L /* transit: Apple's arrival, 0 = now + seconds */,
-    val hills: String = "" /* walk and cycle: Apple's words for the climb, when it sends any */, val transit: TransitRoute? = null) {
+    val hills: String = "" /* walk and cycle: Apple's words for the climb, when it sends any */, val transit: TransitRoute? = null,
+    val notes: List<RouteNote> = emptyList() /* stairs on the way, RouteNotes.kt */, val warnings: List<RouteWarning> = emptyList()) {
     // Purpose/Invocation: compute constructs alternatives on fetch's worker before main publication.
     // Contract: immutable value geometry and cumulative distances; no native map/View access off main.
     // Verification: constructor/caller review and PSI; perf: geometry preparation span on next phone use.
@@ -168,6 +173,12 @@ object Directions {
     fun setTransit(context: android.content.Context, key: String, on: Boolean) { RoutePrefs.setFlag(context, key, on); fetch(keepOld = true) }
     val routes = mutableStateListOf<RouteOption>()
     var selected by mutableStateOf(0); private set
+    /** The stairs whose card is open (RouteNotes.kt), null = none. */
+    private var note by mutableStateOf<RouteNote?>(null)
+    var openNote: RouteNote?
+        get() = note
+        set(v) { if (v != note) { note = v; onNoteChanged() } }
+    var onNoteChanged: () -> Unit = {}   // the map shows the open one large
     var status by mutableStateOf(DirectionsStatus.Idle); private set
     val stops = mutableStateListOf<Stop>()
     var addingStop by mutableStateOf(false); private set
@@ -394,6 +405,25 @@ object Directions {
         }.start()
     }
 
+    /** New departure times for the public transport rows on screen, every 30 s (DirectionsPanel; Apple's own limit in the reply, ttlSeconds). Nothing
+     * moves: a row only takes the times of the same way, the others stay as they are; a failed request changes nothing. */
+    internal fun refreshTransit() {
+        val old = routes.toList()
+        if (place == null || mode != TravelMode.Transit || status != DirectionsStatus.Ready || routesStale || departAtMs != 0L || old.isEmpty()) return
+        val g = gen; val snapshot = stops.toList(); val from = PlaceSearch.userProvider()
+        if (from == null && snapshot.any { it.placeId == null }) return
+        Thread {
+            val list = compute(from, snapshot, "TRANSIT").orEmpty()
+            main.post {
+                if (g != gen || routes.size != old.size) return@post
+                var changed = 0
+                old.forEachIndexed { i, o -> list.firstOrNull { o.transit?.sameWay(it.transit) == true && it.points == o.points }?.let { routes[i] = it; changed++ } }
+                DiagLog.post("dir transit refresh rows=${old.size} new times=$changed")
+                if (changed > 0) onRoutesChanged()
+            }
+        }.start()
+    }
+
     /** Apple's routes for the rows (worker thread: NativeCore.plannedRoutes blocks on the network). null = the request failed.
      * Contract: every stop has a point; a later departure counts for Drive and Transit only, like the Now pill. */
     private fun compute(from: Pair<Double, Double>?, stops: List<Stop>, api: String): List<RouteOption>? {
@@ -423,7 +453,8 @@ object Directions {
             routeToken = null, userPosition = from,
             steps = List(steps.length()) { k -> steps.getString(k) },
             traffic = com.iosmaps.core.nav.NavModel.trafficOf(r),
-            elevation = r.optJSONObject("climb")?.let { c -> c.getJSONArray("samples").let { s -> RouteElevation(List(s.length()) { s.getDouble(it) }, c.getDouble("up")) } },
+            elevation = r.optJSONObject("climb")?.let { c -> c.getJSONArray("samples").let { s -> RouteElevation(List(s.length()) { s.getDouble(it) }, c.getDouble("up"), c.optDouble("low", 0.0), c.optDouble("high", 0.0)) } },
+            notes = r.optJSONArray("notes")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { RouteNote(it.getDouble("lat"), it.getDouble("lng"), it.optInt("kind"), it.optString("title"), it.optString("text")) } } }.orEmpty(), warnings = r.optJSONArray("warnings")?.let { w -> List(w.length()) { i -> w.getJSONObject(i).let { RouteWarning(it.optString("title"), it.optString("details")) } } }.orEmpty(),
             arrivesAtMs = r.optLong("arrives") * 1000,
             hills = r.optString("hills"), transit = r.optJSONObject("transit")?.let { TransitRoute.of(it) },
         )
@@ -459,8 +490,16 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
     // Every piece that changes its size does so by itself, all in the same time (dirResize); the panel is as high as its pieces.
     var stepsOf by remember { mutableStateOf<RouteOption?>(null) }
     var advisoriesOf by remember { mutableStateOf<RouteOption?>(null) }
-    stepsOf?.let { r -> r.transit?.let { t -> TransitStepsSheet(t, presentation.stops.lastOrNull()?.name ?: place.name, place.address?.takeIf { presentation.stops.lastOrNull()?.placeId == place.id }) { stepsOf = null } } }
-    advisoriesOf?.transit?.let { t -> TransitAdvisoriesSheet(t.incidents) { advisoriesOf = null } }
+    stepsOf?.let { opened -> val r = presentation.routes.firstOrNull { it.transit?.sameWay(opened.transit) == true } ?: opened   // with its newest times
+        r.transit?.let { t -> TransitStepsSheet(t, presentation.stops.lastOrNull()?.name ?: place.name, place.address?.takeIf { presentation.stops.lastOrNull()?.placeId == place.id }) { stepsOf = null } } }
+    advisoriesOf?.let { r -> TransitAdvisoriesSheet(r.transit?.incidents ?: r.warnings.map { com.example.applemaps.map.TransitIncident(it.title, null, it.details.ifBlank { null }, null, null, emptyList()) }) { advisoriesOf = null } }
+    if (interactive) Directions.openNote?.let { RouteNoteSheet(it) { Directions.openNote = null } }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(presentation.mode, interactive, owner) {
+        if (interactive && presentation.mode == TravelMode.Transit) owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) { kotlinx.coroutines.delay(30_000); Directions.refreshTransit() }
+        }
+    }
     Column(modifier.then(if (interactive) Modifier else Modifier.clearAndSetSemantics {}).glass(RoundedCornerShape(ChromeGlass.panelCorner), fill = 0.97f) /* near-opaque: nothing behind shows through (user 2026-11-30) */.padding(horizontal = 16.dp, vertical = 14.dp)) {
         // directionsTitleRow — "Directions" large bold left, grey X circle right.
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -504,7 +543,7 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
             val stale = Directions.routesStale
             RouteSlots(presentation.routes, if (stale) Directions.routesMode else presentation.mode, stale) { i, r, mode, current ->
                 RouteRow(r, mode = mode, interactive = interactive && !stale && current, selected = i == presentation.selected, onSelect = { if (interactive) Directions.select(i) },
-                    onSteps = { stepsOf = r; DiagLog.post("dir steps route=$i") }, onAdvisories = { advisoriesOf = r; DiagLog.post("dir advisories n=${r.transit?.incidents?.size}") }, onGo = {
+                    onSteps = { stepsOf = r; DiagLog.post("dir steps route=$i") }, onAdvisories = { advisoriesOf = r; DiagLog.post("dir advisories n=${r.transit?.incidents?.size ?: r.warnings.size}") }, onGo = {
                     if (!interactive || Directions.place == null || Directions.mode != presentation.mode || Directions.routes.none { it === r }) return@RouteRow
                     // Purpose: GO hands off this row, not a freshly selected/default alternative.
                     // Contract: stale rows cannot launch; mode/token travel together. Unsupported modes stay
@@ -550,7 +589,7 @@ private fun RouteSlots(routes: List<RouteOption>, mode: TravelMode, stale: Boole
         last[0]?.let { shown ->
             androidx.compose.animation.AnimatedVisibility(open, enter = androidx.compose.animation.fadeIn(dirResize()) + androidx.compose.animation.expandVertically(dirResize()),
                 exit = androidx.compose.animation.fadeOut(dirResize()) + androidx.compose.animation.shrinkVertically(dirResize())) {
-                androidx.compose.animation.AnimatedContent(shown, contentKey = { System.identityHashCode(it.first) }, label = "routeRow",
+                androidx.compose.animation.AnimatedContent(shown, contentKey = { (r, _) -> r.transit?.let { t -> t.parts to r.points.size } ?: System.identityHashCode(r) } /* new times of the same way: no fade */, label = "routeRow",
                     transitionSpec = { androidx.compose.animation.ContentTransform(androidx.compose.animation.fadeIn(dirResize()), androidx.compose.animation.fadeOut(dirResize()),
                         sizeTransform = androidx.compose.animation.SizeTransform(clip = false) { _, _ -> dirResize() }) }) { (r, m) ->
                     androidx.compose.foundation.layout.Box(Modifier.padding(bottom = 8.dp).graphicsLayer { alpha = pale }) { row(i, r, m, r === route) }
@@ -753,7 +792,7 @@ private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit,
 private fun RouteRow(r: RouteOption, mode: TravelMode, interactive: Boolean, selected: Boolean, onSelect: () -> Unit, onSteps: () -> Unit, onAdvisories: () -> Unit, onGo: () -> Unit) {
     if (r.transit != null) TransitRouteCard(r, r.transit, selected, interactive, onSelect, onSteps, onAdvisories)
     else if (mode == TravelMode.Drive) CarRouteRow(r, selected, { if (interactive) onSelect() }, { if (interactive) onGo() })
-    else ModeRouteCard(r, selected, interactive, onSelect, onGo)
+    else ModeRouteCard(r, selected, interactive, onSelect, onAdvisories, onGo)
 }
 
 /**
