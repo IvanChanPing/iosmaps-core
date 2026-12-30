@@ -51,7 +51,11 @@ int main(int argc, char** argv) {
         for (const auto& s : t.at("steps")) {
             const auto say = s.at("text").get<std::string>();
             check(!say.empty() && say.find('{') == std::string::npos, "a step has words: " + say);
-            if (s.at("at") != 0) { board = true; check(s.at("stops").get<std::string>().find(" → ") != std::string::npos, "from and to"); }
+            if (s.at("at") != 0) {
+                board = true;
+                check(say == "Board the 4, 5, 6 or 6 Express train", "the trains by name");
+                check(s.at("stops") == "Grand Central–42 St → Brooklyn Bridge–City Hall", "from and to by the names of the stations");
+            }
             walk = walk || s.at("meters").get<double>() > 0;
         }
         check(board && walk, "a train and a walk in the list");

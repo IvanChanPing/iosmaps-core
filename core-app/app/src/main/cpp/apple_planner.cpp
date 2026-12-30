@@ -26,7 +26,9 @@ void addLine(Json& line, const Json& more) {
 
 // ---- public transport ----
 // Apple's sentence with its {tokens} filled in: "Board the {Line0} train" -> "Board the G train". Empty when one cannot be filled.
-std::string sentence(const Json& f) {
+// Two lines can carry the same sign (6 and 6 Express differ in its shape only): the later one then gets its name from [lines].
+std::string sentence(const Json& f, const Json& lines = kNone) {
+    std::vector<std::string> used;
     std::string s = text(at(at(f, "formatStrings"), std::int64_t(0)));
     for (const auto& a : all(at(f, "formatArguments"))) {
         const std::string token = text(at(a, "token"));
@@ -36,14 +38,17 @@ std::string sentence(const Json& f) {
         if (word.empty()) word = text(at(art, "accessibilityString"));
         if (word.empty()) word = text(at(a, "valString"));
         if (token.empty() || word.empty()) continue;
+        if (std::find(used.begin(), used.end(), word) != used.end())
+            for (const auto& l : all(lines)) if (at(at(l, "artwork"), "accessibilityString") == at(art, "accessibilityString") && at(l, "nameDisplayString").is_string()) word = text(at(l, "nameDisplayString"));
+        used.push_back(word);
         for (std::size_t p = s.find(token); p != std::string::npos; p = s.find(token, p + word.size())) s.replace(p, token.size(), word);
     }
     return s.find('{') == std::string::npos ? s : std::string();
 }
-std::string instruction(const Json& step, const char* part) {
+std::string instruction(const Json& step, const char* part, const Json& lines) {
     const Json& both = at(step, "instructions");
     for (const char* kind : {"transitListInstruction", "transitSignInstruction"}) {
-        const std::string s = sentence(at(at(at(both, kind), part), std::int64_t(0)));
+        const std::string s = sentence(at(at(at(both, kind), part), std::int64_t(0)), lines);
         if (!s.empty()) return s;
     }
     return {};
@@ -68,6 +73,11 @@ Json transit(const Json& route, const Json& data) {
         if (step.is_object()) way.push_back(&step);
     }
     const auto stop = [&](const Json& i) -> const Json& { return at(at(data, "stops"), index(i)); };
+    // A stop is one platform and may be called after its trains ("Downtown via Express"); its hall has the name of the station.
+    const auto station = [&](const Json& i) {
+        const std::string hall = text(at(at(at(data, "halls"), index(at(stop(i), "hallIndex"))), "nameDisplayString"));
+        return hall.empty() ? text(at(stop(i), "nameDisplayString")) : hall;
+    };
     const auto place = [&](const Json& i) {
         const Json& p = at(stop(i), "latLng");
         return at(p, "lat").is_number() && at(p, "lng").is_number() ? Json::array({Json::array({at(p, "lat"), at(p, "lng")})}) : Json::array();
@@ -93,15 +103,15 @@ Json transit(const Json& route, const Json& data) {
             }
             const Json& first = at(at(at(at(s, "vehicleInfos"), std::int64_t(0)), "departureTime"), "absTime");
             if (first.is_number()) time = first;
-            std::string say = instruction(s, "commandFormatteds"), between = text(at(stop(at(s, "startingStopIndex")), "nameDisplayString"));
+            std::string say = instruction(s, "commandFormatteds", at(data, "lines")), between = station(at(s, "startingStopIndex"));
             for (std::size_t k = n + 1; k < way.size(); ++k) if (isA(*way[k], "ALIGHT")) {
-                const std::string off = text(at(stop(at(*way[k], "endingStopIndex")), "nameDisplayString"));
+                const std::string off = station(at(*way[k], "endingStopIndex"));
                 if (!off.empty()) between += (between.empty() ? "" : " → ") + off;
                 break;
             }
             steps.push_back({{"text", say.empty() ? on : say}, {"stops", between}, {"meters", 0}, {"at", time.is_number() ? number(time) + kAppleEpoch : 0}});
         } else if (isA(s, "WALK") || isA(s, "LEAVE_STOP")) {
-            const std::string say = instruction(s, isA(s, "WALK") ? "commandFormatteds" : "detailFormatteds");
+            const std::string say = instruction(s, isA(s, "WALK") ? "commandFormatteds" : "detailFormatteds", at(data, "lines"));
             if (!say.empty()) steps.push_back({{"text", say}, {"stops", ""}, {"meters", number(at(s, "distanceInMeters"))}, {"at", 0}});
         }
     }
