@@ -74,7 +74,6 @@ internal fun ModeRouteCard(route: RouteOption, selected: Boolean, interactive: B
         }
         Unfold(expanded) {
             Column(Modifier.padding(top = 10.dp)) {
-                if (route.stairs > 0) BasicText(if (route.stairs == 1) "Stairs in 1 place" else "Stairs in ${route.stairs} places", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = foreground))
                 if (route.steps.isEmpty()) BasicText("Route details unavailable", style = TextStyle(fontSize = 15.sp, color = secondary))
                 route.steps.forEach { BasicText(it, Modifier.padding(top = 8.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = foreground)) }
             }

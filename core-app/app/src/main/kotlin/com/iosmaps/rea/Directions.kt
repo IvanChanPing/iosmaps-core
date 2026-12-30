@@ -114,7 +114,7 @@ data class RouteWarning(val title: String, val details: String)
 data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<String> = emptyList(), val traffic: IntArray? = null,
     val elevation: RouteElevation? = null, /* walk and cycle: Apple's climb profile */ val arrivesAtMs: Long = 0L /* transit: Apple's arrival, 0 = now + seconds */,
     val hills: String = "" /* walk and cycle: Apple's words for the climb, when it sends any */, val transit: TransitRoute? = null,
-    val stairs: Int = 0, val warnings: List<RouteWarning> = emptyList()) {
+    val notes: List<RouteNote> = emptyList() /* stairs on the way, RouteNotes.kt */, val warnings: List<RouteWarning> = emptyList()) {
     // Purpose/Invocation: compute constructs alternatives on fetch's worker before main publication.
     // Contract: immutable value geometry and cumulative distances; no native map/View access off main.
     // Verification: constructor/caller review and PSI; perf: geometry preparation span on next phone use.
@@ -448,7 +448,7 @@ object Directions {
             steps = List(steps.length()) { k -> steps.getString(k) },
             traffic = com.iosmaps.core.nav.NavModel.trafficOf(r),
             elevation = r.optJSONObject("climb")?.let { c -> c.getJSONArray("samples").let { s -> RouteElevation(List(s.length()) { s.getDouble(it) }, c.getDouble("up"), c.optDouble("low", 0.0), c.optDouble("high", 0.0)) } },
-            stairs = r.optInt("stairs"), warnings = r.optJSONArray("warnings")?.let { w -> List(w.length()) { i -> w.getJSONObject(i).let { RouteWarning(it.optString("title"), it.optString("details")) } } }.orEmpty(),
+            notes = r.optJSONArray("notes")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { RouteNote(it.getDouble("lat"), it.getDouble("lng"), it.optInt("kind"), it.optString("title"), it.optString("text")) } } }.orEmpty(), warnings = r.optJSONArray("warnings")?.let { w -> List(w.length()) { i -> w.getJSONObject(i).let { RouteWarning(it.optString("title"), it.optString("details")) } } }.orEmpty(),
             arrivesAtMs = r.optLong("arrives") * 1000,
             hills = r.optString("hills"), transit = r.optJSONObject("transit")?.let { TransitRoute.of(it) },
         )
