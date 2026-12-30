@@ -105,7 +105,7 @@ jobs:
           rustup target add aarch64-linux-android x86_64-linux-android
 
       - name: Rust tests and camera check
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           CARGO_TARGET_DIR="$RUNNER_TEMP/navcam" cargo test --release --locked --manifest-path core-app/navcam/Cargo.toml

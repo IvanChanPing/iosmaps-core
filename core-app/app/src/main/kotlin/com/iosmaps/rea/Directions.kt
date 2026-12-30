@@ -388,6 +388,7 @@ object Directions {
                 DiagLog.post("dir routes mode=$api n=${list?.size}")
                 onRoutesChanged()
             }
+        }.start()
     }
 
     /** Apple's routes for the rows (worker thread: NativeCore.plannedRoutes blocks on the network). null = the request failed.
@@ -720,8 +721,8 @@ private fun RouteRow(r: RouteOption, mode: TravelMode, interactive: Boolean, sel
  * Now / Avoid pills — ported from applemaps-consumer-nav ui/DirectionsSheet.kt (NowPill, AvoidPill, AvoidRow, MenuPill;
  * user 2026-12-01 "copied from consumer map on GitHub"), restyled to the iOS 26 screenshot: filled grey capsule (dirGroup),
  * 17 sp label + small down chevron. Dialog pop = consumer AppleEasing.Overshoot cubic (y>1, tween, no physics).
- * Now: Material3 time picker, Leave Now / Set -> Directions.setDeparture (Routes API departureTime, Drive + Transit).
- * Avoid: Tolls / Highways switches -> Directions.setAvoid (Routes API routeModifiers, Drive only; GO passes them to the
+ * Now: Material3 time picker, Leave Now / Set -> Directions.setDeparture (Drive + Transit).
+ * Avoid: Tolls / Highways switches -> Directions.setAvoid (Drive only; GO passes them to the
  * Nav SDK fallback RoutingOptions). Verification: compile + source review; on-device look UNVERIFIED.
  */
 private val pillOvershoot = androidx.compose.animation.core.CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.3f)

@@ -368,9 +368,6 @@ object PlaceSearch {
 
     private var appCtx: Context? = null // for RecentSearches (remember latest search, user 2026-11-29)
 
-    /** Same Google key, used by Directions (Routes API computeRoutes). */
-    fun apiKeyForRoutes(): String = apiKey
-
     fun init(context: Context) {
         appCtx = context.applicationContext
         apiKey = try {
