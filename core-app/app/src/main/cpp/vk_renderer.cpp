@@ -1545,9 +1545,12 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
                 ap.radii[0] = skyNow.outerRadius; ap.radii[1] = skyNow.horizonDistance;
                 ap.radii[2] = night; ap.radii[3] = skyNow.colorMidPoint;
                 colorOf(skyHorizonArgb_, ap.horizon); colorOf(skyMidArgb_, ap.mid);
-                const auto inRing = [&](int row) { const float* m = skyNow.ringFromWorld + 3 * row; return float(m[0] * sun[0] + m[1] * sun[1] + m[2] * sun[2]); };
-                ap.horizon[3] = inRing(0); ap.mid[3] = inRing(1);
-                std::copy(push.rotation, push.rotation + 4, ap.rotation);
+                const globe::RingLight ring = globe::ringLight(skyNow, camera_.cx, camera_.cy, globeView_.centreZoomIos, night, satelliteOn_ ? sun : nullptr);
+                ap.horizon[3] = ring.x; ap.mid[3] = ring.y; ap.light[0] = ring.base; ap.light[1] = ring.gain;
+                for (int col = 0; col < 4; ++col) {   // the surface pre-rotation goes into the matrix, the push block is full
+                    const float x = ap.mvp[4*col], y = ap.mvp[4*col+1];
+                    ap.mvp[4*col] = push.rotation[0]*x + push.rotation[1]*y; ap.mvp[4*col+1] = push.rotation[2]*x + push.rotation[3]*y;
+                }
                 vkCmdSetScissor(f.cmd, 0, 1, &full);
                 vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyAtmoPipe_);
                 vkCmdPushConstants(f.cmd, skyLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof ap, &ap);
