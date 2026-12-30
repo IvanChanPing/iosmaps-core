@@ -225,7 +225,7 @@ internal fun CloseX(onClose: () -> Unit) {
 
 /** transitLineSheet — the iOS line card for one direction (see file header). */
 @Composable
-internal fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDirection, station: Pair<Double, Double>, onDismiss: () -> Unit) {
+internal fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDirection, station: Pair<Double, Double>, fullHeight: Boolean = false /* true over another page */, onDismiss: () -> Unit) {
     val now = rememberNow()
     // Selected departure: the tapped chip, else the next one leaving (iOS). Its live train shows on the map (LiveTrain).
     val deps = upcoming(d, now)
@@ -236,7 +236,7 @@ internal fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDire
     DisposableEffect(d.lineMuid) { MapLine.sheet(d.lineMuid); onDispose { MapLine.sheet(null) } }   // Transit map: this line in colour, the others grey
     var showAdvisories by remember { mutableStateOf(false) }
     val incidents = t.incidents.filter { d.lineMuid in it.lineMuids }.ifEmpty { t.incidents.filter { it.lineMuids.isEmpty() } }
-    TransitSheet(fullHeight = false, onDismiss = onDismiss) { close ->
+    TransitSheet(fullHeight, onDismiss) { close ->
         // lineSheetHeader — big badge, "6 Train" bold, direction underneath, X at right
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp), verticalAlignment = Alignment.Top) {
             TransitBadge(d.shield ?: g.shield, 40f)
