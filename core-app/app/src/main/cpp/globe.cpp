@@ -423,6 +423,20 @@ void dayLight(double cx, double cy, double out[3]) {
     std::copy(l.begin(), l.end(), out);
 }
 
+RingLight ringLight(const Sky& s, double cx, double cy, double iosZoom, double night, const double* sun) {
+    const auto linear = [](double byte) { return std::pow((byte/255+0.055)/1.055, 2.4); };
+    // scene style Lighting-Base with GroundMode 1 (also in satellite): key 16 light 219, key 15 ambient 204 below zoom 3, 187 from there.
+    const double direct = linear(219), ambient = linear(std::max(1.0, iosZoom) < 3 ? 204 : 187), k = s.starFade;
+    double fixed[3]; dayLight(cx, cy, fixed);
+    const V l = read3(sun ? sun : fixed);
+    const double lat = latitude(1-std::clamp(cy, 0.0, 1.0)), lon = longitude(cx);
+    const V up = {std::cos(lat)*std::cos(lon), std::cos(lat)*std::sin(lon), std::sin(lat)};
+    // The light goes out while the sun is 0.2 to 0.1 radians above the horizon of the map centre; the fixed light stands at 65 degrees.
+    const double strength = 10*std::clamp(std::asin(std::clamp(dot(up, l), -1.0, 1.0))-0.1, 0.0, 0.1);
+    const auto inRing = [&](int row) { return float(s.ringFromWorld[3*row]*l[0]+s.ringFromWorld[3*row+1]*l[1]+s.ringFromWorld[3*row+2]*l[2]); };
+    return {inRing(0), inRing(1), float(1-k+k*ambient*(1-night)), float(k*direct*strength)};
+}
+
 void lightInTile(const TileKey& tile, const double lightEcef[3], float out[3]) {
     const Frame f(tile, 0);
     for (int k = 0; k < 3; ++k) out[k] = float(dot(read3(lightEcef), f.axes[k]));
