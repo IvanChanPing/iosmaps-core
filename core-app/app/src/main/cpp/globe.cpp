@@ -321,8 +321,11 @@ Sky sky(const View& v) {
                              2*X*Z+2*Y*W, 2*Y*Z-2*X*W, 1-2*X*X-2*Y*Y};
         for (int col = 0; col < 3; ++col) for (int row = 0; row < 3; ++row) rot[4*col+row] = m[3*col+row];
     }
-    // iOS turns the light with the camera only (matrix +0xc58 in GlobeSkyRenderLayer::layout), not with the ring's own rotation above.
-    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) s.ringFromWorld[3*i+j] = float(v.view[4*j+i]);
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {   // transpose(rot) * view, both rotations
+        double sum = 0;
+        for (int k = 0; k < 3; ++k) sum += rot[4*i+k] * v.view[4*j+k];
+        s.ringFromWorld[3*i+j] = float(sum);
+    }
     rot[12] = v.view[12]; rot[13] = v.view[13]; rot[14] = v.view[14];   // Translate(V.col3): Earth centre in view space
     double out[16];
     mul4(v.proj, rot, out);
@@ -418,20 +421,6 @@ void dayLight(double cx, double cy, double out[3]) {
     const V up = {std::cos(lat)*std::cos(lon), std::cos(lat)*std::sin(lon), std::sin(lat)};
     const V l = east*-0.36599815 + north*-0.21130913 + up*0.90630779;
     std::copy(l.begin(), l.end(), out);
-}
-
-RingLight ringLight(const Sky& s, double cx, double cy, double iosZoom, double night, const double* sun) {
-    const auto linear = [](double byte) { return std::pow((byte/255+0.055)/1.055, 2.4); };
-    // scene style Lighting-Base with GroundMode 1 (also in satellite): key 16 light 219, key 15 ambient 204 below zoom 3, 187 from there.
-    const double direct = linear(219), ambient = linear(std::max(1.0, iosZoom) < 3 ? 204 : 187), k = s.starFade;
-    double fixed[3]; dayLight(cx, cy, fixed);
-    const V l = read3(sun ? sun : fixed);
-    const double lat = latitude(1-std::clamp(cy, 0.0, 1.0)), lon = longitude(cx);
-    const V up = {std::cos(lat)*std::cos(lon), std::cos(lat)*std::sin(lon), std::sin(lat)};
-    // The light goes out while the sun is 0.2 to 0.1 radians above the horizon of the map centre; the fixed light stands at 65 degrees.
-    const double strength = 10*std::clamp(std::asin(std::clamp(dot(up, l), -1.0, 1.0))-0.1, 0.0, 0.1);
-    const auto inRing = [&](int row) { return float(s.ringFromWorld[3*row]*l[0]+s.ringFromWorld[3*row+1]*l[1]+s.ringFromWorld[3*row+2]*l[2]); };
-    return {inRing(0), inRing(1), float(1-k+k*ambient*(1-night)), float(k*direct*strength)};
 }
 
 void lightInTile(const TileKey& tile, const double lightEcef[3], float out[3]) {
