@@ -74,14 +74,16 @@ std::string plain(const Json& f) {   // only the words
     return s;
 }
 // The next departures: {times (Unix seconds), words ["Train departs in {CountdownList}", "Train departs now, {CountdownList}", "Train departs now"] (or only the
-// first and the last), live (Apple knows where the train is)}. null = no countdown: a line that runs seldom has a sentence with a time of day instead.
+// first and the last), live (Apple knows where the train is), late}. null = no countdown: a line that runs seldom has a sentence with a time of day instead.
 Json departures(const Json& f) {
     for (const auto& a : all(at(f, "formatArguments"))) {
         const Json& c = at(a, "countdownData");
         if (!c.is_object()) continue;
         Json times = Json::array();
         for (const auto& t : all(at(c, "timestampValues"))) if (t.is_number()) times.push_back(number(t) + kAppleEpoch);
-        return {{"times", times}, {"words", all(at(c, "alternateFormatStrings"))}, {"live", !text(at(at(f, "metaData"), "realtimeStatus")).empty()}};
+        const std::string status = text(at(at(f, "metaData"), "realtimeStatus"));
+        const bool late = status == "REALTIME_STATUS_DELAYED";
+        return {{"times", times}, {"words", all(at(c, "alternateFormatStrings"))}, {"live", late || status == "REALTIME_STATUS_ON_TIME" || status == "REALTIME_STATUS_EARLY"}, {"late", late}};
     }
     return nullptr;
 }
