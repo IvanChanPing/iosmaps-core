@@ -1499,7 +1499,7 @@ VkRenderer::Result VkRenderer::drawTiles(const std::vector<DrawItem>& items, int
     // Satellite from far away: the real sun and how much of the night side shows (navcam/src/sun.rs).
     double sun[3]{};
     const float night = satelliteOn_ && globeOn_ ? float(satellite_night_strength(globeAltitude())) : 0.f;
-    if (night > 0) satellite_sun_direction(std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(), sun);
+    if (satelliteOn_ && globeOn_) satellite_sun_direction(std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(), sun);
     if ((night > 0) != nightShown_) {
         nightShown_ = night > 0;
         diag::log("satellite night %s altitude=%.0f km sun above %.1f N %.1f E", nightShown_ ? "on" : "off", globeAltitude() / 1000,
