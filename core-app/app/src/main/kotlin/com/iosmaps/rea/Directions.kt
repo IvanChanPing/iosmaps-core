@@ -104,12 +104,13 @@ enum class TravelMode(val api: String?, val icon: Int, val label: String) {
     Ride(null, R.drawable.sf_figure_wave, "Ride"),
 }
 
+/** A warning about a walk or a ride. */
+data class RouteWarning(val title: String, val details: String)
+
 /** Purpose: carry each alternative's opaque Drive token with its displayed geometry.
  * Invocation: Routes parsing, route row GO. Contract: token stays in memory/NavigationRequest, never diagnostics;
  * userPosition is the request's coordinate snapshot for any reordered Your Location stop, not a new fix.
  * Absent tokens do not imply exact route parity. Verification: SDK8.1 signatures; runtime pending. */
-/** A warning about a walk or a ride. */
-data class RouteWarning(val title: String, val details: String)
 data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<String> = emptyList(), val traffic: IntArray? = null,
     val elevation: RouteElevation? = null, /* walk and cycle: Apple's climb profile */ val arrivesAtMs: Long = 0L /* transit: Apple's arrival, 0 = now + seconds */,
     val hills: String = "" /* walk and cycle: Apple's words for the climb, when it sends any */, val transit: TransitRoute? = null,
@@ -483,7 +484,8 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
     // Every piece that changes its size does so by itself, all in the same time (dirResize); the panel is as high as its pieces.
     var stepsOf by remember { mutableStateOf<RouteOption?>(null) }
     var advisoriesOf by remember { mutableStateOf<RouteOption?>(null) }
-    stepsOf?.let { r -> r.transit?.let { t -> TransitStepsSheet(t, presentation.stops.lastOrNull()?.name ?: place.name, place.address?.takeIf { presentation.stops.lastOrNull()?.placeId == place.id }) { stepsOf = null } } }
+    stepsOf?.let { opened -> val r = presentation.routes.firstOrNull { it.transit?.sameWay(opened.transit) == true } ?: opened   // with its newest times
+        r.transit?.let { t -> TransitStepsSheet(t, presentation.stops.lastOrNull()?.name ?: place.name, place.address?.takeIf { presentation.stops.lastOrNull()?.placeId == place.id }) { stepsOf = null } } }
     advisoriesOf?.let { r -> TransitAdvisoriesSheet(r.transit?.incidents ?: r.warnings.map { com.example.applemaps.map.TransitIncident(it.title, null, it.details.ifBlank { null }, null, null, emptyList()) }) { advisoriesOf = null } }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(presentation.mode, interactive, owner) {

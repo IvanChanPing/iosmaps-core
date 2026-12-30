@@ -4,7 +4,7 @@ Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/nativ
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
 ## 2026-12-30
-- 2026-12-30 16:00 — Public transport in Directions looks like the iPhone: time, next trains with live times, arrival and price, a row of signs of what to take, and the warnings. "Steps" opens the way on its own page. The map shows the ride in the colour of its line with its stations, and walks as dashes. "Prefer" chooses bus, subway, rail or ferry. When you change the way to travel, the white pill bounces softly and the rows change smoothly.
+- 2026-12-30 16:00 — Public transport in Directions looks like the iPhone: time, next trains with live times, arrival and price, a row of signs of what to take, and the warnings. "Steps" opens the way on its own page. The map shows the ride in the colour of its line with its stations, and walks as dashes. The Steps page has the real logo of the operator (MTA, PATH, NJ Transit and all others), the change between two trains, the track and how often a train runs. Times refresh by themselves every 30 seconds. Entrances and exits are on the map. Walks show warnings and stairs, and their height graph is flat when the way is flat. "Prefer" chooses bus, subway, rail or ferry. When you change the way to travel, the white pill bounces softly and the rows change smoothly.
 - 2026-12-30 14:15 — Directions now gets everything from Apple. Public transport routes work, with the lines, stations and departure times. So do leaving later and routes with stops on the way, and GO drives past those stops. The climb of a walk or a bike ride comes from Apple too, and you can leave out ferries.
 
 ## 2026-12-28
