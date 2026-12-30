@@ -896,6 +896,9 @@ abstract class ReaActivity : ComponentActivity() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         com.iosmaps.core.nav.NavTrip.start(this, request.lat, request.lon, request.name, stepsOnly = stepsOnly, preferRoute = request.routeIndex, transport = transport,
             avoidTolls = request.avoidTolls, avoidHighways = request.avoidHighways)
+        // The planner's stops (the last one is the destination). addStop puts a stop first, so they go in from the back.
+        for (i in request.stopLats.size - 2 downTo 0)
+            if (request.stopLats[i].isFinite() && request.stopLons[i].isFinite()) com.iosmaps.core.nav.NavTrip.addStop(request.stopLats[i], request.stopLons[i], request.stopNames[i])
     }
 
     private fun hasLocationPermission() =

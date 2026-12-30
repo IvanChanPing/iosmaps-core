@@ -1,0 +1,85 @@
+// planner_check.cpp — the route planner's rows from three real replies of Apple's directions server (fixtures/planner, asked 2026-12-30:
+// Grand Central to the Brooklyn Bridge by train, Coit Tower to the Ferry Building on foot, the first by car with a stop at Madison Square),
+// and the request fields for a later departure and unwanted kinds of transport. Expected numbers are Apple's own, read from the replies.
+// Usage: planner_check <directions_schema.json> <fixtures/planner>. Exit 0 = all passed.
+#include "apple_directions.hpp"
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+
+using namespace iosmaps::core::directions;
+static std::string schemaPath;
+std::string_view iosmaps::core::directions::schemaText() {
+    static const std::string text = [] { std::ifstream f(schemaPath, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); }();
+    return text;
+}
+static int failed = 0;
+static void check(bool ok, const std::string& what) { if (!ok) { ++failed; std::cout << "FAIL " << what << "\n"; } }
+static double length(const Json& line) {
+    double m = 0;
+    for (std::size_t i = 1; i < line.size(); ++i) {
+        const double lat = line[i][0].get<double>(), dy = (lat - line[i - 1][0].get<double>()) * 111194.93;
+        const double dx = (line[i][1].get<double>() - line[i - 1][1].get<double>()) * 111194.93 * std::cos(lat * 0.017453292519943295);
+        m += std::hypot(dx, dy);
+    }
+    return m;
+}
+static Json attributes(const Request& r) {
+    const auto b = envelope(r, false);
+    std::size_t at = 2;
+    for (int i = 0; i < 3; ++i) at += 2 + ((std::size_t(b[at]) << 8) | b[at + 1]);
+    at += 8;
+    return decode("geo.DirectionsRequest", b.data() + at, b.size() - at).at("routeAttributes");
+}
+
+int main(int argc, char** argv) {
+    if (argc < 3) return 2;
+    schemaPath = argv[1];
+    const auto read = [&](const char* name) { std::ifstream f(std::string(argv[2]) + "/" + name, std::ios::binary); return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(f), {}); };
+    try {
+        const Json train = plannedFromResponse(read("transit.bin")).at("routes");
+        check(train.size() == 1, "one train route");
+        const Json& t = train.at(0);
+        std::cout << t.at("steps").dump(1) << "\n" << t.at("name") << " " << length(t.at("polyline")) << " m\n";
+        check(t.at("expectedTime") == 1640, "train seconds");
+        check(t.at("distanceMeters") == 799 + 353 + 397 + 672 + 524 + 654 + 385 + 460 + 734 + 76 + 1030, "train metres");
+        check(std::abs(length(t.at("polyline")) - t.at("distanceMeters").get<double>()) < 200, "the line is as long as the trip");
+        check(t.at("arrives").get<double>() > 1798500000, "arrival is a Unix time");
+        bool board = false, walk = false;
+        for (const auto& s : t.at("steps")) {
+            const auto say = s.at("text").get<std::string>();
+            check(!say.empty() && say.find('{') == std::string::npos, "a step has words: " + say);
+            if (s.at("at") != 0) { board = true; check(s.at("stops").get<std::string>().find(" → ") != std::string::npos, "from and to"); }
+            walk = walk || s.at("meters").get<double>() > 0;
+        }
+        check(board && walk, "a train and a walk in the list");
+
+        const Json foot = plannedFromResponse(read("walk.bin")).at("routes");
+        check(foot.size() == 1 && foot[0].at("distanceMeters") == 1649 && foot[0].at("expectedTime") == 1489, "walk time and distance");
+        const Json& c = foot[0].at("climb");
+        check(c.at("samples").size() == 48 && c.at("up") == 4.05 && c.at("down") == 87.24, "climb");
+        check(c.at("samples").front() == 85.88 && std::abs(c.at("samples").back().get<double>() - 2.69) < 1e-9, "climb from start to end");
+        check(!foot[0].at("steps").empty() && foot[0].at("elevationCm").size() == foot[0].at("polyline").size(), "walk steps and heights");
+
+        const Json car = plannedFromResponse(read("stops.bin")).at("routes");
+        check(car.size() == 1 && car[0].at("distanceMeters") == 2107 + 7554 && car[0].at("expectedTime") == 475 + 819, "both stretches of a trip with a stop");
+        check(car[0].at("trafficColorOffsets") == Json::array({0, 2107}), "traffic goes on after the stop");
+        check(std::abs(length(car[0].at("polyline")) - 9661) < 150, "line through the stop");
+    } catch (const std::exception& e) { check(false, e.what()); }
+
+    Request r; r.fromLat = 40.7527; r.fromLng = -73.9772; r.toLat = 40.7061; r.toLng = -73.9969; r.mode = "transit";
+    check(!attributes(r).contains("timepoint") && !attributes(r).contains("transitOptions"), "leaving now asks as before");
+    r.departAt = 1800000000; r.now = 1799990000; r.avoidedTransit = {4, 5};
+    const Json a = attributes(r);
+    check(a.at("timepoint").at("time") == 1800000000 - 978307200 && a.at("timepoint").at("currentUserTime") == 1799990000 - 978307200, "later departure");
+    check(a.at("transitOptions").at("avoidedModes") == Json::array({"TRANSIT_OPTIONS_AVOIDED_MODES_AVOID_BUS", "TRANSIT_OPTIONS_AVOIDED_MODES_AVOID_FERRY"}), "no bus, no ferry");
+    const auto good = read("transit.bin");
+    for (std::size_t n = 0; n < good.size(); n += 97) {   // damaged replies: an error or fewer rows, never a crash
+        auto bad = good; bad[std::max<std::size_t>(n, 10)] ^= 0x15;
+        try { plannedFromResponse(bad); } catch (const std::exception&) {}
+    }
+    std::cout << (failed ? "planner_check FAILED\n" : "planner_check passed\n");
+    return failed ? 1 : 0;
+}

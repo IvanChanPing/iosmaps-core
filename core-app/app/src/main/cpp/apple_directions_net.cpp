@@ -82,6 +82,16 @@ Json directions(const Request& request) {
     return result;
 }
 
+Json plan(const Request& request) {
+    Request configured = request;
+    configured.pedestrianAvoids = ui_route_avoids(request.mode == "walk" ? 2 : request.mode == "cycle" ? 3 : 0);
+    Json result = plannedFromResponse(fetch(envelope(configured, false)));
+    diag::log("directions plan %s stops=%zu later=%d routes=%zu", request.mode.c_str(), request.stops.size(), request.departAt > 0 ? 1 : 0, result["routes"].size());
+    heights(result);
+    for (auto& r : result["routes"]) r.erase("elevationCm");   // the map has them now
+    return result;
+}
+
 Json tripUpdate(const Json& ask) {
     Json result = tripUpdateFromResponse(fetch(tripUpdateEnvelope(ask)), ask);
     diag::log("directions trip update status=%d steps=%zu alerts=%zu routes=%zu", result["status"].get<int>(), result["steps"].size(), result["alerts"].size(), result["routes"].size());

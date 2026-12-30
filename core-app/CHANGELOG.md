@@ -3,6 +3,9 @@
 Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/native-map-build2-vulkan. Task journal:
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
+## 2026-12-30
+- 2026-12-30 14:15 — Directions now gets everything from Apple. Public transport routes work, with the lines, stations and departure times. So do leaving later and routes with stops on the way, and GO drives past those stops. The climb of a walk or a bike ride comes from Apple too, and you can leave out ferries.
+
 ## 2026-12-28
 - 2026-12-28 19:05 — The own icon and name of a place are now hidden under its pin also when the map has no id for them. The heading "Suggested Places" on the search page shows again; it was hidden behind the first photo.
 - 2026-12-28 17:49 — The X of the search now drops the sheet to half, as on the iPhone. Delis, steakhouses and the like get the fork picture.
