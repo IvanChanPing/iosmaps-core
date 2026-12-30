@@ -19,6 +19,10 @@ section, because each section stands on its own and every number is written next
 
 ## Contents
 
+**Start here**
+
+- [Use the ready-made engine](#use-the-ready-made-engine)
+
 **Basics**
 1. [The whole thing in one page](#1-the-whole-thing-in-one-page)
 2. [What you have to bring yourself](#2-what-you-have-to-bring-yourself)
@@ -72,6 +76,66 @@ section, because each section stands on its own and every number is written next
 
 ---
 
+## Use the ready-made engine
+
+You do not have to write a map engine. This repository contains one: it downloads the tiles, reads them, draws them, handles touch, and also does directions and
+trip tracking. The rest of this guide explains how it works, for changing it or for writing your own.
+
+It is not a separate package. It is these folders. **Copy all of them and keep them in the same places relative to each other**, because the build file looks for
+them there.
+
+| Copy this | What it is |
+|---|---|
+| `core-app/app/src/main/cpp/` | **The engine**, in C++, with its shaders and its build file `CMakeLists.txt` |
+| `core-app/navcam/` | The Rust part: traffic, transit, indoor, offline, trip camera. The build file compiles it by itself |
+| `renderer-core/` | Readers for buildings, detailed streets and 3D models |
+| `core-app/app/src/main/assets/` | Fonts, icons, road signs, transit signs and certificates, about 23 MB. Leave out `flyover/` if you do not need its sample |
+
+For Android, also these Kotlin files. They connect the engine to the phone. They are in `core-app/app/src/main/kotlin/com/iosmaps/core/`:
+
+| File | What it does |
+|---|---|
+| `NativeCore.kt` | **The list of all commands.** Keep its package name `com.iosmaps.core`, or the engine cannot be found |
+| `MapSurface.kt` | The view that shows the map |
+| `MapTextPlatform.kt`, `PlatformGlyphs.kt`, `LabelAppearanceBook.kt`, `SfProTracking.kt`, `SourceLineBreaks.kt` | Text |
+| `CoreArtwork.kt`, `CoreShields.kt` | Icons and road signs |
+| `FlyoverLoader.kt`, with `com/iosmaps/rea/flyover/` from both the `kotlin` and the `java` folder | Flyover only |
+
+**To build it** you need the Android NDK, CMake, and Rust with the targets `aarch64-linux-android` and `x86_64-linux-android`. The build downloads three libraries by
+itself: BoringSSL, curl and a JSON reader. Versions are in `core-app/app/build.gradle.kts` and `CMakeLists.txt`. The full recipe that is used for every release is
+`.github/workflows/build.yml`.
+
+**What you tell it.** The commands in C++ are in `core.hpp`:
+
+| Command | Effect |
+|---|---|
+| `start`, `surface`, `surfaceGone`, `setResumed` | Start, give it a screen, take it away, pause |
+| `touch`, `fling`, `flyTo` | Move the map |
+| `setSatellite`, `setTraffic`, `setTransit`, `setBuildings3d`, `setIndoor`, `setHiking` | Layers on and off |
+| `placeAt`, `incidentAt`, `transitLinesAt` | What is under a tap |
+| `project`, `unproject` | From a place to a spot on the screen, and back |
+| `setUserLocation`, `setUserHeading` | The location dot |
+| `markImage` and the commands after it | Your pins and lines |
+
+**What stays your work:** the screens, search field, place cards, voice, GPS, permissions and notifications. This app's versions of them are in the other Kotlin files
+and can be used as an example.
+
+**On something other than Android:** most of the engine does not know what it runs on. These files use Android and need your own version:
+
+| File | Uses Android for |
+|---|---|
+| `core_jni.cpp` | The connection to Kotlin. Replace it with calls to `core.hpp` |
+| `core.cpp`, `core.hpp` | Reading assets, screen settings, phone temperature |
+| `vk_renderer.cpp`, `vk_renderer.hpp` | The window to draw in |
+| `text_engine.cpp`, `text_engine.hpp` | Shaping text and drawing letters, through the Kotlin text files. **The largest piece of work** |
+| `satellite.cpp` | Unpacking JPEG |
+| `screen_ticks.cpp` | The rhythm of the display |
+| `diag.cpp` | Logs |
+
+- iPhone and Mac need a layer that turns Vulkan into Metal, such as MoltenVK.
+- The build file also needs a Rust target for your system.
+- In a web page the readers and the rules can be reused, but the drawing part has to be written for WebGPU or WebGL.
+
 ## 1. The whole thing in one page
 
 The map is not a picture from a server. Apple sends **shapes and numbers**, and the app draws them on the graphics chip.
@@ -111,7 +175,7 @@ Apple's servers supply the map data. These parts are yours:
 
 | You need | Why | What this app uses |
 |---|---|---|
-| A drawing engine | Nothing ready-made reads these tiles | C++ with Vulkan. Metal, WebGPU or OpenGL can do the same work |
+| A drawing engine | Reads the tiles and draws them | **The engine in this repository.** See [Use the ready-made engine](#use-the-ready-made-engine). To write your own: Vulkan, Metal, WebGPU or OpenGL all work |
 | **A navigation voice** | Apple sends the sentences as **text only**. There is no audio | Any text-to-speech. See [Voice](#29-voice) |
 | Position and compass | GPS, speed, direction of travel, compass direction | Android's location service |
 | Fonts | The look depends on Apple's San Francisco font with its width and size settings | A font file you have the right to use. Another font works but needs its own spacing |
@@ -121,8 +185,8 @@ Apple's servers supply the map data. These parts are yours:
 | Picture decoders | Photos and textures come in several formats | JPEG, PNG, HEIC/HEVC (Flyover, Look Around) and ASTC textures |
 | Background running | A trip must go on with the screen off | On Android a foreground service of the type "location" with a notification |
 | Weather | Not in the map data | Open-Meteo |
-| Height profile for walking and cycling | Drawn in the route card | OpenTopoData |
-| Public transport routes, planned departures, stops chosen in the route planner | This app does not use Apple's answer for these | Google Routes API, which **needs your own key** |
+| Height profile for walking and cycling | Drawn in the route card | OpenTopoData. **You do not need it:** Apple sends a profile with the route. See [Directions](#27-directions) |
+| Public transport routes, planned departures, stops chosen in the route planner | Part of the route planner | Google Routes API, with a key of your own. **You do not need it:** Apple answers all three. See [Directions](#27-directions) |
 
 **You do not need your own map server.** The phone talks to Apple directly.
 
@@ -1041,7 +1105,10 @@ Everything goes to `directions.arpc`, with the same envelope as search. What is 
 **The request**
 
 - List of points: start, stops, end. Each needs its type set, or the answer is "invalid request".
-- Way of travel: 0 car, 1 public transport, 2 walking, 3 cycling.
+- Way of travel: 0 car, 1 public transport, 2 walking, 3 cycling. **Public transport comes back in another part of the answer**, see below.
+- Leaving later: put a time in the route attributes (field 11: 1 = seconds since 1 January 2001, 2 = 0 for "leave at" or 1 for "arrive by", 4 = the time now).
+  Travel times then fit the traffic of that hour.
+- Stops: put them in the list of points, between start and end.
 - Things to avoid, and the direction the car is facing. Without the direction you are sent off backwards.
 - **What your app can do.** Apple only sends what you say you support: lanes, alerts, stops, texts. If something is missing in the answer, look here
   first.
@@ -1059,9 +1126,12 @@ Everything goes to `directions.arpc`, with the same envelope as search. What is 
 | Lanes per step | Lane arrows |
 | Traffic along the line | Colours on the route |
 | Hints for the camera | Lane changes, traffic jams |
+| Height profile (`elevationProfile`) | The graph for walking and cycling: points, and the total climb and descent in centimetres |
 | Rules for arriving | When the trip is over |
 
 - With stops you get one piece per stop, each with its own steps.
+- Car, walking and cycling routes are in `waypointRoutes`. **Public transport routes are in `suggestedRoutes`.** Those hold only numbers that point into `decoderData`,
+  where the stations, stops, lines with their colours, entrances, walks and disruptions are.
 - Distances of traffic colours count from the start of the route in the first answer, and **from the car** in updates.
 - Sentences come with gaps to fill in, such as the distance. Write distances like a person says them: "a quarter mile", "one and a half miles".
 
