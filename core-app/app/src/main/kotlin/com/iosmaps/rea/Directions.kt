@@ -425,7 +425,7 @@ object Directions {
             traffic = com.iosmaps.core.nav.NavModel.trafficOf(r),
             elevation = r.optJSONObject("climb")?.let { c -> c.getJSONArray("samples").let { s -> RouteElevation(List(s.length()) { s.getDouble(it) }, c.getDouble("up")) } },
             arrivesAtMs = r.optLong("arrives") * 1000,
-            hills = r.optString("hills"), transit = r.optJSONObject("transit")?.let(TransitRoute::of),
+            hills = r.optString("hills"), transit = r.optJSONObject("transit")?.let { TransitRoute.of(it) },
         )
     }
 }
