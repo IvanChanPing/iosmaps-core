@@ -758,7 +758,7 @@ abstract class ReaActivity : ComponentActivity() {
         val key = listOf(map.cameraPosition, padding, panel.top, Directions.selected, mv.width, mv.height, Directions.openNote) + routeLines.map { System.identityHashCode(it) }
         if (key == routeLabelKey) return
         routeLabelKey = key
-        routeLines.getOrNull(Directions.selected)?.transit?.zoomed(map.cameraPosition.zoom)
+        routeLines.getOrNull(Directions.selected)?.transit?.run { zoomed(map.cameraPosition.zoom); arrange(mv.width) }
         routeLines.getOrNull(Directions.selected)?.notes?.arrange(Directions.openNote)
         val origin = IntArray(2); mv.getLocationInWindow(origin)
         val left = padding[0].toFloat(); val top = padding[1].toFloat()
