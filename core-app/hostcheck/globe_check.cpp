@@ -795,17 +795,17 @@ void check() {
         require(ringPx/globePx > 1.0 && ringPx/globePx < 1.1, "sky ring outside the globe by a few percent");
         const std::vector<unsigned char> none;
         require(globe::starVertices(none.data(), 0).empty(), "empty star file");
-        // Light of the ring. Regular map, measured in the iOS frames of run 49892838630: brightest 185 to the lower left, 158 opposite.
-        const auto screen = [](double c) { return c <= 0.0031308 ? 12.92*c : 1.055*std::pow(c, 1/2.4) - 0.055; };
-        const auto lit = globe::ringLight(s, 0.5, 0.5, 1, 0, nullptr);
-        double low = 9, high = 0, at = 0;
-        for (int deg = 0; deg < 360; ++deg) {   // 0 = right, 90 = up
-            const double side = lit.x*std::cos(deg*pi/180) + lit.y*std::sin(deg*pi/180) + 1, seen = screen(lit.base + lit.gain*side*side/4);
-            if (seen > high) { high = seen; at = deg; }
-            low = std::min(low, seen);
-        }
-        std::cout << "ring light regular high/low=" << high/low << " (iOS frame 1.171) brightest at " << at << " deg\n";
-        require(std::abs(high/low - 185.0/158) < 0.03 && at > 195 && at < 225, "regular ring light as in the iOS frame");
+        // Light of the ring on the regular map, numbers from Apple's code and style (VectorKit 24B156): azimuth 240, altitude 65 = east -0.3660,
+        // north -0.2113, up 0.9063; light 219/255 = 0.7084 and ambient 204/255 = 0.6038 in linear colour. The camera turns the light, nothing else does.
+        const auto light = [&](double bearingDeg, double pitchDeg, double x, double y, const char* what) {
+            const auto sky = globe::sky(globe::makeView(0.5, 0.5, globe::minOurZoom(width, density), width, height, density, bearingDeg*pi/180, pitchDeg*pi/180));
+            const auto l = globe::ringLight(sky, 0.5, 0.5, 1, 0, nullptr);
+            std::cout << "ring light " << what << " x=" << l.x << " y=" << l.y << " base=" << l.base << " gain=" << l.gain << '\n';
+            require(std::abs(l.x - x) < 0.004 && std::abs(l.y - y) < 0.004 && std::abs(l.base - 0.6038) < 0.001 && std::abs(l.gain - 0.7084) < 0.001, std::string("ring light ") + what);
+        };
+        light(0, 0, -0.3660, -0.2113, "north up");
+        light(90, 0, 0.2113, -0.3660, "east up");
+        light(0, 35, -0.3660, 0.3467, "tilted 35");   // y = north * cos 35 + up * sin 35
         // Satellite: no light left when the sun is under the horizon of the map centre, the full light when it stands above it.
         const double above[3] = {std::cos(lonAt(0.5)), std::sin(lonAt(0.5)), 0}, under[3] = {-above[0], -above[1], 0};
         const auto noon = globe::ringLight(s, 0.5, 0.5, 1, 1, above), dark = globe::ringLight(s, 0.5, 0.5, 1, 1, under);
