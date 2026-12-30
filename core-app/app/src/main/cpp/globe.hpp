@@ -46,6 +46,12 @@ struct Sky {
     float ringFromWorld[9]{};   // rows: turns an Earth direction into the frame of the ring (x, y in its plane), for the sun
 };
 Sky sky(const View&);
+// Light of the atmosphere ring (iOS LightingLogic::writeLogicContext 0x1b6fd8658 + globe_atmosphere_fragment, read 2026-12-30).
+// Regular map (sun = nullptr): the fixed dayLight, night 0. Satellite: the real sun, night = satellite_night_strength; BaseHybridMapEngineMode
+// 0x1b6debe80 / 0x1b6a926e4 switches between the two. Ring colour (linear) *= mix(1, li, night) * (base + gain * li), li = sky_atmo.vert.
+// iosZoom = View::centreZoomIos; cx, cy = world centre; x, y = the light in the plane of the ring.
+struct RingLight { float x = 0, y = 0, base = 1, gain = 0; };
+RingLight ringLight(const Sky&, double cx, double cy, double iosZoom, double night, const double* sun);
 // GlobeStars vertices from VectorKit's sky/stars.bin (N x {angle A, angle B, magnitude} float32, radians): xyz on a
 // 1e7 m sphere = 1e7 (cos B cos A, cos B sin A, sin B), w = (magLast - mag) * 2 / (magLast - magFirst) (loadStarsModel
 // 0x1b7193f28). Returns 4 floats per star; empty for a malformed file.
