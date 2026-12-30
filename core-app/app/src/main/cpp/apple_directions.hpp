@@ -41,7 +41,7 @@ Json compactFromResponses(const std::vector<std::uint8_t>& written, const std::v
                           Json* whole = nullptr);   // whole: gets the full decoded written reply
 // The rows of the route planner from one written reply: {status, routes: [{name, expectedTime, distanceMeters, arrives (Unix seconds, public transport
 // only, else 0), polyline, elevationCm, trafficColors, trafficColorOffsets, steps [text], climb {samples (metres, at even distances), up, down} or null,
-// hills ("Gentle hill" or empty), transit (public transport only: departures, price, signs, advisory, incidents, steps, parts, stations; written in
+// hills ("Gentle hill" or empty), transit (public transport only: departures, leaves, price, signs, advisory, incidents, steps, parts, stations; written in
 // apple_planner.cpp)}]}. Stops on the way are joined into one route.
 Json plannedFromResponse(const std::vector<std::uint8_t>& written);
 constexpr double kAppleEpoch = 978307200;   // Apple counts seconds from 2001, Unix from 1970
