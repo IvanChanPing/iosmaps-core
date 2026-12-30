@@ -124,9 +124,9 @@ const unsigned char kSkyGrey[] = {
 const unsigned char kSkyStars[] = {
 #include "sky_stars.bin.inc"
 };
-// Sky push blocks (S2): sky_atmo.* = mvp, radii (outer, horizonDistance, inner, colorMidPoint), horizon, mid, rotation;
+// Sky push blocks (S2): sky_atmo.* = mvp (turned), radii (outer, horizonDistance, night, colorMidPoint), horizon, mid, light;
 // sky_stars.vert = mvp, rotation, params (fadein, point size). One 128-byte range serves both.
-struct SkyAtmoPush { float mvp[16], radii[4], horizon[4], mid[4], rotation[4]; };
+struct SkyAtmoPush { float mvp[16], radii[4], horizon[4], mid[4], light[4]; };
 struct SkyStarsPush { float mvp[16], rotation[4], params[4]; };
 static_assert(sizeof(SkyAtmoPush) == 128 && sizeof(SkyStarsPush) == 96, "sky push blocks within 128 bytes");
 // globe_base push block (shaders/globe_base.vert): exactly Vulkan's guaranteed 128-byte push-constant minimum.
