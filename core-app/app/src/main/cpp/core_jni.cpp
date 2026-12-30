@@ -480,6 +480,18 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_directions
     }
     return env->NewStringUTF(out.c_str());
 }
+// routeDashes(points, on, off): the drawn pieces of a dashed line (navcam zilch.rs dashes); lat/lon pairs, NaN pairs between the pieces.
+extern "C" std::size_t route_dashes(const double (*line)[2], std::size_t n, double on, double off, double (*out)[2], std::size_t room);
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_routeDashes(JNIEnv* env, jobject, jdoubleArray points, jdouble on, jdouble off) {
+    std::vector<double> p(static_cast<std::size_t>(points ? env->GetArrayLength(points) : 0));
+    if (!p.empty()) env->GetDoubleArrayRegion(points, 0, static_cast<jsize>(p.size()), p.data());
+    const auto line = reinterpret_cast<const double (*)[2]>(p.data());
+    std::vector<double> out(2 * route_dashes(line, p.size() / 2, on, off, nullptr, 0));
+    if (!out.empty()) route_dashes(line, p.size() / 2, on, off, reinterpret_cast<double (*)[2]>(out.data()), out.size() / 2);
+    jdoubleArray result = env->NewDoubleArray(static_cast<jsize>(out.size()));
+    if (result && !out.empty()) env->SetDoubleArrayRegion(result, 0, static_cast<jsize>(out.size()), out.data());
+    return result;
+}
 // plannedRoutes(...): the rows of the route planner (apple_directions.hpp plannedFromResponse); like directions, one request.
 extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_plannedRoutes(JNIEnv* env, jobject, jdoubleArray points, jstring mode,
         jboolean avoidTolls, jboolean avoidHighways, jintArray avoidedTransit, jdouble departAt, jdouble now) {

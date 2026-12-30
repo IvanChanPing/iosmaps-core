@@ -219,6 +219,9 @@ object NativeCore {
     external fun plannedRoutes(points: DoubleArray, mode: String, avoidTolls: Boolean, avoidHighways: Boolean, avoidedTransit: IntArray,
                                departAt: Double, now: Double): String
 
+    /** The drawn pieces of a dashed line, [on] metres drawn and [off] metres left out: lat/lon pairs, a pair of NaN ends each piece (Rust zilch.rs). */
+    external fun routeDashes(points: DoubleArray, on: Double, off: Double): DoubleArray
+
     // ---- live trip (C++ nav_session.cpp, owner 2026-12-19). Only com.iosmaps.core.nav.NavTrip calls these. ----
     /** Starts a trip to [lat]/[lng] named [name] (replaces a running one); [stepsOnly] = iOS "Steps" trip, nothing spoken;
      *  [transport] 0 car, 1 on foot, 2 bike. */
