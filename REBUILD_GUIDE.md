@@ -198,6 +198,7 @@ for you to find out before you publish. Fonts, icons and place photos have owner
 | Change | Where |
 |---|---|
 | App id and name | `core-app/app/build.gradle.kts` and the manifest |
+| Signing key. Keep one key forever, or updates will not install over the old app | Build secret with your own keystore |
 | Address for app updates | `Updater.kt` (it points to this repository) |
 | Address for the map update file | `FlyoverRules.kt` |
 | Address of your own server, for logs and the cloud voice. Leave it out and the app sends no logs and uses the phone's own voice | Environment variable `NATIVE_TEST_DIAGNOSTIC_URL` while building |
@@ -1131,16 +1132,6 @@ Everything goes to `directions.arpc`, with the same envelope as search. What is 
 - With stops you get one piece per stop, each with its own steps.
 - Car, walking and cycling routes are in `waypointRoutes`. **Public transport routes are in `suggestedRoutes`.** Those hold only numbers that point into `decoderData`,
   where the stations, stops, lines with their colours, entrances, walks and disruptions are.
-  A route is the steps its `sections` name, in that order.
-- The shape of the track between two stops is packed (`zilchPoints`, found through a step's `zilchIndex`). Read bits from the lowest bit of each byte; a number of
-  several bits has its highest bit first:
-  - 8 bits version (3 or 4). Then three or four small numbers, each written as *k* zero bits, a one, and *k* more bits: how many points, then the step size for
-    longitude, latitude and, in version 4, height. Take 1 off each step size.
-  - First point: 32 bits longitude, 32 bits latitude, in version 4 also 33 bits height, then 18 bits about the track.
-  - Every next point: the change in longitude, latitude and, in version 4, height. Each is a sign bit, then ones up to the first zero (their count times 2 to the
-    power of the step size), then as many bits as the step size. After that 2 bits: if they are not 1, another 18 bits about the track follow.
-  - Latitude = number × 360 / 2³² − 90. Longitude = number × 360 / 2³², minus 360 from 180 up.
-- To check it: the length of a piece is within a metre or two of the `distanceInMeters` of its step.
 - Distances of traffic colours count from the start of the route in the first answer, and **from the car** in updates.
 - Sentences come with gaps to fill in, such as the distance. Write distances like a person says them: "a quarter mile", "one and a half miles".
 
