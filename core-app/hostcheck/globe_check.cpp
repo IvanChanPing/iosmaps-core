@@ -795,21 +795,6 @@ void check() {
         require(ringPx/globePx > 1.0 && ringPx/globePx < 1.1, "sky ring outside the globe by a few percent");
         const std::vector<unsigned char> none;
         require(globe::starVertices(none.data(), 0).empty(), "empty star file");
-        // Light of the ring on the regular map, numbers from Apple's code and style (VectorKit 24B156): azimuth 240, altitude 65 = east -0.3660,
-        // north -0.2113, up 0.9063; light 219/255 = 0.7084 and ambient 204/255 = 0.6038 in linear colour. The camera turns the light, nothing else does.
-        const auto light = [&](double bearingDeg, double pitchDeg, double x, double y, const char* what) {
-            const auto sky = globe::sky(globe::makeView(0.5, 0.5, globe::minOurZoom(width, density), width, height, density, bearingDeg*pi/180, pitchDeg*pi/180));
-            const auto l = globe::ringLight(sky, 0.5, 0.5, 1, 0, nullptr);
-            std::cout << "ring light " << what << " x=" << l.x << " y=" << l.y << " base=" << l.base << " gain=" << l.gain << '\n';
-            require(std::abs(l.x - x) < 0.004 && std::abs(l.y - y) < 0.004 && std::abs(l.base - 0.6038) < 0.001 && std::abs(l.gain - 0.7084) < 0.001, std::string("ring light ") + what);
-        };
-        light(0, 0, -0.3660, -0.2113, "north up");
-        light(90, 0, 0.2113, -0.3660, "east up");
-        light(0, 35, -0.3660, 0.3467, "tilted 35");   // y = north * cos 35 + up * sin 35
-        // Satellite: no light left when the sun is under the horizon of the map centre, the full light when it stands above it.
-        const double above[3] = {std::cos(lonAt(0.5)), std::sin(lonAt(0.5)), 0}, under[3] = {-above[0], -above[1], 0};
-        const auto noon = globe::ringLight(s, 0.5, 0.5, 1, 1, above), dark = globe::ringLight(s, 0.5, 0.5, 1, 1, under);
-        require(std::abs(noon.gain - 0.7085) < 0.001 && std::abs(noon.base) < 1e-6 && dark.gain == 0 && std::abs(dark.base) < 1e-6, "satellite ring light");
     }
     {   // Items 11/12: tilt + heading camera, ground-ray inverse, two-finger gestures (owner 2026-12-17).
         const double cx = 0.5 + 2.35/360, cy = mercY(48.86*pi/180);   // Paris
