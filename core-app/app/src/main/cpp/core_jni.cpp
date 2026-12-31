@@ -189,8 +189,8 @@ extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setExactGlobe
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setBuildingLines(JNIEnv*, jobject, jboolean on) {
     iosmaps::core::setBuildingLines(on == JNI_TRUE);
 }
-extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setPinnedPlace(JNIEnv*, jobject, jlong place) {
-    iosmaps::core::setPinnedPlace(std::uint64_t(place));
+extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setPinnedPlace(JNIEnv* env, jobject, jlong id, jstring name, jdouble lat, jdouble lon) {
+    iosmaps::core::setPinnedPlace(std::uint64_t(id), text(env, name), lat, lon);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_iosmaps_core_NativeCore_setMarkingsVisible(JNIEnv*, jobject, jboolean visible) {
     iosmaps::core::setMarkingsVisible(visible == JNI_TRUE);
@@ -476,6 +476,41 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_directions
     try { out = dir::directions(r).dump(-1, ' ', true); }
     catch (const std::exception& e) {
         iosmaps::core::diag::log("directions failed mode=%s: %s", r.mode.c_str(), e.what());
+        out = dir::Json{{"error", e.what()}}.dump(-1, ' ', true);
+    }
+    return env->NewStringUTF(out.c_str());
+}
+// routeDashes(points, on, off): the drawn pieces of a dashed line (navcam zilch.rs dashes); lat/lon pairs, NaN pairs between the pieces.
+extern "C" std::size_t route_dashes(const double (*line)[2], std::size_t n, double on, double off, double (*out)[2], std::size_t room);
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_iosmaps_core_NativeCore_routeDashes(JNIEnv* env, jobject, jdoubleArray points, jdouble on, jdouble off) {
+    std::vector<double> p(static_cast<std::size_t>(points ? env->GetArrayLength(points) : 0));
+    if (!p.empty()) env->GetDoubleArrayRegion(points, 0, static_cast<jsize>(p.size()), p.data());
+    const auto line = reinterpret_cast<const double (*)[2]>(p.data());
+    std::vector<double> out(2 * route_dashes(line, p.size() / 2, on, off, nullptr, 0));
+    if (!out.empty()) route_dashes(line, p.size() / 2, on, off, reinterpret_cast<double (*)[2]>(out.data()), out.size() / 2);
+    jdoubleArray result = env->NewDoubleArray(static_cast<jsize>(out.size()));
+    if (result && !out.empty()) env->SetDoubleArrayRegion(result, 0, static_cast<jsize>(out.size()), out.data());
+    return result;
+}
+// plannedRoutes(...): the rows of the route planner (apple_directions.hpp plannedFromResponse); like directions, one request.
+extern "C" JNIEXPORT jstring JNICALL Java_com_iosmaps_core_NativeCore_plannedRoutes(JNIEnv* env, jobject, jdoubleArray points, jstring mode,
+        jboolean avoidTolls, jboolean avoidHighways, jintArray avoidedTransit, jdouble departAt, jdouble now) {
+    namespace dir = iosmaps::core::directions;
+    dir::Request r;
+    std::string out;
+    try {
+        std::vector<double> p(static_cast<std::size_t>(points ? env->GetArrayLength(points) : 0));
+        if (p.size() < 4 || p.size() % 2) throw std::invalid_argument("a route needs two points");
+        env->GetDoubleArrayRegion(points, 0, static_cast<jsize>(p.size()), p.data());
+        r.fromLat = p[0]; r.fromLng = p[1]; r.toLat = p[p.size() - 2]; r.toLng = p[p.size() - 1]; r.mode = text(env, mode);
+        for (std::size_t i = 2; i + 2 < p.size(); i += 2) r.stops.push_back({p[i], p[i + 1]});
+        std::vector<jint> kinds(static_cast<std::size_t>(avoidedTransit ? env->GetArrayLength(avoidedTransit) : 0));
+        if (!kinds.empty()) env->GetIntArrayRegion(avoidedTransit, 0, static_cast<jsize>(kinds.size()), kinds.data());
+        r.avoidedTransit.assign(kinds.begin(), kinds.end());
+        r.avoidTolls = avoidTolls; r.avoidHighways = avoidHighways; r.departAt = departAt; r.now = now;
+        out = dir::plan(r).dump(-1, ' ', true);
+    } catch (const std::exception& e) {
+        iosmaps::core::diag::log("directions plan failed mode=%s: %s", r.mode.c_str(), e.what());
         out = dir::Json{{"error", e.what()}}.dump(-1, ' ', true);
     }
     return env->NewStringUTF(out.c_str());

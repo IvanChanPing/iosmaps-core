@@ -484,7 +484,7 @@ fun MainScreen(
             }
             onDispose { PlaceSearch.onResultsListed = {}; PlaceSearch.onBackToResults = {} }
         }
-        fun collapse() {
+        fun collapse(to: HomeCardDetent = restDetent) {
             cancelCardRequest()
             HomeWorkPlaces.cancelChoosing() // explicit Close/Back abandons the picker; clear() below invalidates its requests
             val generation = ++closeGeneration
@@ -496,8 +496,8 @@ fun MainScreen(
                     withTimeoutOrNull(Provisional.keyboardCloseWaitMs) { snapshotFlow { imeInsets.getBottom(density) }.first { it == 0 } }
                     ensureActive()
                     if (generation != closeGeneration) return@launch
-                    DiagLog.post("card settle target=${restDetent.name} (after keyboard)")
-                    cardState.animateTo(restDetent, tween(Provisional.detentAnimMs, easing = FastOutSlowInEasing))
+                    DiagLog.post("card settle target=${to.name} (after keyboard)")
+                    cardState.animateTo(to, tween(Provisional.detentAnimMs, easing = FastOutSlowInEasing))
                 } finally {
                     if (generation == closeGeneration) { pendingClose = null; SearchCloseHold.active = false }
                 }
@@ -531,17 +531,16 @@ fun MainScreen(
                 focus.clearFocus()
             }
         }
-        // A tap on the empty map = the X of the place card (PlaceHeader's onClose below); the pin then shrinks to its small icon.
+        // A tap on the empty map lowers the place card to its title bar (owner 2026-12-28: minimize, not close); the place and its pin stay. X closes.
         SideEffect {
-            PlaceSearch.closeCard = {
-                val id = PlaceSearch.selectedId
-                if (id != null && !AirportCategoryReturn.tryReturn(id)) {
-                    DiagLog.post("map tap closes place card")
-                    if (LiveTune.placeXBack && !PlaceSearch.openedDirect) { PlaceSearch.deselect(); PlaceSearch.onBackToResults() } else collapse()
+            PlaceSearch.minimizeCard = {
+                if (PlaceSearch.selectedId != null && cardState.targetValue != HomeCardDetent.Small) {
+                    DiagLog.post("map tap minimizes place card")
+                    settle(HomeCardDetent.Small)
                 }
             }
         }
-        DisposableEffect(Unit) { onDispose { PlaceSearch.closeCard = {} } }
+        DisposableEffect(Unit) { onDispose { PlaceSearch.minimizeCard = {} } }
         BackHandler(enabled = modePickerOpen || searching || PlaceSearch.selectedId != null || cardState.targetValue == HomeCardDetent.Large) {
             if (modePickerOpen) modePickerOpen = false
             else if (AirportCategoryReturn.tryReturn(PlaceSearch.selectedId)) Unit // opened from an airport list -> back to that list
@@ -675,7 +674,7 @@ fun MainScreen(
             enabled = homeEnabled,
             query = query,
             searching = searching,
-            onClose = { if (homeEnabled) collapse() },
+            onClose = { if (homeEnabled) collapse(HomeCardDetent.Medium) },   // X of the search: down to half, as on the iPhone (seen there 2026-12-28)
             bottomSafeOffset = bottomSafeOffset,
             onHeaderMeasured = { measuredHeaderHeightPx = it },
             onBodyScrolling = { bodyScrolling = it },
@@ -1074,9 +1073,11 @@ private fun HomeCard(
                     awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
                 })
             .drawBehind {
-                if (outgoing) drawRect(if (glassFill != null) MapsAppearance.panel.copy(alpha = glassFill()) else Provisional.cardColor)
+                // A place has the iPhone card's light grey under its white tiles; the search page keeps the plain sheet.
+                if (place != null) drawRect(sheetPanel.copy(alpha = glassFill?.invoke()?.coerceIn(0f, 1f) ?: 1f))
+                else if (outgoing) drawRect(if (glassFill != null) MapsAppearance.panel.copy(alpha = glassFill()) else Provisional.cardColor)
             }
-            .liveBottomPad(bottomSafeOffset),
+            .liveBottomPad(if (place != null) NoBottomPad else bottomSafeOffset), // the place body runs to the screen edge, its pill is lifted below
     ) {
         // Purpose/Invocation: both card modes share PlaceHeaderBackdrop below their existing sharp controls.
         // Contract: matchParentSize children never enlarge headerBoxPx/onHeaderMeasured or the list's top padding.
@@ -1191,7 +1192,7 @@ private fun HomeCard(
             // placeActionPill fades in AFTER the sheet finishes expanding (user 2026-11-30), fades out when it moves again.
             androidx.compose.animation.AnimatedVisibility( // FQ: inside Column the ColumnScope overload would win
                 visible = place != null && interactive && pillReady, // stays while the body scrolls (user 2026-12-05 "I don't want it to hide while scroll"); hides only while the sheet moves
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -bottomSafeOffset().roundToPx()) }.padding(bottom = 12.dp),
                 enter = fadeIn(tween(Provisional.detentAnimMs / 2)),
                 exit = fadeOut(tween(Provisional.detentAnimMs / 4)),
                 label = "placeActionPill",
@@ -1626,6 +1627,8 @@ private fun Modifier.liveBottomPad(bottom: () -> Dp): Modifier =
         val p = m.measure(c.offset(vertical = -b))
         layout(p.width, (p.height + b).coerceIn(c.minHeight, c.maxHeight)) { p.place(0, 0) }
     }.consumeWindowInsets(LiveBottomInsets(bottom))
+
+private val NoBottomPad: () -> Dp = { 0.dp }
 
 /** = Spacer height read in layout. */
 private fun Modifier.liveHeight(h: () -> Dp): Modifier =
