@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.repeatOnLifecycle
 import kotlin.math.roundToInt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -75,27 +76,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * Directions — the iOS Directions sheet (user template screenshot 2026-11-30): "Directions" title + X circle,
- * travel-mode segmented control (car · walk · bicycle · transit · rideshare, selected = white pill),
+ * travel-mode segmented control (car · walk · transit · bicycle · rideshare as on the iPhone, selected = white pill),
  * From/To group (Your Location / destination / Add Stop with mic + reorder handles), then route rows
  * ("N min", "h:mm ETA · X mi", via-description) each with a green GO that starts turn-by-turn on the same map (MainActivity.startNavigation).
  *
- * Routes come from the Routes API computeRoutes (contract read 2026-11-30 with curl: placeId destination
- * accepted for DRIVE/WALK/BICYCLE/TRANSIT; duration "414s", distanceMeters, description, encodedPolyline;
- * languageCode must be set or instructions come back in a local language). Rideshare has no API → message.
+ * Routes come from Apple's directions server for every mode (NativeCore.plannedRoutes, 2026-12-30). Rideshare has no API → message.
  * The map side (route lines, camera fit, tap-a-line-to-select) lives in MainActivity via [onRoutesChanged].
  * Logs: "dir ..." to DiagLog (imelog iosmaps-map). Icons: original CoreGlyphs @3x previews (journal).
  *
  * Stops (user 2026-11-30 "all of it"): [Directions.stops] = ordered list, Your Location first by default.
  * Add Stop opens an inline search (Places autocomplete) and appends the picked place as the new destination;
  * drag a row's three-line handle up/down to reorder; long-press a row to remove it (min two stops). Grey dots
- * join the stop icons. Routes API: first = origin, last = destination, middle = intermediates (contract curl
- * 2026-11-30: placeId intermediates OK for DRIVE/WALK incl. alternatives; TRANSIT → 400 "Intermediate waypoints
- * are not supported for TRANSIT travel mode", so the sheet says so instead of requesting).
+ * join the stop icons. First = origin, last = destination, the others are stops on the way.
+ * Transit takes no stops, so the sheet says so instead of requesting.
  */
 data class Stop(val name: String, val placeId: String?, val uid: Long = nextStopUid++,
     val lat: Double? = null, val lon: Double? = null) // placeId null = Your Location; lat/lon = marked spot (isMarkedId)
@@ -103,24 +99,26 @@ private var nextStopUid = 1L
 enum class TravelMode(val api: String?, val icon: Int, val label: String) {
     Drive("DRIVE", R.drawable.sf_car_fill, "Drive"),
     Walk("WALK", R.drawable.sf_figure_walk, "Walk"),
-    Cycle("BICYCLE", R.drawable.sf_bicycle, "Cycle"),
     Transit("TRANSIT", R.drawable.sf_tram_fill, "Transit"),
+    Cycle("BICYCLE", R.drawable.sf_bicycle, "Cycle"),
     Ride(null, R.drawable.sf_figure_wave, "Ride"),
 }
+
+/** A warning about a walk or a ride. */
+data class RouteWarning(val title: String, val details: String)
 
 /** Purpose: carry each alternative's opaque Drive token with its displayed geometry.
  * Invocation: Routes parsing, route row GO. Contract: token stays in memory/NavigationRequest, never diagnostics;
  * userPosition is the request's coordinate snapshot for any reordered Your Location stop, not a new fix.
  * Absent tokens do not imply exact route parity. Verification: SDK8.1 signatures; runtime pending. */
-data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<RouteStepDetail> = emptyList(), val traffic: IntArray? = null) {
+data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<String> = emptyList(), val traffic: IntArray? = null,
+    val elevation: RouteElevation? = null, /* walk and cycle: Apple's climb profile */ val arrivesAtMs: Long = 0L /* transit: Apple's arrival, 0 = now + seconds */,
+    val hills: String = "" /* walk and cycle: Apple's words for the climb, when it sends any */, val transit: TransitRoute? = null,
+    val notes: List<RouteNote> = emptyList() /* stairs on the way, RouteNotes.kt */, val warnings: List<RouteWarning> = emptyList()) {
     // Purpose/Invocation: compute constructs alternatives on fetch's worker before main publication.
     // Contract: immutable value geometry and cumulative distances; no native map/View access off main.
     // Verification: constructor/caller review and PSI; perf: geometry preparation span on next phone use.
     internal val geometry = RouteGeometry(points)
-    // Optional presentation-only enrichment: route identity, geometry and the GO token stay unchanged.
-    // The fetch generation owns publication on the main thread; null never means zero elevation.
-    var elevation by mutableStateOf<RouteElevation?>(null)
-    var elevationFinished by mutableStateOf(false)
 }
 
 /**
@@ -165,14 +163,22 @@ object Directions {
     var routesStale by mutableStateOf(false); private set
     var routesMode by mutableStateOf(TravelMode.Drive); private set
     // Now / Avoid pills (ported from applemaps-consumer-nav DirectionsSheet NowPill/AvoidPill, user 2026-12-01).
-    // departAtMs = 0 means leave now. Both re-fetch through Routes API departureTime / routeModifiers.
+    // departAtMs = 0 means leave now. Both fetch the routes again.
     var departAtMs by mutableStateOf(0L); private set
     var avoidTolls by mutableStateOf(false); private set
     var avoidHighways by mutableStateOf(false); private set
     fun setDeparture(atMs: Long) { if (atMs != departAtMs) { departAtMs = atMs; DiagLog.post("dir depart ${if (atMs == 0L) "now" else "+" + (atMs - System.currentTimeMillis()) / 60000 + "min"}"); fetch(keepOld = true) } }
     fun setAvoid(tolls: Boolean, highways: Boolean) { if (tolls != avoidTolls || highways != avoidHighways) { avoidTolls = tolls; avoidHighways = highways; DiagLog.post("dir avoid tolls=$tolls highways=$highways"); fetch(keepOld = true) } }
+    /** A kind of public transport on or off (the same switches as in Profile > Preferences). */
+    fun setTransit(context: android.content.Context, key: String, on: Boolean) { RoutePrefs.setFlag(context, key, on); fetch(keepOld = true) }
     val routes = mutableStateListOf<RouteOption>()
     var selected by mutableStateOf(0); private set
+    /** The stairs whose card is open (RouteNotes.kt), null = none. */
+    private var note by mutableStateOf<RouteNote?>(null)
+    var openNote: RouteNote?
+        get() = note
+        set(v) { if (v != note) { note = v; onNoteChanged() } }
+    var onNoteChanged: () -> Unit = {}   // the map shows the open one large
     var status by mutableStateOf(DirectionsStatus.Idle); private set
     val stops = mutableStateListOf<Stop>()
     var addingStop by mutableStateOf(false); private set
@@ -310,7 +316,6 @@ object Directions {
         val id = s.placeId
         coordinatesOf(id)?.let { return Stop(s.main, id, lat = it.first, lon = it.second) }
         val muid = AppleSearch.muidOf(id)
-        if (id != null && muid == null && PlaceSearch.apiKeyForRoutes().isNotEmpty()) return Stop(s.main, id) // older Google recents
         val p = if (muid != null) AppleSearch.lookup(muid) else AppleSearch.search(s.full, vp)?.places?.firstOrNull()
         return p?.let { Stop(s.main, it.id, lat = it.lat, lon = it.lon) }
     }
@@ -397,126 +402,62 @@ object Directions {
                 DiagLog.post("dir routes mode=$api n=${list?.size}")
                 onRoutesChanged()
             }
-            // Purpose: add the original Walk/Cycle profile after routes are already usable.
-            // Invocation: this same fetch worker. Contract: no main-thread I/O, no route replacement,
-            // and the existing request generation rejects results after close/mode/stop changes.
-            // Visual: real climb/profile appears below the non-car summary; failed data stays absent.
-            // Verification: provider sample and source review; Android execution remains unverified.
-            if ((api == "WALK" || api == "BICYCLE") && !list.isNullOrEmpty()) {
-                val profiles = RouteEnrichment.elevations(list)
-                main.post {
-                    if (g == gen) {
-                        profiles.forEach { (route, profile) -> route.elevation = profile }
-                        list.forEach { it.elevationFinished = true }
-                    }
-                }
+        }.start()
+    }
+
+    /** New departure times for the public transport rows on screen, every 30 s (DirectionsPanel; Apple's own limit in the reply, ttlSeconds). Nothing
+     * moves: a row only takes the times of the same way, the others stay as they are; a failed request changes nothing. */
+    internal fun refreshTransit() {
+        val old = routes.toList()
+        if (place == null || mode != TravelMode.Transit || status != DirectionsStatus.Ready || routesStale || departAtMs != 0L || old.isEmpty()) return
+        val g = gen; val snapshot = stops.toList(); val from = PlaceSearch.userProvider()
+        if (from == null && snapshot.any { it.placeId == null }) return
+        Thread {
+            val list = compute(from, snapshot, "TRANSIT").orEmpty()
+            main.post {
+                if (g != gen || routes.size != old.size) return@post
+                var changed = 0
+                old.forEachIndexed { i, o -> list.firstOrNull { o.transit?.sameWay(it.transit) == true && it.points == o.points }?.let { routes[i] = it; changed++ } }
+                DiagLog.post("dir transit refresh rows=${old.size} new times=$changed")
+                if (changed > 0) onRoutesChanged()
             }
         }.start()
     }
 
-    /** Purpose: obtain route alternatives and their individual Drive tokens. Invocation: fetch worker.
-     * Contract: blocking worker only; existing traffic-aware Drive request supports tokens and intermediates.
-     * Other modes omit token field; no token or successful response body is logged. null = request failed.
-     * Verification: saved real API contract and SDK8.1 signatures; new handoff runtime pending. */
+    /** Apple's routes for the rows (worker thread: NativeCore.plannedRoutes blocks on the network). null = the request failed.
+     * Contract: every stop has a point; a later departure counts for Drive and Transit only, like the Now pill. */
     private fun compute(from: Pair<Double, Double>?, stops: List<Stop>, api: String): List<RouteOption>? {
-        // iOS Maps' own routes (owner 2026-12-19 "this v uses iOS nav"): Apple's directions server through the C++ client
-        // (NativeCore.directions = apple_directions.cpp) whenever Apple's request can say it: Drive / Walk / Cycle, origin + one
-        // destination, both with coordinates, leaving now. Everything else (stops, Transit, a later departure) keeps the Routes API.
-        val appleMode = when (api) { "DRIVE" -> "drive"; "WALK" -> "walk"; "BICYCLE" -> "cycle"; else -> null }
-        fun coord(s: Stop): Pair<Double, Double>? = if (s.placeId == null) from else if (s.lat != null && s.lon != null) s.lat to s.lon else null
-        val o = stops.firstOrNull()?.let(::coord); val dst = stops.lastOrNull()?.let(::coord)
-        if (appleMode != null && stops.size == 2 && o != null && dst != null && departAtMs <= System.currentTimeMillis() + 60_000)
-            return appleRoutes(o, dst, appleMode, from)
-        val key = PlaceSearch.apiKeyForRoutes()
-        if (key.isEmpty()) { DiagLog.post("dir no API key"); return null }
         if (stops.size < 2) return emptyList()
-        fun latLng(lat: Double, lon: Double) = JSONObject().put("location", JSONObject().put("latLng", JSONObject().put("latitude", lat).put("longitude", lon)))
-        fun wp(s: Stop): JSONObject = when {
-            s.placeId == null -> latLng(from!!.first, from.second)
-            isCoordinateId(s.placeId) && s.lat != null && s.lon != null -> latLng(s.lat, s.lon) // Mark My Location: no place ID
-            else -> JSONObject().put("placeId", s.placeId)
-        }
-        val body = JSONObject()
-            .put("origin", wp(stops.first()))
-            .put("destination", wp(stops.last()))
-            .put("travelMode", api).put("languageCode", "en-US").put("units", DistanceUnits.apiUnits())
-        if (stops.size > 2) body.put("intermediates", JSONArray(stops.subList(1, stops.size - 1).map(::wp)))
-        if (api == "DRIVE") body.put("routingPreference", "TRAFFIC_AWARE")
-        if (api != "TRANSIT") body.put("computeAlternativeRoutes", true)
-        // routeModifiers apply only to DRIVE/TWO_WHEELER; departureTime may be in the past only for TRANSIT (Routes API ref,
-        // read 2026-12-01), so a pick that is already reached is sent as "now" (field omitted).
-        if (api == "DRIVE" && (avoidTolls || avoidHighways)) body.put("routeModifiers", JSONObject().put("avoidTolls", avoidTolls).put("avoidHighways", avoidHighways))
-        // Profile > Preferences > Transit kinds (Routes API transitPreferences, TRANSIT only; docs read 2026-12-06).
-        if (api == "TRANSIT") RoutePrefs.transitModes()?.let { body.put("transitPreferences", JSONObject().put("allowedTravelModes", JSONArray(it))); DiagLog.post("dir transit modes=$it") }
-        if ((api == "DRIVE" || api == "TRANSIT") && departAtMs > System.currentTimeMillis() + 60_000) body.put("departureTime", java.time.Instant.ofEpochMilli(departAtMs).toString())
+        val points = stops.mapNotNull { s -> if (s.placeId == null) from else if (s.lat != null && s.lon != null) s.lat to s.lon else null }
+        if (points.size != stops.size) { DiagLog.post("dir stop without a point"); return null }
+        val way = when (api) { "WALK" -> "walk"; "BICYCLE" -> "cycle"; "TRANSIT" -> "transit"; else -> "drive" }
+        val now = System.currentTimeMillis()
+        val departAt = departAtMs.takeIf { (api == "DRIVE" || api == "TRANSIT") && it > now + 60_000 } ?: 0L
         return try {
-            val c = URL("https://routes.googleapis.com/directions/v2:computeRoutes").openConnection() as HttpURLConnection
-            c.requestMethod = "POST"; c.connectTimeout = 10_000; c.readTimeout = 15_000; c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("X-Goog-Api-Key", key)
-            c.setRequestProperty("X-Goog-FieldMask", "routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline" + if (api == "DRIVE") ",routes.routeToken" else ",routes.legs.steps.navigationInstruction,routes.legs.steps.distanceMeters,routes.legs.steps.travelMode,routes.legs.steps.transitDetails")
-            c.outputStream.use { it.write(body.toString().toByteArray()) }
-            try {
-                if (c.responseCode != 200) {
-                    val err = c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    DiagLog.post("dir http ${c.responseCode} ${err.replace(Regex("\\s+"), " ").take(600)}"); null
-                } else {
-                    val arr = JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optJSONArray("routes")
-                    (0 until (arr?.length() ?: 0)).mapNotNull { i ->
-                        val r = arr!!.optJSONObject(i) ?: return@mapNotNull null
-                        val enc = r.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
-                        RouteOption(
-                            seconds = r.optString("duration").removeSuffix("s").toDoubleOrNull()?.toLong() ?: 0L,
-                            meters = r.optInt("distanceMeters"),
-                            description = r.optString("description").ifEmpty { null },
-                            points = decode(enc),
-                            routeToken = r.optString("routeToken").takeIf { it.isNotBlank() },
-                            userPosition = from,
-                            steps = if (api == "DRIVE") emptyList() else RouteEnrichment.steps(r),
-                        )
-                    }
-                }
-            } finally { c.disconnect() }
-        } catch (e: Exception) {
-            DiagLog.post("dir failed ${e.javaClass.simpleName} ${e.message}"); null
-        }
+            val j = JSONObject(com.iosmaps.core.NativeCore.plannedRoutes(points.flatMap { listOf(it.first, it.second) }.toDoubleArray(), way,
+                way == "drive" && avoidTolls, way == "drive" && avoidHighways, RoutePrefs.avoidedTransit(), departAt / 1000.0, now / 1000.0))
+            if (j.has("error")) { DiagLog.post("dir apple failed ${j.optString("error").take(200)}"); return null }
+            val arr = j.optJSONArray("routes") ?: JSONArray()
+            (0 until arr.length()).map { i -> routeOf(arr.getJSONObject(i), from) }
+                .also { DiagLog.post("dir apple routes mode=$way n=${it.size} stops=${stops.size - 2} later=${departAt > 0} status=${j.optString("status")} live=${it.count { r -> r.transit?.departures?.live == true }} hills=\"${it.firstOrNull()?.hills}\"") }
+        } catch (e: Exception) { DiagLog.post("dir apple failed ${e.javaClass.simpleName} ${e.message}"); null }
     }
 
-    /** Apple routes as RouteOption rows (worker thread: NativeCore.directions blocks on two HTTPS requests). null = failed. */
-    private fun appleRoutes(o: Pair<Double, Double>, dst: Pair<Double, Double>, mode: String, from: Pair<Double, Double>?): List<RouteOption>? = try {
-        val j = JSONObject(com.iosmaps.core.NativeCore.directions(o.first, o.second, dst.first, dst.second, mode,
-            mode == "drive" && avoidTolls, mode == "drive" && avoidHighways, -1.0))
-        if (j.has("error")) { DiagLog.post("dir apple failed ${j.optString("error").take(200)}"); null }
-        else {
-            val arr = j.optJSONArray("routes") ?: JSONArray()
-            (0 until arr.length()).mapNotNull { i ->
-                val r = arr.optJSONObject(i) ?: return@mapNotNull null
-                val pl = r.optJSONArray("polyline") ?: JSONArray()
-                RouteOption(
-                    seconds = r.optLong("expectedTime"),
-                    meters = r.optDouble("distanceMeters", 0.0).toInt(),
-                    description = r.optString("name").takeIf { it.isNotBlank() && it != "null" },
-                    points = (0 until pl.length()).map { k -> pl.getJSONArray(k).let { it.getDouble(0) to it.getDouble(1) } },
-                    routeToken = null, userPosition = from, traffic = com.iosmaps.core.nav.NavModel.trafficOf(r),
-                )
-            }.also { DiagLog.post("dir apple routes mode=$mode n=${it.size} status=${j.optString("status")}") }
-        }
-    } catch (e: Exception) { DiagLog.post("dir apple failed ${e.javaClass.simpleName} ${e.message}"); null }
-
-    /** Google encoded-polyline decoder (precision 5). */
-    fun decode(enc: String): List<Pair<Double, Double>> {
-        val out = ArrayList<Pair<Double, Double>>()
-        var i = 0; var lat = 0; var lng = 0
-        while (i < enc.length) {
-            var shift = 0; var result = 0; var b: Int
-            do { b = enc[i++].code - 63; result = result or ((b and 0x1f) shl shift); shift += 5 } while (b >= 0x20 && i < enc.length)
-            lat += if (result and 1 != 0) (result shr 1).inv() else result shr 1
-            shift = 0; result = 0
-            do { b = enc[i++].code - 63; result = result or ((b and 0x1f) shl shift); shift += 5 } while (b >= 0x20 && i < enc.length)
-            lng += if (result and 1 != 0) (result shr 1).inv() else result shr 1
-            out += lat / 1e5 to lng / 1e5
-        }
-        return out
+    private fun routeOf(r: JSONObject, from: Pair<Double, Double>?): RouteOption {
+        val line = r.optJSONArray("polyline") ?: JSONArray(); val steps = r.optJSONArray("steps") ?: JSONArray()
+        return RouteOption(
+            seconds = r.optLong("expectedTime"),
+            meters = r.optDouble("distanceMeters", 0.0).toInt(),
+            description = r.optString("name").takeIf { it.isNotBlank() && it != "null" },
+            points = List(line.length()) { k -> line.getJSONArray(k).let { it.getDouble(0) to it.getDouble(1) } },
+            routeToken = null, userPosition = from,
+            steps = List(steps.length()) { k -> steps.getString(k) },
+            traffic = com.iosmaps.core.nav.NavModel.trafficOf(r),
+            elevation = r.optJSONObject("climb")?.let { c -> c.getJSONArray("samples").let { s -> RouteElevation(List(s.length()) { s.getDouble(it) }, c.getDouble("up"), c.optDouble("low", 0.0), c.optDouble("high", 0.0)) } },
+            notes = r.optJSONArray("notes")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { RouteNote(it.getDouble("lat"), it.getDouble("lng"), it.optInt("kind"), it.optString("title"), it.optString("text")) } } }.orEmpty(), warnings = r.optJSONArray("warnings")?.let { w -> List(w.length()) { i -> w.getJSONObject(i).let { RouteWarning(it.optString("title"), it.optString("details")) } } }.orEmpty(),
+            arrivesAtMs = r.optLong("arrives") * 1000,
+            hills = r.optString("hills"), transit = r.optJSONObject("transit")?.let { TransitRoute.of(it) },
+        )
     }
 }
 
@@ -546,7 +487,20 @@ internal fun durationText(s: Long): String {
 internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: Boolean, modifier: Modifier) {
     val place = presentation.place
     val context = LocalContext.current
-    Column(modifier.then(if (LiveTune.dirResizeMs > 0) Modifier.animateContentSize(tween(LiveTune.dirResizeMs, easing = FastOutSlowInEasing)) else Modifier).then(if (interactive) Modifier else Modifier.clearAndSetSemantics {}).glass(RoundedCornerShape(ChromeGlass.panelCorner), fill = 0.97f) /* near-opaque: nothing behind shows through (user 2026-11-30) */.padding(horizontal = 16.dp, vertical = 14.dp)) {
+    // Every piece that changes its size does so by itself, all in the same time (dirResize); the panel is as high as its pieces.
+    var stepsOf by remember { mutableStateOf<RouteOption?>(null) }
+    var advisoriesOf by remember { mutableStateOf<RouteOption?>(null) }
+    stepsOf?.let { opened -> val r = presentation.routes.firstOrNull { it.transit?.sameWay(opened.transit) == true } ?: opened   // with its newest times
+        r.transit?.let { t -> TransitStepsSheet(t, presentation.stops.lastOrNull()?.name ?: place.name, place.address?.takeIf { presentation.stops.lastOrNull()?.placeId == place.id }) { stepsOf = null } } }
+    advisoriesOf?.let { r -> TransitAdvisoriesSheet(r.transit?.incidents ?: r.warnings.map { com.example.applemaps.map.TransitIncident(it.title, null, it.details.ifBlank { null }, null, null, emptyList()) }) { advisoriesOf = null } }
+    if (interactive) Directions.openNote?.let { RouteNoteSheet(it) { Directions.openNote = null } }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(presentation.mode, interactive, owner) {
+        if (interactive && presentation.mode == TravelMode.Transit) owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) { kotlinx.coroutines.delay(30_000); Directions.refreshTransit() }
+        }
+    }
+    Column(modifier.then(if (interactive) Modifier else Modifier.clearAndSetSemantics {}).glass(RoundedCornerShape(ChromeGlass.panelCorner), fill = 0.97f) /* near-opaque: nothing behind shows through (user 2026-11-30) */.padding(horizontal = 16.dp, vertical = 14.dp)) {
         // directionsTitleRow — "Directions" large bold left, grey X circle right.
         Row(verticalAlignment = Alignment.CenterVertically) {
             BasicText("Directions", Modifier.weight(1f), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
@@ -557,14 +511,16 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
         Spacer(Modifier.height(12.dp))
         StopsGroup(presentation, interactive)
         Spacer(Modifier.height(12.dp))
-        if (presentation.mode == TravelMode.Drive || presentation.mode == TravelMode.Transit) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val withPills = presentation.mode == TravelMode.Drive || presentation.mode == TravelMode.Transit
+        val pillsOf = remember { arrayOf(presentation.mode) }; if (withPills) pillsOf[0] = presentation.mode   // the buttons stay as they are while they go
+        Unfold(withPills) {
+            Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 NowPill(interactive)
-                if (presentation.mode == TravelMode.Drive) AvoidPill(interactive)
+                if (pillsOf[0] == TravelMode.Transit) PreferPill(interactive) else AvoidPill(interactive)
             }
-            Spacer(Modifier.height(12.dp))
         }
-        Column(Modifier.verticalScroll(rememberScrollState(), enabled = interactive), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState(), enabled = interactive)) {
+          Column(Modifier.animateContentSize(dirResize()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             presentation.status.message?.takeUnless { Directions.routesStale && presentation.status == DirectionsStatus.Loading }?.let { BasicText(it, Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray)) }
             if (presentation.status.canRetry) {
                 // directionsRetryAction — blue text below the grey status, full-width 48 dp touch target.
@@ -583,10 +539,11 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
                     BasicText(if (presentation.status == DirectionsStatus.LocationPermission) "App settings" else "Location settings", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirBlue))
                 }
             }
+          }
             val stale = Directions.routesStale
-            presentation.routes.forEachIndexed { i, r ->
-                Box(Modifier.graphicsLayer { alpha = if (stale) 0.45f else 1f }) {
-                RouteRow(r, mode = if (stale) Directions.routesMode else presentation.mode, interactive = interactive && !stale, selected = i == presentation.selected, onSelect = { if (interactive) Directions.select(i) }, onGo = {
+            RouteSlots(presentation.routes, if (stale) Directions.routesMode else presentation.mode, stale) { i, r, mode, current ->
+                RouteRow(r, mode = mode, interactive = interactive && !stale && current, selected = i == presentation.selected, onSelect = { if (interactive) Directions.select(i) },
+                    onSteps = { stepsOf = r; DiagLog.post("dir steps route=$i") }, onAdvisories = { advisoriesOf = r; DiagLog.post("dir advisories n=${r.transit?.incidents?.size ?: r.warnings.size}") }, onGo = {
                     if (!interactive || Directions.place == null || Directions.mode != presentation.mode || Directions.routes.none { it === r }) return@RouteRow
                     // Purpose: GO hands off this row, not a freshly selected/default alternative.
                     // Contract: stale rows cannot launch; mode/token travel together. Unsupported modes stay
@@ -608,14 +565,38 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
                     Directions.onStartNavigation(NavigationRequest.forGo(last.placeId?.takeUnless(::isCoordinateId), last.name, lastCoordinates, presentation.mode, r.routeToken,
                         if (multi) destinationStops.map { it.placeId?.takeUnless(::isCoordinateId).orEmpty() } else emptyList(),
                         if (multi) destinationStops.map { it.name } else emptyList(),
-                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.first ?: Double.NaN else if (isCoordinateId(it.placeId)) it.lat ?: Double.NaN else Double.NaN } else emptyList(),
-                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.second ?: Double.NaN else if (isCoordinateId(it.placeId)) it.lon ?: Double.NaN else Double.NaN } else emptyList(),
+                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.first ?: Double.NaN else it.lat ?: Double.NaN } else emptyList(),
+                        if (multi) destinationStops.map { if (it.placeId == null) r.userPosition?.second ?: Double.NaN else it.lon ?: Double.NaN } else emptyList(),
                         Directions.avoidTolls, Directions.avoidHighways, routeIndex = i))
                 })
-                }
             }
         }
     }
+}
+
+private fun <T> dirResize() = tween<T>(LiveTune.dirResizeMs.coerceAtLeast(0), easing = FastOutSlowInEasing)
+
+/** The rows of the routes, one place for each: a new route fades in over the one before it while the row takes its height, a row that is
+ * not needed any more closes. (The iPhone changes them at once; owner 2026-12-30: softly.) [row] gets false for a route on its way out. */
+@Composable
+private fun RouteSlots(routes: List<RouteOption>, mode: TravelMode, stale: Boolean, row: @Composable (Int, RouteOption, TravelMode, Boolean) -> Unit) {
+    val most = remember { intArrayOf(0) }; most[0] = maxOf(most[0], routes.size)
+    val pale by androidx.compose.animation.core.animateFloatAsState(if (stale) 0.45f else 1f, tween(180), label = "routePale")
+    repeat(most[0]) { i -> key(i) {
+        val route = routes.getOrNull(i)
+        val last = remember { arrayOfNulls<Pair<RouteOption, TravelMode>>(1) }; if (route != null) last[0] = route to mode
+        val open = remember { androidx.compose.animation.core.MutableTransitionState(false) }; open.targetState = route != null
+        last[0]?.let { shown ->
+            androidx.compose.animation.AnimatedVisibility(open, enter = androidx.compose.animation.fadeIn(dirResize()) + androidx.compose.animation.expandVertically(dirResize()),
+                exit = androidx.compose.animation.fadeOut(dirResize()) + androidx.compose.animation.shrinkVertically(dirResize())) {
+                androidx.compose.animation.AnimatedContent(shown, contentKey = { (r, _) -> r.transit?.let { t -> t.parts to r.points.size } ?: System.identityHashCode(r) } /* new times of the same way: no fade */, label = "routeRow",
+                    transitionSpec = { androidx.compose.animation.ContentTransform(androidx.compose.animation.fadeIn(dirResize()), androidx.compose.animation.fadeOut(dirResize()),
+                        sizeTransform = androidx.compose.animation.SizeTransform(clip = false) { _, _ -> dirResize() }) }) { (r, m) ->
+                    androidx.compose.foundation.layout.Box(Modifier.padding(bottom = 8.dp).graphicsLayer { alpha = pale }) { row(i, r, m, r === route) }
+                }
+            }
+        }
+    } }
 }
 
 /**
@@ -626,13 +607,20 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
  * existing icon labels name each tab. Focus alone never changes mode or starts a route request.
  * Verification: source/syntax review; rendered close/reopen and input gating acceptance pending.
  */
+// iPhone (UISegmentedControl in UIKit 24B156): the pill swings in with damping 0.85 and response 0.4 s. That curve as an easing over 0.6 s, where it has settled.
+private const val PILL_MS = 600
+private val pillBounce = androidx.compose.animation.core.Easing { t ->
+    val w = 2 * Math.PI / 0.4; val z = 0.85; val wd = w * kotlin.math.sqrt(1 - z * z); val s = PILL_MS / 1000.0 * t
+    if (t >= 1f) 1f else (1 - kotlin.math.exp(-z * w * s) * (kotlin.math.cos(wd * s) + z * w / wd * kotlin.math.sin(wd * s))).toFloat()
+}
+
 @Composable
 private fun ModeSegment(mode: TravelMode, interactive: Boolean) {
     val modes = TravelMode.entries
     val idx = modes.indexOf(mode).coerceAtLeast(0)
     BoxWithConstraints(Modifier.fillMaxWidth().height(50.dp).clip(CircleShape).background(dirGroup).padding(4.dp)) {
         val segW = maxWidth / modes.size
-        val pillX by animateDpAsState(segW * idx, tween(260, easing = FastOutSlowInEasing), label = "modePill")
+        val pillX by animateDpAsState(segW * idx, tween(PILL_MS, easing = pillBounce), label = "modePill")
         // modeSelectorPill — one white capsule with a soft shadow that SLIDES under the selected mode icon (no per-tab fade).
         Box(Modifier.offset(x = pillX).width(segW).fillMaxHeight()
             .shadow(4.dp, CircleShape, clip = false, ambientColor = Color.Black.copy(alpha = 0.12f), spotColor = Color.Black.copy(alpha = 0.20f))
@@ -665,7 +653,7 @@ private fun StopsGroup(presentation: DirectionsPresentation, interactive: Boolea
     val rowPx = with(LocalDensity.current) { StopProvisional.rowHeight.toPx() }
     var dragIndex by remember { mutableIntStateOf(-1) }
     var dragDy by remember { mutableFloatStateOf(0f) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(dirGroup)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(dirGroup).animateContentSize(dirResize())) {
         val stops = presentation.stops
         stops.forEachIndexed { i, stop ->
             key(stop.uid) {
@@ -725,7 +713,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.connectorLine(below
 
 /** stopIcon — blue circle + white arrow (Your Location), red circle + white dot (destination), orange circle + white dot (stop). */
 @Composable
-private fun StopIcon(stop: Stop, isLast: Boolean) {
+internal fun StopIcon(stop: Stop, isLast: Boolean) {
     if (stop.placeId == null) {
         Box(Modifier.size(26.dp).clip(CircleShape).background(dirBlue), contentAlignment = Alignment.Center) {
             Image(painterResource(R.drawable.sf_location_fill), null, Modifier.height(13.dp), colorFilter = ColorFilter.tint(Color.White))
@@ -798,20 +786,21 @@ private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit,
  * Invocation: DirectionsPanel's retained presentation. Contract: Drive delegates to the unchanged
  * CarRouteRow body with gated callbacks; stale/closing car rows cannot launch or select. Other modes
  * receive their actual mode and gated callbacks. No inferred driving fallback.
- * Visual: car keeps its grey selection and green GO; Walk/Cycle add profiles, Transit shows its itinerary.
+ * Visual: car keeps its grey selection and green GO; Walk/Cycle add profiles, Transit has its own card and Steps page (TransitRoutes.kt).
  * Verification: baseline body comparison and syntax checks; rendered acceptance pending. */
 @Composable
-private fun RouteRow(r: RouteOption, mode: TravelMode, interactive: Boolean, selected: Boolean, onSelect: () -> Unit, onGo: () -> Unit) {
-    if (mode == TravelMode.Drive) CarRouteRow(r, selected, { if (interactive) onSelect() }, { if (interactive) onGo() })
-    else ModeRouteCard(r, mode, selected, interactive, onSelect, onGo)
+private fun RouteRow(r: RouteOption, mode: TravelMode, interactive: Boolean, selected: Boolean, onSelect: () -> Unit, onSteps: () -> Unit, onAdvisories: () -> Unit, onGo: () -> Unit) {
+    if (r.transit != null) TransitRouteCard(r, r.transit, selected, interactive, onSelect, onSteps, onAdvisories)
+    else if (mode == TravelMode.Drive) CarRouteRow(r, selected, { if (interactive) onSelect() }, { if (interactive) onGo() })
+    else ModeRouteCard(r, selected, interactive, onSelect, onAdvisories, onGo)
 }
 
 /**
  * Now / Avoid pills — ported from applemaps-consumer-nav ui/DirectionsSheet.kt (NowPill, AvoidPill, AvoidRow, MenuPill;
  * user 2026-12-01 "copied from consumer map on GitHub"), restyled to the iOS 26 screenshot: filled grey capsule (dirGroup),
  * 17 sp label + small down chevron. Dialog pop = consumer AppleEasing.Overshoot cubic (y>1, tween, no physics).
- * Now: Material3 time picker, Leave Now / Set -> Directions.setDeparture (Routes API departureTime, Drive + Transit).
- * Avoid: Tolls / Highways switches -> Directions.setAvoid (Routes API routeModifiers, Drive only; GO passes them to the
+ * Now: Material3 time picker, Leave Now / Set -> Directions.setDeparture (Drive + Transit).
+ * Avoid: Tolls / Highways switches -> Directions.setAvoid (Drive only; GO passes them to the
  * Nav SDK fallback RoutingOptions). Verification: compile + source review; on-device look UNVERIFIED.
  */
 private val pillOvershoot = androidx.compose.animation.core.CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.3f)
@@ -888,6 +877,31 @@ private fun AvoidPill(interactive: Boolean) {
                 AvoidRow("Avoid Tolls", tolls) { Directions.setAvoid(it, highways) }
                 Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp).background(dirDivider))
                 AvoidRow("Avoid Highways", highways) { Directions.setAvoid(tolls, it) }
+            }
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                BasicText("Done", Modifier.clip(RoundedCornerShape(8.dp)).clickable { open = false }.padding(horizontal = 20.dp, vertical = 6.dp),
+                    style = TextStyle(fontFamily = MapsTypography.family, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = dirBlue))
+            }
+        }
+    }
+}
+
+/** Public transport only: which kinds to use, the switches of Profile > Preferences > Transit. */
+@Composable
+private fun PreferPill(interactive: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    DirPill("Prefer", interactive) { open = true }
+    PillDialog(open, { open = false }) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (MapsAppearance.night) MapsAppearance.panel else Color(0xFFF2F2F2)).padding(20.dp)) {
+            BasicText("Prefer", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
+            Spacer(Modifier.height(16.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MapsAppearance.panel)) {
+                listOf("Bus" to "t_bus", "Subway & Light Rail" to "t_subway", "Commuter Rail" to "t_rail", "Ferry" to "t_ferry").forEachIndexed { i, (label, key) ->
+                    if (i > 0) Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp).background(dirDivider))
+                    AvoidRow(label, RoutePrefs.flag(key)) { Directions.setTransit(context, key, it) }
+                }
             }
             Spacer(Modifier.height(16.dp))
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {

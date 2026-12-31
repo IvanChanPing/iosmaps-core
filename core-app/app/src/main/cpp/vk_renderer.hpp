@@ -57,7 +57,7 @@ public:
         floorsBefore_ = std::move(floors_); floors_ = floors; floorFade_ = 0;
         if (labels_) { labels_->setFloors(floors_); labelRetry_ = true; }
     }
-    void setHiddenPlaces(bool icons, std::uint64_t place) { if (labels_ && labels_->setHidden(icons, place)) labelRetry_ = true; }
+    void setHiddenPlaces(bool icons, const HiddenPlace& place) { if (labels_ && labels_->setHidden(icons, place)) labelRetry_ = true; }
     // Looks of the map (mesh.hpp kLook...): a style key = style zoom + kLookKeys x look. from >= 0: tiles still show look `from`, moving to the
     // drawn key's look by mix 0..1; buildings 0..1 = navigation colours of raised buildings. lookReady: every tile drawn since expectLook had it.
     static constexpr int kLookKeys = 100;

@@ -246,7 +246,7 @@ internal fun SuggestedPlacesSection() {
 private fun SuggestedRow(s: SuggestedPlace) {
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     // Keyboard down first (the search field is focused on this screen), then the same direct-open path as the Places tiles.
-    val open = { DiagLog.post("suggested place tap"); focus.clearFocus(force = true); PlaceSearch.openPlace(s.place) }
+    val open = { DiagLog.post("suggested place tap"); focus.clearFocus(force = true); PlaceSearch.openKnown(s.place) }
     val user = PlaceSearch.userProvider()
     val line2 = listOfNotNull(s.place.type, user?.let { u -> formatDistance(u, s.place) }, s.price).joinToString(" · ")
     val line3 = listOfNotNull(s.openLine, s.rating?.let { "★ " + String.format(Locale.US, "%.1f", it) }).joinToString(" · ")

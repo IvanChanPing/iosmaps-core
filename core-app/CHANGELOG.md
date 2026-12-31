@@ -3,7 +3,17 @@
 Fresh C++ + Compose map app (applicationId com.iosmaps.core). Branch codex/native-map-build2-vulkan. Task journal:
 projects/iosmaps-core/JOURNAL.md on the build box. Times UTC.
 
+## 2026-12-30
+- 2026-12-30 16:00 — Public transport in Directions looks like the iPhone: time, next trains with live times, arrival and price, a row of signs of what to take, and the warnings. "Steps" opens the way on its own page. The map shows the ride in the colour of its line with its stations, and walks as dashes. The Steps page has the real logo of the operator (MTA, PATH, NJ Transit and all others), or the sign of the line when only one will do, "Transfer to the E train" where you change, disruptions in a yellow box, and "More" opens the card of the line with the next departures. On the map a station where you change shows both lines. Times refresh by themselves every 30 seconds. Entrances and exits are on the map. Stairs on a walk are round icons on the route that say which way they go; warnings stand in the card, and their height graph is flat when the way is flat. "Prefer" chooses bus, subway, rail or ferry. When you change the way to travel, the white pill bounces softly and the rows change smoothly.
+- 2026-12-30 14:15 — Directions now gets everything from Apple. Public transport routes work, with the lines, stations and departure times. So do leaving later and routes with stops on the way, and GO drives past those stops. The climb of a walk or a bike ride comes from Apple too, and you can leave out ferries.
+
 ## 2026-12-28
+- 2026-12-28 19:05 — The own icon and name of a place are now hidden under its pin also when the map has no id for them. The heading "Suggested Places" on the search page shows again; it was hidden behind the first photo.
+- 2026-12-28 17:49 — The X of the search now drops the sheet to half, as on the iPhone. Delis, steakhouses and the like get the fork picture.
+- 2026-12-28 17:38 — The pin has the soft shadow of the iPhone's pin under it now.
+- 2026-12-28 17:16 — The picture in the pin of a place is sharp now, and the map's own icon and name no longer show under the pin. Places from the suggestions get their own picture instead of a grey one.
+- 2026-12-28 17:16 — A tap on an empty spot of the map now makes the card of a place small instead of closing it. The X closes it.
+- 2026-12-28 17:16 — Home and Work show on the map as on the iPhone: nothing when far out, then a small dot, then an icon as large as the others. Their pin says Home or Work.
 - 2026-12-28 15:43 — The red pin of a long press now shrinks to a small icon on its spot when you tap away or close its card, as on the iPhone. Tap that icon and it grows back. A tap on an empty spot of the map now closes the card of a place.
 - 2026-12-28 15:20 — Pins have the size and shape of the iPhone now (they were about 15 % too small), both on a tapped place and on a long press. The red pin of a long press grows out of the spot and sways, its small dot grows last and stays still, and nothing fades.
 

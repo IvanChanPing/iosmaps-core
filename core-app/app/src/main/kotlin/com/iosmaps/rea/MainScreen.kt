@@ -484,7 +484,7 @@ fun MainScreen(
             }
             onDispose { PlaceSearch.onResultsListed = {}; PlaceSearch.onBackToResults = {} }
         }
-        fun collapse() {
+        fun collapse(to: HomeCardDetent = restDetent) {
             cancelCardRequest()
             HomeWorkPlaces.cancelChoosing() // explicit Close/Back abandons the picker; clear() below invalidates its requests
             val generation = ++closeGeneration
@@ -496,8 +496,8 @@ fun MainScreen(
                     withTimeoutOrNull(Provisional.keyboardCloseWaitMs) { snapshotFlow { imeInsets.getBottom(density) }.first { it == 0 } }
                     ensureActive()
                     if (generation != closeGeneration) return@launch
-                    DiagLog.post("card settle target=${restDetent.name} (after keyboard)")
-                    cardState.animateTo(restDetent, tween(Provisional.detentAnimMs, easing = FastOutSlowInEasing))
+                    DiagLog.post("card settle target=${to.name} (after keyboard)")
+                    cardState.animateTo(to, tween(Provisional.detentAnimMs, easing = FastOutSlowInEasing))
                 } finally {
                     if (generation == closeGeneration) { pendingClose = null; SearchCloseHold.active = false }
                 }
@@ -531,17 +531,16 @@ fun MainScreen(
                 focus.clearFocus()
             }
         }
-        // A tap on the empty map = the X of the place card (PlaceHeader's onClose below); the pin then shrinks to its small icon.
+        // A tap on the empty map lowers the place card to its title bar (owner 2026-12-28: minimize, not close); the place and its pin stay. X closes.
         SideEffect {
-            PlaceSearch.closeCard = {
-                val id = PlaceSearch.selectedId
-                if (id != null && !AirportCategoryReturn.tryReturn(id)) {
-                    DiagLog.post("map tap closes place card")
-                    if (LiveTune.placeXBack && !PlaceSearch.openedDirect) { PlaceSearch.deselect(); PlaceSearch.onBackToResults() } else collapse()
+            PlaceSearch.minimizeCard = {
+                if (PlaceSearch.selectedId != null && cardState.targetValue != HomeCardDetent.Small) {
+                    DiagLog.post("map tap minimizes place card")
+                    settle(HomeCardDetent.Small)
                 }
             }
         }
-        DisposableEffect(Unit) { onDispose { PlaceSearch.closeCard = {} } }
+        DisposableEffect(Unit) { onDispose { PlaceSearch.minimizeCard = {} } }
         BackHandler(enabled = modePickerOpen || searching || PlaceSearch.selectedId != null || cardState.targetValue == HomeCardDetent.Large) {
             if (modePickerOpen) modePickerOpen = false
             else if (AirportCategoryReturn.tryReturn(PlaceSearch.selectedId)) Unit // opened from an airport list -> back to that list
@@ -675,7 +674,7 @@ fun MainScreen(
             enabled = homeEnabled,
             query = query,
             searching = searching,
-            onClose = { if (homeEnabled) collapse() },
+            onClose = { if (homeEnabled) collapse(HomeCardDetent.Medium) },   // X of the search: down to half, as on the iPhone (seen there 2026-12-28)
             bottomSafeOffset = bottomSafeOffset,
             onHeaderMeasured = { measuredHeaderHeightPx = it },
             onBodyScrolling = { bodyScrolling = it },

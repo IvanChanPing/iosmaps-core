@@ -953,13 +953,20 @@ std::vector<std::uint8_t> envelope(const Request& r, bool phonetic) {
     Json points = Json::array({waypoint(place(r.fromLat, r.fromLng, r.course))});
     for (const auto& s : r.stops) points.push_back(waypoint(place(s[0], s[1], -1)));
     points.push_back(waypoint(place(r.toLat, r.toLng, -1)));
+    Json wishes = attributes(transport, r.avoidTolls, r.avoidHighways, r.pedestrianAvoids);
+    if (r.departAt > 0) wishes["timepoint"] = {{"time", r.departAt - kAppleEpoch}, {"type", 0}, {"currentUserTime", r.now - kAppleEpoch}};
+    if (transport == 1 && !r.avoidedTransit.empty()) wishes["transitOptions"]["avoidedModes"] = r.avoidedTransit;
+    if (transport == 1 && r.liveTransit) wishes["transitOptions"]["routingBehavior"] = 1;   // REAL_TIME_DISPLAY
     const auto body = encode(REQUEST, {{"waypointTypeds", points},
-                                       {"routeAttributes", attributes(transport, r.avoidTolls, r.avoidHighways, r.pedestrianAvoids)}, {"mainTransportTypeMaxRouteCount", 3},
+                                       {"routeAttributes", wishes}, {"mainTransportTypeMaxRouteCount", 3},
                                        {"clientCapabilities", capabilities(phonetic, r.live)}});
     return packet(44, body);
 }
 
-Json compactFromResponses(const std::vector<std::uint8_t>& writtenRaw, const std::vector<std::uint8_t>* phoneticRaw, bool live) {
+std::vector<std::uint8_t> bytesOf(const Json& base64) { return base64.is_string() ? unbase64(base64.get<std::string>()) : std::vector<std::uint8_t>{}; }
+Json pointsOf(const Json& points) { return basicPoints(bytesOf(points)); }
+
+Json compactFromResponses(const std::vector<std::uint8_t>& writtenRaw, const std::vector<std::uint8_t>* phoneticRaw, bool live, Json* whole) {
     const auto wb = reply(writtenRaw);
     Json written = decode(RESPONSE, wb.data(), wb.size());
     Json phonetic; bool havePhonetic = false;
@@ -970,7 +977,9 @@ Json compactFromResponses(const std::vector<std::uint8_t>& writtenRaw, const std
     for (Json* r : objects(written, "routes")) enrich(*r);
     for (Json* w : objects(written, "waypointRoutes")) for (Json* r : objects(*w, "routeLegs")) enrich(*r, live);
     const auto matches = alignPhonetic(written, havePhonetic ? &phonetic : nullptr);
-    return compact(written, matches, live);
+    Json out = compact(written, matches, live);
+    if (whole) *whole = std::move(written);
+    return out;
 }
 
 std::vector<std::uint8_t> tripUpdateEnvelope(const Json& ask) {

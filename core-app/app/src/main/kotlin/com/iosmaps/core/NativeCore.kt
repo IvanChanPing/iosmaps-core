@@ -95,7 +95,7 @@ object NativeCore {
     /** Every building of the place shows this floor from now on. */
     external fun setFloor(place: Long, ordinal: Int)
     /** Apple place id whose map icon hides because the selected pin stands there; 0 = none. */
-    external fun setPinnedPlace(place: Long)
+    external fun setPinnedPlace(id: Long, name: String, lat: Double, lon: Double)
     /** Persisted45degree oblique view; retained geometry, labels and native input share the same camera. */
     external fun setOblique(enabled: Boolean)
     /** 3D switch: raised buildings, landmark models and (Satellite) Flyover only while on; a tilt alone stays flat. */
@@ -212,6 +212,15 @@ object NativeCore {
      *  car's course 0..360 or -1. On failure returns {"error": "..."} (also in the core log). */
     external fun directions(fromLat: Double, fromLng: Double, toLat: Double, toLng: Double, mode: String,
                             avoidTolls: Boolean, avoidHighways: Boolean, course: Double): String
+    /** The rows of the route planner from Apple (C++ apple_planner.cpp). [points] = lat, lng of the start, every stop and the end;
+     *  [avoidedTransit] = 1 metro, 2 rail, 3 light rail, 4 bus, 5 ferry; [departAt] and [now] in Unix seconds, departAt 0 = leave now.
+     *  Returns {status, routes:[{name, expectedTime, distanceMeters, arrives, polyline, steps, climb ...}]} or {"error": "..."}.
+     *  Blocks for the network: call from a worker thread. */
+    external fun plannedRoutes(points: DoubleArray, mode: String, avoidTolls: Boolean, avoidHighways: Boolean, avoidedTransit: IntArray,
+                               departAt: Double, now: Double): String
+
+    /** The drawn pieces of a dashed line, [on] metres drawn and [off] metres left out: lat/lon pairs, a pair of NaN ends each piece (Rust zilch.rs). */
+    external fun routeDashes(points: DoubleArray, on: Double, off: Double): DoubleArray
 
     // ---- live trip (C++ nav_session.cpp, owner 2026-12-19). Only com.iosmaps.core.nav.NavTrip calls these. ----
     /** Starts a trip to [lat]/[lng] named [name] (replaces a running one); [stepsOnly] = iOS "Steps" trip, nothing spoken;

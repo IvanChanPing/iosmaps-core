@@ -30,6 +30,7 @@
 #include "transit.hpp"
 #include "vk_renderer.hpp"
 #include "vmp4.hpp"
+#include <cctype>
 #include <android/configuration.h>
 #include <android/thermal.h>
 #include <dirent.h>
@@ -116,7 +117,7 @@ ANativeWindow* pendingWindow = nullptr;
 ANativeWindow* currentWindow = nullptr;
 bool resized = false, goneRequested = false, goneDone = false;
 bool dirty = false;   // camera moved or new tile geometry arrived: the render thread draws a frame
-std::atomic<bool> placeIcons{true};std::atomic<std::uint64_t> pinnedPlace{0}; // map icons shown; the place under the selected pin (its own icon hides)
+std::atomic<bool> placeIcons{true};std::atomic<std::uint64_t> pinnedVersion{0}; // map icons shown; counts changes of pinnedHide
 std::atomic<bool> buildingLines{false}; // "Building lines": outlines around flat buildings
 std::atomic<bool> markingsVisible{true}; // UI changes visibility only; immutable source data remains resident
 // 3D switch (owner 2026-12-18 "u never fixed the 3d buildin always on prob"): raised buildings, landmark models and
@@ -308,6 +309,34 @@ std::map<int, MarkImageState> markImages;
 std::vector<int> markImageChanges;   // ids set or released since the renderer took them (released = absent from markImages)
 std::uint64_t markVersion = 0;
 std::vector<LabelTap> labelTaps, dotTaps;   // under mutex: what answers a tap (placeAt); written by the render thread
+struct PinnedWish { std::uint64_t id = 0; std::string name; double lat = 0, lon = 0; bool found = false, told = false; } pinnedWish;   // under mutex, see findPinned
+HiddenPlace pinnedHide;   // under mutex: the place under the selected pin, its own icon and name hide
+// Which label on the map is the place under the selected pin: the one with its id, else the nearest one of the same name within 60 m.
+// A label that is already hidden is not among labelTaps, so no hit keeps what is set. mutex held; true = another label hides from now on.
+bool findPinned() {
+    if (!pinnedWish.id && pinnedWish.name.empty()) return false;
+    std::uint64_t hit = 0; double best = 60;
+    if (!pinnedWish.told) {   // once per pin: what the map itself has within 60 m
+        std::string near; int n = 0;
+        for (const auto& t : labelTaps) if (std::hypot(t.lat - pinnedWish.lat, (t.lon - pinnedWish.lon) * std::cos(pinnedWish.lat * 3.14159265358979 / 180)) * 111320 < 60 && n++ < 5)
+            near += " | " + bareName(t.name) + " " + std::to_string(t.place);
+        if (n) { pinnedWish.told = true; diag::log("pinned place: %s %llu, on the map there:%s", pinnedWish.name.c_str(), static_cast<unsigned long long>(pinnedWish.id), near.c_str()); }
+    }
+    for (const auto& t : labelTaps) {
+        if (!t.place) continue;
+        if (t.place == pinnedWish.id) { hit = t.place; break; }
+        const std::string name = bareName(t.name);
+        if (pinnedWish.found || pinnedWish.name.empty() || name != pinnedWish.name) continue;   // found: a second shop of the same chain stays
+        const double north = (t.lat - pinnedWish.lat) * 111320, east = (t.lon - pinnedWish.lon) * 111320 * std::cos(pinnedWish.lat * 3.14159265358979 / 180);
+        if (const double away = std::hypot(north, east); away < best) { best = away; hit = t.place; }
+    }
+    if (!hit) return false;
+    pinnedWish.found = true;
+    if (pinnedHide.id == hit) return false;
+    pinnedHide.id = hit; ++pinnedVersion;
+    diag::log("pinned place: the map has it under %s id, %.0f m away", hit == pinnedWish.id ? "the same" : "another", hit == pinnedWish.id ? 0. : best);
+    return true;
+}
 struct ShownIncident { TrafficIncident what; float reach; };
 std::vector<ShownIncident> incidentTaps;   // under mutex: the traffic icons on screen (incidentAt)
 void worldFromLatLon(double lat, double lon, double& wx, double& wy);   // defined with project() below
@@ -2504,7 +2533,9 @@ void publishLabelTaps(const VkRenderer& renderer) {
     auto taps = renderer.labelTaps();
     std::lock_guard<std::mutex> l(mutex);
     labelTaps = std::move(taps);
+    if (findPinned()) { dirty = true; changed.notify_all(); }
 }
+HiddenPlace hiddenPlace;   // render thread: its copy of pinnedHide
 void renderLoop() {
     pthread_setname_np(pthread_self(), "core-render");
     std::unique_ptr<VkRenderer> renderer;
@@ -3856,7 +3887,7 @@ void renderLoop() {
             renderer->setFloors(floorChoice);
             indoorButton = std::move(button);
         }
-        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildingLines(buildingLines.load());renderer->setHiddenPlaces(!placeIcons.load(),pinnedPlace.load());renderer->setBuildings3d(standing);renderer->setCamera(cam);
+        const bool frameMarkings=markingsVisible.load();renderer->setMarkingsVisible(frameMarkings);renderer->setBuildingLines(buildingLines.load());if(static std::uint64_t seen=~0ull;seen!=pinnedVersion.load()){std::lock_guard<std::mutex> l(mutex);seen=pinnedVersion.load();hiddenPlace=pinnedHide;}renderer->setHiddenPlaces(!placeIcons.load(),hiddenPlace);renderer->setBuildings3d(standing);renderer->setCamera(cam);
         frameItems=fallback;
         // Satellite mode: no vector items (no map, labels, buildings, landmarks); OURS grey where imagery is missing.
         const auto result = renderer->drawTiles(satelliteMode ? kNoItems : frameItems, targetKey,
@@ -4826,9 +4857,11 @@ void setFloor(std::uint64_t venue,int ordinal) {
     {std::lock_guard<std::mutex> lock(mutex);floorChoice.chosen[venue]=ordinal;if(indoorButton.venue==venue)indoorButton.shown=ordinal;dirty=true;}
     diag::log("indoor floor chosen: place %llu ordinal %d",static_cast<unsigned long long>(venue),ordinal);changed.notify_all();
 }
-void setPinnedPlace(std::uint64_t place) {
-    if(pinnedPlace.exchange(place)==place)return;
-    {std::lock_guard<std::mutex> lock(mutex);dirty=true;}
+void setPinnedPlace(std::uint64_t id,std::string name,double lat,double lon) {
+    {std::lock_guard<std::mutex> lock(mutex);
+        name=bareName(name);
+        if(pinnedWish.id==id&&pinnedWish.name==name)return;   // still the same place: keep the label that was found for it
+        pinnedWish={id,std::move(name),lat,lon};pinnedHide={id,pinnedWish.name,0,0,60/(40075016.7*std::max(.01,std::cos(lat*kMapPi/180)))};worldFromLatLon(lat,lon,pinnedHide.x,pinnedHide.y);++pinnedVersion;findPinned();dirty=true;}
     changed.notify_all();
 }
 void setMarkingsVisible(bool visible) {

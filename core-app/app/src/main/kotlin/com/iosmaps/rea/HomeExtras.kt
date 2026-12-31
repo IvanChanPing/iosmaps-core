@@ -431,7 +431,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.SearchSuggestions(on
         // puts Recents once there are some is not captured (fresh sim has none); ours stay below. SuggestedPlaces.kt.
         if (LiveTune.iosSearchLook) {
             item(key = "searchTip") { Box(Modifier.padding(horizontal = MapsUiSpacing.contentHorizontalPaddingPoints.dp)) { SearchTipCard() } }
-            item(key = "suggestedPlaces") { Box(Modifier.padding(horizontal = MapsUiSpacing.contentHorizontalPaddingPoints.dp)) { SuggestedPlacesSection() } }
+            item(key = "suggestedPlaces") { Column(Modifier.padding(horizontal = MapsUiSpacing.contentHorizontalPaddingPoints.dp)) { SuggestedPlacesSection() } }
         }
         if (RecentSearches.items.isNotEmpty()) {
             item(key = "searchRecentsTitle") { Box(Modifier.padding(horizontal = MapsUiSpacing.contentHorizontalPaddingPoints.dp)) { GroupTitle(Verified_recentsTitle, chevron = true) } }

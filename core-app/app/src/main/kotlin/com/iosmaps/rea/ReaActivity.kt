@@ -111,7 +111,7 @@ abstract class ReaActivity : ComponentActivity() {
     private data class RouteLabelIcon(val image: BitmapDescriptor, val width: Int, val height: Int)
     private data class RouteLabelTag(val route: RouteOption)
     private inner class RouteVisual(var route: RouteOption, val points: List<LatLng>, val casing: Polyline, val stroke: Polyline,
-        val labelText: String, var label: Marker? = null, var labelSelected: Boolean? = null) {
+        val labelText: String, val transit: TransitRouteLine? = null /* drawn instead of casing and stroke, only while selected */, var notes: RouteNoteMarkers? = null /* stairs, only while selected */, var label: Marker? = null, var labelSelected: Boolean? = null) {
         val normalLabel by lazy { routeLabelIcon(labelText, false) }
         val selectedLabel by lazy { routeLabelIcon(labelText, true) }
     }
@@ -207,6 +207,7 @@ abstract class ReaActivity : ComponentActivity() {
         wireMapChrome(map)
         wirePlaceSearch(map)
         Directions.onRoutesChanged = { drawRoutes(map) }
+        Directions.onNoteChanged = { updateRouteLabels(map) }
         drawRoutes(map, viewportChanged = true)
         map.setOnPolylineClickListener { pl -> (pl.tag as? Int)?.let { Directions.select(it) } }
         map.setOnMapLoadedCallback { DiagLog.post("core map loaded (first frame)"); mapTilesLoaded = true }
@@ -495,37 +496,43 @@ abstract class ReaActivity : ComponentActivity() {
         }
     }
 
+    /** Home and Work on the map as in Apple Maps (seen there 2026-12-28, its zoom = ours + 1): nothing when far out, a small dot from 14.6, the round icon,
+     * as large as the other places' icons, from 16. While its card is open its pin stands there instead. */
     private fun wireHomeWorkMarkers(map: GoogleMap) {
-        val shown = ArrayList<Marker>()
+        val shown = ArrayList<Pair<String, Marker>>()
+        fun stepOf(zoom: Float) = if (zoom < LiveTune.homeWorkDotZoom) 0 else if (zoom < LiveTune.homeWorkIconZoom) 1 else 2
+        var step = stepOf(map.cameraPosition.zoom)
+        fun look(m: Marker, slot: String) {
+            m.isVisible = step > 0 && (m.tag as? PlaceResult)?.id != PlaceSearch.selectedId
+            if (step > 0) m.setIcon(homeWorkIcon(slot, step == 1))
+        }
+        homeWorkZoom = { zoom ->
+            val now = stepOf(zoom)
+            if (now != step) { step = now; shown.forEach { (slot, m) -> look(m, slot) }; if (shown.isNotEmpty()) DiagLog.post("home/work markers step=$now zoom=$zoom") }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 snapshotFlow { HomeWorkPlaces.home to HomeWorkPlaces.work }.collect { (home, work) ->
-                    shown.forEach { it.remove() }; shown.clear()
+                    shown.forEach { it.second.remove() }; shown.clear()
                     listOfNotNull(home?.let { "home" to it }, work?.let { "work" to it }).forEach { (slot, p) ->
-                        map.addMarker(MarkerOptions().position(LatLng(p.lat, p.lon)).anchor(0.5f, 0.5f).icon(homeWorkIcon(slot))
-                            .zIndex(-0.5f).title(if (slot == "home") "Home" else "Work")).let { m -> m.tag = p; shown += m }
+                        val name = if (slot == "home") "Home" else "Work"
+                        map.addMarker(MarkerOptions().position(LatLng(p.lat, p.lon)).anchor(0.5f, 0.5f).icon(homeWorkIcon(slot, false))
+                            .zIndex(-0.5f).title(name)).let { m -> m.tag = p.copy(name = name, address = p.address ?: p.name); shown += slot to m; look(m, slot) }
                     }
-                    DiagLog.post("home/work markers shown=${shown.size}")
+                    DiagLog.post("home/work markers shown=${shown.size} step=$step")
                 }
             }
         }
-    }
-
-    private fun homeWorkIcon(slot: String): BitmapDescriptor {
-        val d = resources.displayMetrics.density
-        val px = (LiveTune.homeWorkMarkerDp * d).roundToInt().coerceAtLeast(8)
-        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp); val r = px / 2f
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = android.graphics.Color.WHITE; c.drawCircle(r, r, r, paint)
-        val (top, bottom) = if (slot == "work") 0xFFAA8269.toInt() to 0xFF7B5844.toInt() else 0xFF30DBF9.toInt() to 0xFF059FB9.toInt()
-        paint.shader = android.graphics.LinearGradient(0f, 0f, 0f, px.toFloat(), top, bottom, android.graphics.Shader.TileMode.CLAMP)
-        c.drawCircle(r, r, r - 1.5f * d, paint); paint.shader = null
-        ContextCompat.getDrawable(this, if (slot == "work") R.drawable.ic_work_glyph else R.drawable.ic_home_glyph)?.let { g ->
-            val inset = (px * 0.22f).roundToInt()
-            g.setBounds(inset, inset, px - inset, px - inset); g.draw(c)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { snapshotFlow { PlaceSearch.selectedId }.collect { shown.forEach { (slot, m) -> look(m, slot) } } }
         }
-        return BitmapDescriptorFactory.fromBitmap(bmp)
+    }
+    private var homeWorkZoom: (Float) -> Unit = {}
+    private val homeWorkIcons = HashMap<String, BitmapDescriptor>()
+
+    private fun homeWorkIcon(slot: String, dot: Boolean): BitmapDescriptor = homeWorkIcons.getOrPut("$slot $dot ${LiveTune.homeWorkMarkerDp}") {
+        val d = resources.displayMetrics.density
+        BitmapDescriptorFactory.fromBitmap(PinDiscs.saved(resources, slot, ((if (dot) 6f else LiveTune.homeWorkMarkerDp) * d).roundToInt().coerceAtLeast(8), d, !dot))
     }
 
     private fun favouriteStarIcon(): BitmapDescriptor {
@@ -589,7 +596,8 @@ abstract class ReaActivity : ComponentActivity() {
         }
         map.setOnMarkerClickListener { marker ->
             val routeTag = marker.tag as? RouteLabelTag
-            if (routeTag != null) {
+            val note = marker.tag as? RouteNote
+            if (note != null) { Directions.openNote = note; DiagLog.post("dir note open kind=${note.kind}"); true } else if (routeTag != null) {
                 val index = Directions.routes.indexOfFirst { it === routeTag.route }
                 if (index >= 0) Directions.select(index)
                 true
@@ -610,7 +618,7 @@ abstract class ReaActivity : ComponentActivity() {
         map.onBadgeTap = { x, y -> mapMode == MapMode.Transit && !navigating && Directions.place == null && MapLine.tapBadge(x, y) }
         // A traffic icon opens its card; a tap anywhere else closes it.
         map.onIncidentTap = { x, y -> !navigating && Directions.place == null && MapIncident.tap(x, y) }
-        map.setOnMapClickListener { if (!navigating && Directions.place == null) PlaceSearch.closeCard() }
+        map.setOnMapClickListener { if (!navigating && Directions.place == null) PlaceSearch.minimizeCard() }
         map.setOnMapLongClickListener { position ->
             if (LiveTune.markMyLocation && !navigating && Directions.place == null) {
                 PlaceSearch.markLocation(this, position.latitude, position.longitude)
@@ -630,25 +638,29 @@ abstract class ReaActivity : ComponentActivity() {
                 routeFitSeq++
                 routeFitInFlight = 0
                 routeMotion.clear()
-                routeLines.forEach { it.casing.isVisible = false; it.stroke.isVisible = false; it.label?.isVisible = false }
+                routeLines.forEach { it.casing.isVisible = false; it.stroke.isVisible = false; it.label?.isVisible = false; it.transit?.hide(); it.notes?.hide() }
                 routesHidden = true
             }
             return
         }
         val rs = if (Directions.place == null) emptyList() else Directions.routes.toList()
+        if (!routesHidden && rs.size == routeLines.size && rs.indices.all { rs[it] === routeLines[it].route || rs[it].transit?.sameWay(routeLines[it].route.transit) == true && rs[it].points == routeLines[it].route.points })
+            rs.forEachIndexed { i, r -> routeLines[i].route = r }
         val replaced = routesHidden || rs.size != routeLines.size || rs.indices.any { rs[it] !== routeLines[it].route }
         if (replaced) {
             routeMotion.clear()
             routeFitPending = rs.isNotEmpty()
+            Directions.openNote = null
             val unused = routeLines.toMutableList()
             routeLines.clear(); routesHidden = false
             styledRoute = -1
             var reused = 0
             rs.forEachIndexed { i, r ->
                 val text = durationText(r.seconds)
-                val retained = unused.firstOrNull { it.route.points == r.points && it.labelText == text }
+                val retained = if (r.transit != null) null else unused.firstOrNull { it.transit == null && it.route.points == r.points && it.labelText == text }
                 if (retained != null) {
                     unused.remove(retained); reused++
+                    retained.notes?.hide(); retained.notes = r.notes.takeIf { it.isNotEmpty() }?.let { RouteNoteMarkers(map, it, d) }
                     retained.route = r; retained.stroke.tag = i; retained.stroke.isVisible = true
                     retained.casing.isVisible = false; retained.stroke.traffic = null; retained.stroke.color = 0xFF9CC9F5.toInt(); retained.stroke.zIndex = 1f
                     retained.label?.tag = RouteLabelTag(r)
@@ -657,11 +669,11 @@ abstract class ReaActivity : ComponentActivity() {
                 }
                 val points = r.geometry.points
                 val casing = map.addPolyline(PolylineOptions().addAll(points).width(LiveTune.routeCasingDp * d).color(0xFF004DE9.toInt()).zIndex(2f).visible(false))
-                val stroke = map.addPolyline(PolylineOptions().addAll(points).width(LiveTune.routeStrokeDp * d).color(0xFF9CC9F5.toInt()).clickable(true).zIndex(1f)).also { it.tag = i }
-                routeLines += RouteVisual(r, points, casing, stroke, text)
+                val stroke = map.addPolyline(PolylineOptions().addAll(points).width(LiveTune.routeStrokeDp * d).color(0xFF9CC9F5.toInt()).clickable(true).zIndex(1f).visible(r.transit == null)).also { it.tag = i }
+                routeLines += RouteVisual(r, points, casing, stroke, text, r.transit?.let { TransitRouteLine(map, points, it, d) }, r.notes.takeIf { it.isNotEmpty() }?.let { RouteNoteMarkers(map, it, d) })
             }
-            unused.forEach { it.casing.remove(); it.stroke.remove(); it.label?.remove() }
-            routeMotionToken = routeMotion.prepare(routeLines.map { RouteLineMotion.Track(it.route.geometry, it.casing, it.stroke) })
+            unused.forEach { it.casing.remove(); it.stroke.remove(); it.label?.remove(); it.transit?.hide(); it.notes?.hide() }
+            routeMotionToken = routeMotion.prepare(routeLines.filter { it.transit == null }.map { RouteLineMotion.Track(it.route.geometry, it.casing, it.stroke) })
             DiagLog.post("perf: route publication routes=${rs.size} reused=$reused removed=${unused.size}")
         }
         if (Directions.place == null) {
@@ -682,9 +694,12 @@ abstract class ReaActivity : ComponentActivity() {
         if (!replaced && selected == styledRoute && !viewportChanged) return
         routeLines.getOrNull(styledRoute)?.let {
             it.casing.isVisible = false; it.stroke.traffic = null; it.stroke.color = 0xFF9CC9F5.toInt(); it.stroke.zIndex = 1f
+            if (selected != styledRoute) { it.transit?.hide(); it.notes?.hide(); Directions.openNote = null }
         }
         val visual = routeLines[selected]
-        visual.casing.isVisible = true; visual.stroke.traffic = visual.route.traffic; visual.stroke.color = 0xFF00A1FE.toInt(); visual.stroke.zIndex = 3f
+        if (visual.transit != null) visual.transit.show(map.cameraPosition.zoom) else visual.casing.isVisible = true
+        visual.notes?.show()
+        visual.stroke.traffic = visual.route.traffic; visual.stroke.color = 0xFF00A1FE.toInt(); visual.stroke.zIndex = 3f
         routeMotion.refreshColors()
         styledRoute = selected
         val pts = visual.points
@@ -740,9 +755,11 @@ abstract class ReaActivity : ComponentActivity() {
             routeLabelKey = null
             routeLines.forEach { it.label?.isVisible = false }; return
         }
-        val key = listOf(map.cameraPosition, padding, panel.top, Directions.selected, mv.width, mv.height) + routeLines.map { System.identityHashCode(it) }
+        val key = listOf(map.cameraPosition, padding, panel.top, Directions.selected, mv.width, mv.height, Directions.openNote) + routeLines.map { System.identityHashCode(it) }
         if (key == routeLabelKey) return
         routeLabelKey = key
+        routeLines.getOrNull(Directions.selected)?.transit?.run { zoomed(map.cameraPosition.zoom); arrange(mv.width) }
+        routeLines.getOrNull(Directions.selected)?.notes?.arrange(Directions.openNote)
         val origin = IntArray(2); mv.getLocationInWindow(origin)
         val left = padding[0].toFloat(); val top = padding[1].toFloat()
         val right = (mv.width - padding[2]).toFloat()
@@ -755,6 +772,7 @@ abstract class ReaActivity : ComponentActivity() {
         val order = routeLines.indices.sortedBy { if (it == Directions.selected) 0 else 1 }
         for (index in order) {
             val visual = routeLines[index]
+            if (visual.transit != null) continue   // no minutes beside a train line, as on the iPhone
             val selected = index == Directions.selected
             val icon = if (selected) visual.selectedLabel else visual.normalLabel
             val halfWidth = icon.width / 2f + gap; val halfHeight = icon.height / 2f + gap
@@ -801,6 +819,7 @@ abstract class ReaActivity : ComponentActivity() {
     private var chromeAt = 0L
     /** moving: the heading in quarter degrees (under a quarter of a pixel at the compass needle), so tiny turns during a pinch draw nothing. */
     private fun publishCamera(map: GoogleMap, moving: Boolean = false) {
+        homeWorkZoom(map.cameraPosition.zoom)
         val p = map.cameraPosition
         if (p.zoom != MapChromeState.zoom) MapChromeState.zoomTick++
         MapChromeState.bearing = if (moving) kotlin.math.round(p.bearing * 4) / 4 else p.bearing; MapChromeState.tilt = p.tilt; MapChromeState.zoom = p.zoom; MapChromeState.latitude = p.target.latitude; MapChromeState.longitude = p.target.longitude
@@ -889,6 +908,9 @@ abstract class ReaActivity : ComponentActivity() {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         com.iosmaps.core.nav.NavTrip.start(this, request.lat, request.lon, request.name, stepsOnly = stepsOnly, preferRoute = request.routeIndex, transport = transport,
             avoidTolls = request.avoidTolls, avoidHighways = request.avoidHighways)
+        // The planner's stops (the last one is the destination). addStop puts a stop first, so they go in from the back.
+        for (i in request.stopLats.size - 2 downTo 0)
+            if (request.stopLats[i].isFinite() && request.stopLons[i].isFinite()) com.iosmaps.core.nav.NavTrip.addStop(request.stopLats[i], request.stopLons[i], request.stopNames[i])
     }
 
     private fun hasLocationPermission() =
