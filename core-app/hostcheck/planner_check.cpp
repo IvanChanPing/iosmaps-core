@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
             }
             if (s.at("icon") == "exit") {
                 const Json& r = s.at("ride");
-                check(r.at("from") == "Grand Central–42 St" && r.at("to") == "Brooklyn Bridge–City Hall" && r.at("stops").size() == 8, "from, to and the stops between");
+                check(r.at("from") == "Grand Central–42 St" && r.at("to") == "Brooklyn Bridge–City Hall" && r.at("stops").size() == 1 && r.at("stops")[0].at("name") == "14 St–Union Sq", "from, to and the one stop between: Apple says Ride 2 stops, seven stations are marked as skipped");
                 check(!say(r.at("text")).empty(), "how long the ride is");
             }
         }
@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
         for (const auto& p : ride.at("parts")) { check(p.at("from") == next && p.at("to") > p.at("from"), "the parts follow each other"); next = p.at("to").get<std::size_t>(); }
         check(next + 1 == t.at("polyline").size() && ride.at("parts").front().at("color") != 0 && ride.at("parts").back().at("color") == 0, "the parts cover the line: a ride, then a walk");
         const Json& dots = ride.at("stations");
-        check(dots.size() == 10 && dots.front().at("end") == true && dots.back().at("end") == true && dots[1].at("end") == false, "stations of the ride");
+        check(dots.size() == 3 && dots.front().at("end") == true && dots.back().at("end") == true && dots[1].at("end") == false, "stations of the ride");
 
         // Asked 2026-12-31, Flushing to Columbus Circle: Apple counts 7, 5, 1 / 14, 3 / 7, 5 stops; the E runs past three of its stations.
         int rides = 0, lines = 0;

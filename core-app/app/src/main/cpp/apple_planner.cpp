@@ -204,7 +204,7 @@ Json transit(const Json& route, const Json& data, const Json& limits) {
         } else if (isA(s, "GOTO_STOP") || isA(s, "WALK") || isA(s, "ARRIVE_AT_DESTINATION")) {
             const Json words = pieces(title);
             if (!words.empty()) steps.push_back({{"icon", isA(s, "WALK") ? "walk" : isA(s, "GOTO_STOP") ? "start" : "arrive"}, {"title", words}, {"note", pieces(note)},
-                {"area", around(isA(s, "WALK") ? pointsOf(at(at(at(at(data, "walkings"), index(at(s, "walkingIndex"))), "basicPoints"), std::int64_t(0))) : isA(s, "GOTO_STOP") ? place(at(s, "endingStopIndex"))
+                {"area", around(isA(s, "WALK") && index(at(s, "walkingIndex")) >= 0 ? pointsOf(at(at(at(at(data, "walkings"), index(at(s, "walkingIndex"))), "basicPoints"), std::int64_t(0))) : !isA(s, "ARRIVE_AT_DESTINATION") ? place(at(s, "endingStopIndex")) /* "Enter ... station" has no way of its own */
                     : line.empty() ? Json::array() : Json::array({line.back()}))}});
         } else if (isA(s, "PASS_STOP") && ride.is_object()) {
             // What a step says about time and skipping is about the stop it starts at. A skipped stop (an express) is no stop of this ride: Apple's own count leaves it out too.
