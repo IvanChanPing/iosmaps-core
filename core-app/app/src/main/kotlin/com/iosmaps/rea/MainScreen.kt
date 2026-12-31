@@ -654,6 +654,8 @@ fun MainScreen(
         // touches (consumed in the Initial pass) and stays out of accessibility. No place selected -> old behaviour
         // (card unplaced). LiveTune.dirOverCard=false restores the old behaviour everywhere.
         val dirPeek = LiveTune.dirOverCard && !homeEnabled && PlaceSearch.selectedId != null
+        // Only its top shows behind Directions: its lower edge goes up to that of the Directions sheet, or a strip of it sticks out below.
+        val peekLift by animateFloatAsState(if (directionsOpen && dirPeek) 1f else 0f, tween(Provisional.detentAnimMs, easing = FastOutSlowInEasing), label = "peekLift")
         Layout(
             modifier = Modifier.align(Alignment.BottomCenter)
                 .then(if (homeEnabled) Modifier else Modifier.clearAndSetSemantics {})
@@ -718,7 +720,13 @@ fun MainScreen(
             },
         ) { measurables, constraints ->
             val card = measurables.single().measure(constraints)
-            layout(card.width, card.height) { if (homeEnabled || dirPeek) card.place(0, 0) }
+            layout(card.width, card.height) {
+                if (homeEnabled || dirPeek) {
+                    val under = (ChromeGlass.panelInset + bottomSafeOffset) * (1f - cardState.progress(HomeCardDetent.Medium, HomeCardDetent.Large)) -
+                        (ExtrasProvisional.floatingInset + bottomSafeOffset) * (1f - cardProgress())
+                    card.place(0, if (shot) -(under.coerceAtLeast(0.dp) * peekLift).roundToPx() else 0)
+                }
+            }
         }
 
         // directionsPanel — full presentation survives logical close until AnimatedVisibility disposes exit.
