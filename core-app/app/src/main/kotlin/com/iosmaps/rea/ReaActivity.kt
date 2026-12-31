@@ -208,6 +208,7 @@ abstract class ReaActivity : ComponentActivity() {
         wirePlaceSearch(map)
         Directions.onRoutesChanged = { drawRoutes(map) }
         Directions.onNoteChanged = { updateRouteLabels(map) }
+        Directions.onShowArea = { a -> showStep(map, a) }
         drawRoutes(map, viewportChanged = true)
         map.setOnPolylineClickListener { pl -> (pl.tag as? Int)?.let { Directions.select(it) } }
         map.setOnMapLoadedCallback { DiagLog.post("core map loaded (first frame)"); mapTilesLoaded = true }
@@ -656,7 +657,7 @@ abstract class ReaActivity : ComponentActivity() {
             styledRoute = -1
             var reused = 0
             rs.forEachIndexed { i, r ->
-                val text = durationText(r.seconds)
+                val text = routeLabelText(r)
                 val retained = if (r.transit != null) null else unused.firstOrNull { it.transit == null && it.route.points == r.points && it.labelText == text }
                 if (retained != null) {
                     unused.remove(retained); reused++
@@ -723,6 +724,18 @@ abstract class ReaActivity : ComponentActivity() {
         DiagLog.post("dir drawn routes=${rs.size} selected=${Directions.selected} pts=${pts.size}")
     }
 
+    /** A tapped step of the Steps page: the map shows where it happens, above the Directions panel (the map's padding). */
+    private fun showStep(map: GoogleMap, area: DoubleArray) {
+        if (area.size != 4 || navigating) return
+        val sw = LatLng(area[0], area[1]); val ne = LatLng(area[2], area[3])
+        val wide = FloatArray(1); android.location.Location.distanceBetween(sw.latitude, sw.longitude, ne.latitude, ne.longitude, wide)
+        map.animateCamera(if (wide[0] < 250f) CameraUpdateFactory.newLatLngZoom(LatLng((area[0] + area[2]) / 2, (area[1] + area[3]) / 2), 16f)
+            else CameraUpdateFactory.newLatLngBounds(LatLngBounds.builder().include(sw).include(ne).build(), (32 * resources.displayMetrics.density).toInt()))
+    }
+
+    /** What stands in the bubble of a route: "$" first when it costs something, the time, and under it Apple's word for the route ("Fastest"). */
+    private fun routeLabelText(r: RouteOption) = (if (r.notices.any { it.kind == 3 }) "$" else "") + durationText(r.seconds) + (if (r.label.isEmpty()) "" else "\n" + r.label)
+
     private fun routeLabelIcon(text: String, selected: Boolean): RouteLabelIcon {
         routeLabelCache["$text|$selected"]?.let { return it }
         val d = resources.displayMetrics.density
@@ -731,8 +744,10 @@ abstract class ReaActivity : ComponentActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val metrics = paint.fontMetrics
-        val width = kotlin.math.ceil(paint.measureText(text) + 24 * d).toInt().coerceAtLeast(1)
-        val height = kotlin.math.ceil(metrics.descent - metrics.ascent + 16 * d).toInt().coerceAtLeast(1)
+        val money = text.startsWith("$"); val lines = text.removePrefix("$").split('\n')
+        val side = 12 * d + if (money) 24 * d else 0f; val line = metrics.descent - metrics.ascent
+        val width = kotlin.math.ceil(lines.maxOf { paint.measureText(it) } + side + 12 * d).toInt().coerceAtLeast(1)
+        val height = kotlin.math.ceil(line * lines.size + 16 * d).toInt().coerceAtLeast(1)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { density = Bitmap.DENSITY_NONE }
         val canvas = Canvas(bitmap)
         val blue = 0xFF0A84FF.toInt()
@@ -741,7 +756,13 @@ abstract class ReaActivity : ComponentActivity() {
         paint.style = Paint.Style.STROKE; paint.strokeWidth = d; paint.color = blue
         canvas.drawRoundRect(d / 2, d / 2, width - d / 2, height - d / 2, 12 * d, 12 * d, paint)
         paint.style = Paint.Style.FILL; paint.color = if (selected) 0xFFFFFFFF.toInt() else blue
-        canvas.drawText(text, 12 * d, 8 * d - metrics.ascent, paint)
+        lines.forEachIndexed { i, words -> paint.alpha = if (i == 0) 255 else 215; canvas.drawText(words, side, 8 * d - metrics.ascent + i * line, paint) }
+        if (money) {   // green disc with a white $
+            val x = 20 * d; val y = height / 2f
+            paint.color = 0xFF2FA866.toInt(); canvas.drawCircle(x, y, 9 * d, paint)
+            paint.color = 0xFFFFFFFF.toInt(); paint.textAlign = Paint.Align.CENTER; paint.textSize = 12 * d; paint.typeface = Typeface.DEFAULT_BOLD
+            canvas.drawText("$", x, y - (paint.ascent() + paint.descent()) / 2, paint)
+        }
         return RouteLabelIcon(BitmapDescriptorFactory.fromBitmap(bitmap), width, height)
             .also { if (routeLabelCache.size > 64) routeLabelCache.clear(); routeLabelCache["$text|$selected"] = it }
     }
@@ -767,6 +788,13 @@ abstract class ReaActivity : ComponentActivity() {
         val centreX = (left + right) / 2; val centreY = (top + bottom) / 2
         val gap = 6 * resources.displayMetrics.density
         val occupied = mutableListOf<Rect>()
+        // Not on the pin with its name, the start or a stairs sign, as long as the route has another place on the screen.
+        val dp = resources.displayMetrics.density; val keepFree = mutableListOf<Rect>()
+        routeLines.getOrNull(Directions.selected)?.let { v ->
+            fun around(at: LatLng, side: Float, up: Float, down: Float) { val p = map.projection.toScreenLocation(at); keepFree += Rect(p.x - side * dp, p.y - up * dp, p.x + side * dp, p.y + down * dp) }
+            v.points.lastOrNull()?.let { around(it, 36f, 96f, 26f) }; v.points.firstOrNull()?.let { around(it, 14f, 14f, 14f) }
+            v.notes?.places()?.forEach { around(it, 14f, 14f, 14f) }
+        }
         val projection = map.projection
         val onScreen = projection.visibleRegion.latLngBounds
         val order = routeLines.indices.sortedBy { if (it == Directions.selected) 0 else 1 }
@@ -779,6 +807,7 @@ abstract class ReaActivity : ComponentActivity() {
             var anchor: LatLng? = null
             var bounds: Rect? = null
             var best = Float.POSITIVE_INFINITY
+            for (free in listOf(true, false)) { if (anchor != null) break
             for (point in visual.points) {
                 if (!onScreen.contains(point)) continue
                 val screen = projection.toScreenLocation(point)
@@ -786,10 +815,11 @@ abstract class ReaActivity : ComponentActivity() {
                 val t = screen.y - halfHeight; val b = screen.y + halfHeight
                 if (l < left || r > right || t < top || b > bottom) continue
                 if (occupied.any { l < it.right && r > it.left && t < it.bottom && b > it.top }) continue
+                if (free && keepFree.any { l < it.right && r > it.left && t < it.bottom && b > it.top }) continue
                 val dx = screen.x - centreX; val dy = screen.y - centreY
                 val score = dx * dx + dy * dy
                 if (score < best) { best = score; anchor = point; bounds = Rect(l, t, r, b) }
-            }
+            } }
             if (anchor == null || bounds == null) { visual.label?.isVisible = false; continue }
             occupied.add(bounds)
             val marker = visual.label ?: map.addMarker(MarkerOptions().position(anchor).anchor(0.5f, 0.5f)
