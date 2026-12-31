@@ -321,6 +321,13 @@ void VkLabels::layout(LayoutJob& job,LayoutResult& out){
         else{k.px=float((k.x-camera.cx)*camera.pixelsPerWorld()+width/2.);k.py=float((k.y-camera.cy)*camera.pixelsPerWorld()*camera.groundCos()+height/2.);}
         on=on&&k.px>=0&&k.py>=0&&k.px<float(width)&&k.py<float(height)&&(keeps==&roadKeeps_||layoutCount_-k.layout<=2);
         if(on)++it;else it=keeps->erase(it);}
+    // The name under the open place's pin is drawn by the app (ResultPinMotion.kt: 13 sp bold, at most two lines of 130 dp, from 5 dp under the place): it
+    // keeps its room, so no name of the map lies on it.
+    if(!job.hidePlace.name.empty()){float px=0,py=0;bool on=true;
+        if(job.globeOn)globe::project(job.globeView,latOf(job.hidePlace.y),2*pi*job.hidePlace.x-pi,0,px,py,on);
+        else{px=float((job.hidePlace.x-camera.cx)*camera.pixelsPerWorld()+width/2.);py=float((job.hidePlace.y-camera.cy)*camera.pixelsPerWorld()*camera.groundCos()+height/2.);}
+        const float wide=float(job.hidePlace.name.size())*7.5f,half=std::min(wide,130.f)/2*density,high=(wide>130?38.f:22.f)*density;
+        if(on)collision.admit({px-half,py,px+half,py+high});}
     std::vector<Candidate> nearestFirst;
     if(!roadKeeps_.empty()){
         struct Piece { double away;std::size_t slot; };

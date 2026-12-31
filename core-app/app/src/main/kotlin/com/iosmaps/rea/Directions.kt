@@ -500,7 +500,7 @@ internal fun DirectionsPanel(presentation: DirectionsPresentation, interactive: 
             while (true) { kotlinx.coroutines.delay(30_000); Directions.refreshTransit() }
         }
     }
-    Column(modifier.then(if (interactive) Modifier else Modifier.clearAndSetSemantics {}).glass(RoundedCornerShape(ChromeGlass.panelCorner), fill = 0.97f) /* near-opaque: nothing behind shows through (user 2026-11-30) */.padding(horizontal = 16.dp, vertical = 14.dp)) {
+    Column(modifier.then(if (interactive) Modifier else Modifier.clearAndSetSemantics {}).glass(RoundedCornerShape(ChromeGlass.panelCorner), fill = 1f) /* nothing behind shows through (user 2026-11-30); at 0.97 the place card did */.padding(horizontal = 16.dp, vertical = 14.dp)) {
         // directionsTitleRow — "Directions" large bold left, grey X circle right.
         Row(verticalAlignment = Alignment.CenterVertically) {
             BasicText("Directions", Modifier.weight(1f), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))

@@ -27,7 +27,7 @@ import kotlin.math.min
  * Status: the blur itself is drawn and checked on the build box (hostcheck/glass_check.cpp); on a phone UNVERIFIED.
  */
 internal object MapGlass {
-    class Piece { var at: LayoutCoordinates? = null; var radiusPx = 0f; var alpha: () -> Float = { 1f } }
+    class Piece { var at: LayoutCoordinates? = null; var radius: () -> Float = { 0f }; var alpha: () -> Float = { 1f } }
     val pieces = LinkedHashSet<Piece>()
     private var sent = FloatArray(0)
     private var sentSaturation = 1f
@@ -42,13 +42,13 @@ internal object MapGlass {
             val a = at.localToRoot(Offset.Zero); val b = at.localToRoot(Offset(at.size.width.toFloat(), at.size.height.toFloat()))
             if (alpha <= 0.01f || b.x - a.x < 1f || b.y - a.y < 1f) continue
             out[n++] = a.x; out[n++] = a.y; out[n++] = b.x - a.x; out[n++] = b.y - a.y
-            out[n++] = min(p.radiusPx, min(b.x - a.x, b.y - a.y) / 2); out[n++] = alpha
+            out[n++] = min(p.radius(), min(b.x - a.x, b.y - a.y) / 2); out[n++] = alpha
         }
         send(out.copyOf(n), saturation)
     }
 
-    /** The trip screen is gone: no blur on the browse map. */
-    fun clear() { pieces.clear(); send(FloatArray(0), 1f) }
+    /** The trip screen is gone: no blur until another screen says where its pieces are. Every piece leaves [pieces] by itself; those of the browse screen stay. */
+    fun clear() { send(FloatArray(0), 1f) }
 
     private fun send(now: FloatArray, saturation: Float) {
         if (now.contentEquals(sent) && saturation == sentSaturation) return
@@ -58,11 +58,25 @@ internal object MapGlass {
     }
 }
 
+/** Keeps the blur under the pieces of a screen that is not the trip screen: said again whenever the window draws, so a still screen costs nothing. */
+@androidx.compose.runtime.Composable
+internal fun MapGlassFollows() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(view) {
+        val each = android.view.ViewTreeObserver.OnPreDrawListener { MapGlass.publish(1f); true }
+        view.viewTreeObserver.addOnPreDrawListener(each)
+        onDispose { view.viewTreeObserver.removeOnPreDrawListener(each); MapGlass.clear() }
+    }
+}
+
 /** This piece shows the map blurred behind it. [radius] = its corners; [alpha] follows its fade; [on] = false for a solid piece. */
-internal fun Modifier.mapGlass(radius: Dp, on: Boolean = true, alpha: () -> Float = { 1f }): Modifier = if (!on) this else composed {
+internal fun Modifier.mapGlass(radius: Dp, on: Boolean = true, alpha: () -> Float = { 1f }): Modifier = if (!on) this else mapGlass({ radius }, alpha)
+/** The same for a piece whose corners change while it moves. */
+internal fun Modifier.mapGlass(radius: () -> Dp, alpha: () -> Float): Modifier = composed {
     val piece = remember { MapGlass.Piece() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
     piece.alpha = alpha
-    piece.radiusPx = with(androidx.compose.ui.platform.LocalDensity.current) { radius.toPx() }
+    piece.radius = { with(density) { radius().toPx() } }
     DisposableEffect(piece) { MapGlass.pieces.add(piece); onDispose { MapGlass.pieces.remove(piece) } }
     onGloballyPositioned { piece.at = it }
 }

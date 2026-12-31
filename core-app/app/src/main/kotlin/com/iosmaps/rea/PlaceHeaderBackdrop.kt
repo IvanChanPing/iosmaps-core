@@ -60,6 +60,7 @@ internal fun BoxScope.PlaceHeaderBackdrop(
     hazeState: HeaderBlurSources,
     headerHeightPx: () -> Int,
     listState: () -> LazyListState?,
+    glass: () -> Float = { 0f }, // the map shows blurred through the card: then nothing solid lies under the resting header
 ) {
     val currentHeader by rememberUpdatedState(headerHeightPx)
     val currentList by rememberUpdatedState(listState)
@@ -151,7 +152,7 @@ internal fun BoxScope.PlaceHeaderBackdrop(
             }
         } else Modifier.hazeBlur(HazeInput.Sources(hazeState.haze), style, performanceMode = mode, expandLayerBounds = true)))
     if (enabled) Box(Modifier.matchParentSize().drawBehind {
-        val alpha = solidAlpha()
+        val alpha = solidAlpha() * (1f - glass())
         if (alpha > 0f) drawRect(sheetPanel.copy(alpha = alpha))
     })
 }

@@ -115,6 +115,8 @@ object LiveTune {
     var suggestedPlaces = true        // focused search: Suggested Places (Places searchNearby, popular food nearby)
     var suggestedCount = 6            // how many suggested places (2 per swipe page)
     var suggestedCardCornerDp = 26f   // tip + suggested card corner (matched by eye to the iOS screenshot)
+    var placeGlass = true             // the map blurred behind the place card (owner 2026-12-31); drawn by the map itself (MapGlass.kt)
+    var placeGlassFill = 0.6f         // the card's colour over that blur: as the trip screen's tray and buttons
     var dirOverCard = true            // Directions sheet stacked over the still-visible place card (iOS sim 2026-12-05)
     var cardTopHalo = true            // iOS soft grey glow around the sheet's top edge (sim 2026-12-05), Android 9+
     var cardHaloBlurDp = 9f           // its blur radius (iOS band ~7-10 pt)
