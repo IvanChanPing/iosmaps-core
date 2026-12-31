@@ -125,7 +125,10 @@ data class TransitDirection(
     val shield: TransitShield?,
     val departures: List<TransitDeparture>,
     val frequency: String?,   // "Every 9 min" / "Every 4–11 min" from departureFrequency
+    val stopId: String? = null,   // this station for the trains of this row; with a departure's tripId the key for all stops of that train
 )
+/** One stop of one train. shields = the other lines that stop there. */
+data class TripStop(val id: String, val name: String, val timeMs: Long?, val shields: List<TransitShield>)
 /** One white box on the card ("6 Train"): Apple's departureSequenceContainer, or one line when absent. */
 data class TransitGroup(val title: String, val shield: TransitShield?, val directions: List<TransitDirection>)
 data class TransitIncident(val title: String, val message: String?, val details: String?, val updatedMs: Long?, val icon: String?, val lineMuids: List<String>)

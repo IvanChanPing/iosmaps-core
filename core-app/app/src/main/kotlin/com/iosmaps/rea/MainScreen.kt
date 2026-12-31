@@ -1,5 +1,6 @@
 package com.iosmaps.rea
 
+import com.iosmaps.core.nav.glassShadow
 import com.iosmaps.core.nav.mapGlass
 import com.iosmaps.core.R
 
@@ -1040,7 +1041,7 @@ private fun HomeCard(
     val placeFill = { val solid = glassFill?.invoke()?.coerceIn(0f, 1f) ?: 1f; if (glassed) solid + (LiveTune.placeGlassFill - solid) * placeGlass() else solid }
     val shellFill: (() -> Float)? = if (glassFill == null) null else ({ glassFill() * (1f - placeGlass()) })
     if (glassed && (selectedPlace != null || retainedPlace != null)) com.iosmaps.core.nav.MapGlassFollows()
-    Box(modifier.graphicsLayer { alpha = if (AirportCategoryReturn.sheetOpen) 0f else 1f }.mapGlass(topCorner, placeGlass).liveCardSurface(topCorner, bottomCorner, shellFill, geometrySettled)) {
+    Box(modifier.graphicsLayer { alpha = if (AirportCategoryReturn.sheetOpen) 0f else 1f }.mapGlass(topCorner, placeGlass).liveCardSurface(topCorner, bottomCorner, shellFill, geometrySettled, placeGlass)) {
     presentations.forEach { place ->
     androidx.compose.runtime.key(place?.id ?: "browse") {
     val outgoing = place != null && selectedPlace == null
@@ -1482,15 +1483,17 @@ private fun homeCardShape(top: Dp, bottom: Dp): androidx.compose.ui.graphics.Sha
  * Contract: the owning anchored sheet reports settlement explicitly; cached masks may be reused during motion.
  * Visual: original glass/opaque fill and rounded outline; liquid-glass keeps its existing renderer.
  * Verification: PSI/source only; rendered equivalence and frame cost pending. */
-private fun Modifier.liveCardSurface(top: () -> Dp, bottom: () -> Dp, fill: (() -> Float)?, settled: () -> Boolean): Modifier {
+private fun Modifier.liveCardSurface(top: () -> Dp, bottom: () -> Dp, fill: (() -> Float)?, settled: () -> Boolean, glass: () -> Float = { 0f } /* how much of the blurred map shows */): Modifier {
     if (fill != null && (DevFlags.liquidGlass || ChromeGlass.mapBlur)) return this.cardTopHalo(top, bottom, settled).glass(homeCardShape(top(), bottom()), fill())
-    return (if (fill != null) this.cardTopHalo(top, bottom, settled) else this).graphicsLayer {
+    // Over the blurred map the shadow is drawn outside the card only: Android's own shows through as a lighter rectangle (see glassShadow).
+    return (if (fill != null) this.cardTopHalo(top, bottom, settled).glassShadow(16.dp, glass) { homeCardShape(top(), bottom()) } else this).graphicsLayer {
         shape = homeCardShape(top(), bottom())
         clip = true
         if (fill != null) {
-            shadowElevation = 16.dp.toPx()
-            ambientShadowColor = Color.Black.copy(alpha = 0.22f)
-            spotShadowColor = Color.Black.copy(alpha = 0.38f)
+            val solid = 1f - glass()
+            shadowElevation = if (solid > 0f) 16.dp.toPx() else 0f
+            ambientShadowColor = Color.Black.copy(alpha = 0.22f * solid)
+            spotShadowColor = Color.Black.copy(alpha = 0.38f * solid)
         }
     }.then(if (fill != null) Modifier.drawBehind { drawRect(MapsAppearance.panel.copy(alpha = fill())) } else Modifier.background(Provisional.cardColor))
 }
