@@ -761,12 +761,13 @@ private fun StopRow(
  * Invocation: DirectionsPanel alternatives. Contract: numeric distanceMeters is converted only for display
  * through DistanceUnits; same units/thresholds as the place card. Selection tint/actions unchanged.
  * Verification: source/syntax review; rendered locale and route acceptance pending. */
-/** Purpose/Visual: route row's existing grey selected fill fades over 200 ms, retaining geometry and GO.
+/** Purpose/Visual: route row's blue selected fill fades over 200 ms, retaining geometry and GO.
  * Invocation: DirectionsPanel selection. Contract: explicit tween changes colour only; callbacks/data unchanged.
  * Verification: source review; Android compilation and rendered selection acceptance pending. */
 @Composable
 private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit, onAdvisories: () -> Unit, onGo: () -> Unit) {
-    val fill by animateColorAsState(if (selected) dirGroup else Color.Transparent, tween(200), label = "routeSelection")
+    val fill by animateColorAsState(if (selected) Color(0xFF007AFF) else Color.Transparent, tween(200), label = "routeSelection")   // blue as walk, transit and bike (owner 2026-12-31)
+    val main = if (selected) Color.White else MapsAppearance.foreground; val grey = if (selected) Color.White.copy(alpha = 0.85f) else dirGray
     // Rust computes from the selected departure; Android supplies the existing time presentation.
     val eta = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date(
         com.iosmaps.core.SmallIssues.eta(System.currentTimeMillis(), Directions.departAtMs, r.seconds)))
@@ -776,10 +777,10 @@ private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            BasicText(durationText(r.seconds), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
-            BasicText("$eta ETA · ${DistanceUnits.format(r.meters.toDouble())}", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray))
-            listOfNotNull(r.label.takeIf { it.isNotEmpty() && r.notices.none { n -> n.text.startsWith(it) } }, r.description?.let { "Via $it" }).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { BasicText(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray)) }
-            RouteNotices(r, dirGray, dirBlue, onAdvisories)
+            BasicText(durationText(r.seconds), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = main))
+            BasicText("$eta ETA · ${DistanceUnits.format(r.meters.toDouble())}", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = grey))
+            listOfNotNull(r.label.takeIf { it.isNotEmpty() && r.notices.none { n -> n.text.startsWith(it) } }, r.description?.let { "Via $it" }).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { BasicText(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = grey)) }
+            RouteNotices(r, grey, if (selected) Color.White else dirBlue, onAdvisories)
         }
         Spacer(Modifier.width(12.dp))
         Box(
@@ -793,7 +794,7 @@ private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit,
  * Invocation: DirectionsPanel's retained presentation. Contract: Drive delegates to the unchanged
  * CarRouteRow body with gated callbacks; stale/closing car rows cannot launch or select. Other modes
  * receive their actual mode and gated callbacks. No inferred driving fallback.
- * Visual: car keeps its grey selection and green GO; Walk/Cycle add profiles, Transit has its own card and Steps page (TransitRoutes.kt).
+ * Visual: car has the blue selection of the others and a green GO; Walk/Cycle add profiles, Transit has its own card and Steps page (TransitRoutes.kt).
  * Verification: baseline body comparison and syntax checks; rendered acceptance pending. */
 @Composable
 private fun RouteRow(r: RouteOption, mode: TravelMode, interactive: Boolean, selected: Boolean, onSelect: () -> Unit, onSteps: () -> Unit, onAdvisories: () -> Unit, onGo: () -> Unit) {
