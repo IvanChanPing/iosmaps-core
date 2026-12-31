@@ -16,8 +16,6 @@
 #include "globe.hpp"
 #include "elevation_raster.hpp"
 #include <volk.h>
-#include <cctype>
-#include <string>
 #include <unordered_map>
 #include <map>
 #include <set>
@@ -27,15 +25,6 @@
 #include <memory>
 #include <chrono>
 namespace iosmaps::core {
-// Letters and digits only, small: "Joe's\nPizza" and "Joes Pizza" are one name.
-inline std::string bareName(const std::string& s) {
-    std::string out;
-    for (const char c : s) { const auto u = static_cast<unsigned char>(c); if (u >= 0x80 || std::isalnum(u)) out += static_cast<char>(u < 0x80 ? std::tolower(u) : u); }
-    return out;
-}
-// The place the selected pin stands for: its own icon and name are left out. Some of the map's names have no id; those are known by name and spot.
-struct HiddenPlace { std::uint64_t id = 0; std::string name; double x = 0, y = 0, reach = 0;   // bareName, where on the map (0..1), how near is the same place
-    bool operator==(const HiddenPlace& o) const { return id == o.id && name == o.name && x == o.x && y == o.y && reach == o.reach; } };
 // A label the user can tap (icons with their names, station names): anchor in degrees, box in pixels around it.
 struct LabelTap { double lat=0,lon=0;std::array<float,4> box{};std::string name;std::uint64_t place=0;
     struct Badge { std::array<float,4> box{};std::vector<std::uint64_t> lines; };   // a line's badge under a station name, and the lines it stands for
@@ -69,8 +58,8 @@ public:
     void draw(VkCommandBuffer,unsigned,const float[4],Stats&);
     // Current globe view (nullptr = flat map); set by the renderer every frame before prepare()/draw().
     // Places left out of the next layouts: all map icons ("Place Icons" setting; transit signs stay), or the one the selected pin stands for.
-    bool setHidden(bool icons,const HiddenPlace& place){const bool changed=icons!=hideIcons_||!(place==hidePlace_);if(changed){hideIcons_=icons;hidePlace_=place;}return changed;}
-    bool hideIcons_=false;HiddenPlace hidePlace_;
+    bool setHidden(bool icons,std::uint64_t place){const bool changed=icons!=hideIcons_||place!=hidePlace_;hideIcons_=icons;hidePlace_=place;return changed;}
+    bool hideIcons_=false;std::uint64_t hidePlace_=0;
     void setFloors(const ShownFloors& floors){floors_=floors;}   // indoor maps: names of other floors are left out of the next layouts
     ShownFloors floors_;
     void setGlobe(const globe::View* view){globeOn_=view!=nullptr;if(view)globeView_=*view;}
@@ -137,7 +126,7 @@ private:
         float anchorX=0,anchorY=0;bool globe=false;double lat=0,lon=0,h=0;float offX=0,offY=0;std::string name;std::uint64_t place=0;std::array<float,4> box{};RoadEnds ends;std::vector<LabelTap::Badge> badges;std::vector<LayoutQuad> quads;
         std::shared_ptr<const LabelData> text; };
     struct LayoutJob { std::uint64_t frame=0,generation=0;std::vector<Tile> tiles;CameraState camera;bool globeOn=false;globe::View globeView{};
-        std::vector<Elevation> elevation;float elevationLift=0;double elevationZero=0;bool hideIcons=false;HiddenPlace hidePlace;ShownFloors floors; };
+        std::vector<Elevation> elevation;float elevationLift=0;double elevationZero=0;bool hideIcons=false;std::uint64_t hidePlace=0;ShownFloors floors; };
     struct LayoutResult { std::uint64_t generation=0;CameraState camera;std::vector<PlannedUnit> units;
         std::vector<std::shared_ptr<GlyphCell>> held;std::size_t pending=0,alternates=0;bool again=false;double ms=0; };   // again: lay out once more, some names wait for the zoom to rest
     // Street names keep their place on the ground (owner 2026-12-24 "Loo at park av"): the last place of every name on screen (world 0..1),

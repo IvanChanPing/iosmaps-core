@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app icon on the home screen: ic_logo_front (blue arrow) over ic_logo_back (map). -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_logo_back" />
+    <foreground android:drawable="@drawable/ic_logo_front" />
+    <monochrome android:drawable="@drawable/ic_logo_mono" />
+</adaptive-icon>

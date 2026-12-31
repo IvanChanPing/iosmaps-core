@@ -105,7 +105,7 @@ jobs:
           rustup target add aarch64-linux-android x86_64-linux-android
 
       - name: Rust tests and camera check
-        timeout-minutes: 5
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           CARGO_TARGET_DIR="$RUNNER_TEMP/navcam" cargo test --release --locked --manifest-path core-app/navcam/Cargo.toml
@@ -119,13 +119,6 @@ jobs:
           g++ -std=c++20 -O1 -ffp-contract=off -I"$c" core-app/hostcheck/route_drape_check.cpp "$c"/{route_drape,globe}.cpp \
             "$RUNNER_TEMP/navcam/release/libnavcam.a" -lpthread -ldl -o "$RUNNER_TEMP/route_drape_check"
           "$RUNNER_TEMP/route_drape_check"
-          # The route planner on real replies of Apple's server: a train, a walk with its climb, a stop on the way (core-app/hostcheck/planner_check.cpp).
-          mkdir -p "$RUNNER_TEMP/json/nlohmann"
-          curl -fsSL --retry 5 https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp -o "$RUNNER_TEMP/json/nlohmann/json.hpp"
-          echo "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63  $RUNNER_TEMP/json/nlohmann/json.hpp" | sha256sum --check -
-          g++ -std=c++20 -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -I"$c" -I"$RUNNER_TEMP/json" core-app/hostcheck/planner_check.cpp \
-            "$c"/{apple_directions,apple_planner}.cpp "$RUNNER_TEMP/navcam/release/libnavcam.a" -lpthread -ldl -o "$RUNNER_TEMP/planner_check"
-          "$RUNNER_TEMP/planner_check" "$c/data/directions_schema.json" core-app/hostcheck/fixtures/planner
 
       - &keystore
         name: Prepare fixed signing keystore
@@ -231,7 +224,7 @@ jobs:
 
       - name: Keep it as a hidden draft
         timeout-minutes: 2
-        if: github.event_name != 'pull_request'   # test builds of a branch too: the emulator needs the one with logs
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

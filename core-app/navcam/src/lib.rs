@@ -42,7 +42,6 @@ pub mod transit;
 pub mod transit_layout;
 pub mod venues;
 pub mod view_cells;
-pub mod zilch;
 use table::{FIRST_LANE, INCIDENT, RULES, STYLES};
 
 pub struct Style {
