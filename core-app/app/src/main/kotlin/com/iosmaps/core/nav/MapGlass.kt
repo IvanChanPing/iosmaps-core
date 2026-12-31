@@ -87,18 +87,22 @@ internal fun Modifier.mapGlass(radius: () -> Dp, alpha: () -> Float): Modifier =
  * in the turn sign and the arrival tray, eight-sided shape in the round buttons). setShadowLayer is hardware drawn from Android 9.
  * OURS: strength, blur and offset, chosen to look like the elevation shadow it replaces.
  */
-internal fun Modifier.glassShadow(elevation: Dp, shape: Shape): Modifier = drawWithCache {
+internal fun Modifier.glassShadow(elevation: Dp, shape: Shape): Modifier = glassShadow(elevation, { 1f }) { shape }
+/** The same for a piece whose corners change while it moves; [alpha] = how strong. */
+internal fun Modifier.glassShadow(elevation: Dp, alpha: () -> Float, shape: () -> Shape): Modifier = drawWithCache {
     val path = Path().apply {
-        when (val o = shape.createOutline(size, layoutDirection, this@drawWithCache)) {
+        when (val o = shape().createOutline(size, layoutDirection, this@drawWithCache)) {
             is Outline.Rectangle -> addRect(o.rect)
             is Outline.Rounded -> addRoundRect(o.roundRect)
             is Outline.Generic -> addPath(o.path)
         }
     }.asAndroidPath()
     val e = elevation.toPx()
-    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { setShadowLayer(1.5f * e, 0f, 0.5f * e, 0x38000000) }
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     onDrawBehind {
-        drawIntoCanvas {
+        val strength = (0x38 * alpha().coerceIn(0f, 1f)).toInt()
+        if (strength > 0) drawIntoCanvas {
+            paint.setShadowLayer(1.5f * e, 0f, 0.5f * e, strength shl 24)
             val c = it.nativeCanvas
             c.save(); c.clipOutPath(path)
             // One pixel smaller on every side: the shape that casts the shadow would else leave a dark hairline along the clipped edge.

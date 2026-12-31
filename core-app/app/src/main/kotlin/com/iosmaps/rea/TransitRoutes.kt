@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -408,17 +409,24 @@ private fun Timed(time: String, shown: Boolean, station: @Composable (Modifier) 
     station(Modifier.weight(1f))
     if (shown && time.isNotEmpty()) BasicText(time, Modifier.padding(start = 8.dp), style = type(15f, MapsAppearance.secondary))
 }
-private enum class RideMark { First, Dots, Line, Stop, Last }
+internal enum class RideMark { First, Dots, Line, Stop, Here, Last }
+/** One row beside the line of a ride. [above], [below] = the line's colour on each side of a Stop or Here; Here = a disc with [icon], the stop it is about. */
 @Composable
-private fun RideRow(color: Color, mark: RideMark, content: @Composable ColumnScope.() -> Unit) = Row(Modifier.height(IntrinsicSize.Min)) {
+internal fun RideRow(color: Color, mark: RideMark, above: Color = color, below: Color = color, icon: androidx.compose.ui.graphics.painter.Painter? = null, content: @Composable ColumnScope.() -> Unit) = Row(Modifier.height(IntrinsicSize.Min)) {
     Canvas(Modifier.width(18.dp).fillMaxHeight()) {
         val x = size.width / 2; val y = 16.dp.toPx().coerceAtMost(size.height); val line = 5.dp.toPx()   // y = the middle of the first line of text
-        fun bar(from: Float, to: Float) = drawLine(color, Offset(x, from), Offset(x, to), line)
+        fun bar(from: Float, to: Float, c: Color = color) = drawLine(c, Offset(x, from), Offset(x, to), line)
         when (mark) {
             RideMark.First -> { bar(y, size.height); drawCircle(color, 7.5.dp.toPx(), Offset(x, y)); drawCircle(Color.White, 4.dp.toPx(), Offset(x, y)) }
             RideMark.Dots -> { for (k in 1..3) drawCircle(color, line / 2, Offset(x, size.height * k / 4)) }
             RideMark.Line -> bar(0f, size.height)
-            RideMark.Stop -> { bar(0f, size.height); drawCircle(color, 4.dp.toPx(), Offset(x, y)); drawCircle(Color.White, 2.5.dp.toPx(), Offset(x, y)) }
+            RideMark.Stop -> { bar(0f, y, above); bar(y, size.height, below); drawCircle(color, 4.dp.toPx(), Offset(x, y)); drawCircle(Color.White, 2.5.dp.toPx(), Offset(x, y)) }
+            RideMark.Here -> {
+                bar(0f, y, above); bar(y, size.height, below); drawCircle(Color.White, 13.dp.toPx(), Offset(x, y)); drawCircle(color, 11.dp.toPx(), Offset(x, y))
+                if (icon == null) drawCircle(Color.White, 4.dp.toPx(), Offset(x, y))
+                else { val high = 13.dp.toPx(); val wide = high * icon.intrinsicSize.width / icon.intrinsicSize.height
+                    translate(x - wide / 2, y - high / 2) { with(icon) { draw(androidx.compose.ui.geometry.Size(wide, high), colorFilter = ColorFilter.tint(Color.White)) } } }
+            }
             RideMark.Last -> { bar(0f, y); drawCircle(color, 7.5.dp.toPx(), Offset(x, y)) }
         }
     }

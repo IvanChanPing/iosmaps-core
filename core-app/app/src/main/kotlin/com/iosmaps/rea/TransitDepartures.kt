@@ -43,6 +43,7 @@ import com.example.applemaps.map.TransitDirection
 import com.example.applemaps.map.TransitGroup
 import com.example.applemaps.map.TransitIncident
 import com.example.applemaps.map.TransitShield
+import com.example.applemaps.map.TripStop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -59,7 +60,7 @@ import java.util.Locale
  *    "Transit information provided by <operator>" (operator in blue).
  *  - transitLineSheet: tap a row -> bottom sheet with badge + "6 Train" + direction, "Upcoming Departures" + "Every 9 min",
  *    sideways time chips ("4 min" + live icon over "On-time" green / "Delays" red), yellow incidents banner -> Advisories.
- *    The iOS Stops list is NOT shown: Apple's station data has no trip stops (needs a separate trip request).
+ *    Then "Stops" (TripStops): the way of the chosen train, from a request of its own (IosPlaceSearch.tripStops).
  *  - transitAdvisoriesSheet: "3 Advisories" full sheet, one white card per alert (yellow ! badge, title, "Last updated:
  *    12/06/2026, 1:44 AM", full text with links in blue).
  * Data: Place.transit (ApplePlaceClient.parseTransit). Countdowns tick every 15 s from the device clock; the data itself
@@ -207,7 +208,7 @@ internal fun TransitSheet(fullHeight: Boolean, onDismiss: () -> Unit, content: @
         val window = (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
         SideEffect { window?.run { setDimAmount(0f); clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND); setWindowAnimations(0) } }
         Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClick = close), contentAlignment = Alignment.BottomCenter) {
-            Column(Modifier.fillMaxWidth().then(if (fullHeight) Modifier.fillMaxHeight().statusBarsPadding().padding(top = 11.dp) else Modifier)
+            Column(Modifier.fillMaxWidth().then(if (fullHeight) Modifier.fillMaxHeight() else Modifier).statusBarsPadding().padding(top = 11.dp)
                 .graphicsLayer { translationY = (1f - anim.value) * size.height }
                 .clip(RoundedCornerShape(topStart = LiveTune.transitSheetCorner.dp, topEnd = LiveTune.transitSheetCorner.dp))
                 .background(TransitSheetFill).clickable(interactionSource = null, indication = null) {}
@@ -233,6 +234,13 @@ internal fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDire
     val selected = picked?.takeIf { it in deps } ?: deps.firstOrNull()
     LaunchedEffect(selected?.tripId) { LiveTrain.trip = selected?.tripId?.let { LiveTrain.Trip(it, d.shield ?: g.shield, station) } }
     DisposableEffect(Unit) { onDispose { LiveTrain.trip = null } }
+    var stops by remember { mutableStateOf<List<TripStop>>(emptyList()) }
+    LaunchedEffect(selected?.tripId) {
+        val trip = selected?.tripId; val stop = d.stopId
+        stops = if (trip == null || stop == null) emptyList() else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.example.applemaps.map.IosPlaceSearch.tripStops(trip, stop) }.onFailure { DiagLog.post("transit stops failed ${it.javaClass.simpleName} ${it.message}") }.getOrDefault(emptyList()) }
+        DiagLog.post("transit stops trip=$trip stop=${stop != null} n=${stops.size} here=${stops.indexOfFirst { it.id == stop }}")
+    }
     DisposableEffect(d.lineMuid) { MapLine.sheet(d.lineMuid); onDispose { MapLine.sheet(null) } }   // Transit map: this line in colour, the others grey
     var showAdvisories by remember { mutableStateOf(false) }
     val incidents = t.incidents.filter { d.lineMuid in it.lineMuids }.ifEmpty { t.incidents.filter { it.lineMuids.isEmpty() } }
@@ -247,6 +255,7 @@ internal fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDire
             }
             CloseX(close)
         }
+        Column(Modifier.fillMaxWidth().weight(1f, fill = fullHeight).verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             BasicText("Upcoming Departures", Modifier.weight(1f), style = ts(20f, weight = FontWeight.SemiBold))
             d.frequency?.let { BasicText(it, style = ts(15f, TransitMuted)) }
@@ -279,8 +288,51 @@ internal fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDire
                 incidents.mapNotNull { it.updatedMs }.maxOrNull()?.let { BasicText(ago(it, now), style = ts(13f, TransitMuted)) }
             }
         }
+        TripStops(stops, d, g, t.timezone)
+        }
     }
     if (showAdvisories) TransitAdvisoriesSheet(incidents) { showAdvisories = false }
+}
+
+/** tripStops — "Stops" of the line card, as on the iPhone (simulator picture tr2-more, 2026-12-30): "14 previous stops", the stop before this station
+ * in grey, this station with the train's disc, the next one, "10 additional stops"; each with its time and the other lines there. "More" or a tap on
+ * a dotted row shows them all. OURS: "Less" folds them again; what the iPhone's More opens was not seen. Nothing when Apple sends no stops. */
+@Composable
+private fun TripStops(stops: List<TripStop>, d: TransitDirection, g: TransitGroup, timezone: String) {
+    if (stops.isEmpty()) return
+    var all by remember { mutableStateOf(false) }
+    val clock = remember(timezone) { DateTimeFormatter.ofPattern("h:mm a", Locale.US).withZone(runCatching { ZoneId.of(timezone) }.getOrDefault(ZoneId.systemDefault())) }
+    val here = stops.indexOfFirst { it.id == d.stopId }
+    val first = if (here < 0) 0 else (here - 1).coerceAtLeast(0)                     // the rows that always show; all of them when this station is not among them
+    val last = if (here < 0) stops.lastIndex else (here + 1).coerceAtMost(stops.lastIndex)
+    val color = (d.shield ?: g.shield)?.color?.let { Color(it) } ?: Color(0xFF8E8E93)
+    val passed = TransitMuted.copy(alpha = 0.45f)
+    val tram = androidx.compose.ui.res.painterResource(com.iosmaps.core.R.drawable.sf_tram_fill)
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        BasicText("Stops", Modifier.weight(1f), style = ts(20f, weight = FontWeight.SemiBold))
+        if (first > 0 || last < stops.lastIndex) BasicText(if (all) "Less" else "More", Modifier.clickable { all = !all }.padding(start = 12.dp), style = ts(16f, TransitLink))
+    }
+    Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(LiveTune.platterCorner.dp)).background(if (MapsAppearance.night) Color(0xFF2C2C2E) else Color.White).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        @Composable fun stop(i: Int) {
+            val s = stops[i]; val before = i < here; val line = if (before) passed else color
+            RideRow(line, if (i == here) RideMark.Here else RideMark.Stop, above = if (i == 0) Color.Transparent else if (i <= here) passed else line,
+                below = if (i == stops.lastIndex) Color.Transparent else line, icon = tram.takeIf { g.title.contains("train", ignoreCase = true) }) {
+                Row(Modifier.fillMaxWidth().padding(bottom = if (s.shields.isEmpty()) 8.dp else 0.dp)) {
+                    BasicText(s.name, Modifier.weight(1f), style = ts(17f, if (before) TransitMuted else TransitText, if (before) FontWeight.Normal else FontWeight.SemiBold))
+                    s.timeMs?.let { BasicText(clock.format(Instant.ofEpochMilli(it)), Modifier.padding(start = 8.dp), style = ts(16f, if (before) TransitMuted else TransitText)) }
+                }
+                if (s.shields.isNotEmpty()) Row(Modifier.padding(top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) { s.shields.forEach { TransitBadge(it, 14f) } }
+            }
+        }
+        @Composable fun folded(n: Int, word: String) = Unfold(!all && n > 0) {
+            RideRow(passed, RideMark.Dots) { BasicText("$n $word ${if (n == 1) "stop" else "stops"}", Modifier.fillMaxWidth().clickable { all = true }.padding(vertical = 4.dp), style = ts(17f, TransitMuted)) }
+        }
+        folded(first, "previous")
+        if (first > 0) Unfold(all) { Column { for (i in 0 until first) stop(i) } }
+        for (i in first..last) stop(i)
+        if (last < stops.lastIndex) Unfold(all) { Column { for (i in last + 1..stops.lastIndex) stop(i) } }
+        folded(stops.lastIndex - last, "additional")
+    }
 }
 
 private fun ago(ms: Long, now: Long): String {

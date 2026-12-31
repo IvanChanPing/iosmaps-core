@@ -325,6 +325,14 @@ internal object ApplePlaceClient {
         )
     }
 
+    /** The sign of a line from Apple's artwork, or null when it has no text. */
+    internal fun shield(o: JSONObject?): TransitShield? {
+        val s = o?.optJSONObject("shield") ?: return null
+        val text = s.optString("shieldText").ifBlank { return null }
+        val color = s.optString("shieldColor").takeIf { it.length == 8 }?.let { (it.substring(6) + it.substring(0, 6)).toLongOrNull(16) }
+        return TransitShield(text, color, s.optInt("shieldEnumValue") == 240387) // 240387 = express diamond (6 Express sample)
+    }
+
     /**
      * parseTransit — station departures/lines/alerts from Apple's transit components (contract read from the live
      * maps.apple.com search + place page for Astor Place Station, 2026-12-07; samples in the transit journal).
@@ -337,12 +345,6 @@ internal object ApplePlaceClient {
         if (sequences.length() == 0) return null
         val apple = 978_307_200L
         fun ms(o: JSONObject, key: String): Long? = o.optDouble(key, Double.NaN).takeIf(Double::isFinite)?.let { ((it + apple) * 1000).toLong() }
-        fun shield(o: JSONObject?): TransitShield? {
-            val s = o?.optJSONObject("shield") ?: return null
-            val text = s.optString("shieldText").ifBlank { return null }
-            val color = s.optString("shieldColor").takeIf { it.length == 8 }?.let { (it.substring(6) + it.substring(0, 6)).toLongOrNull(16) }
-            return TransitShield(text, color, s.optInt("shieldEnumValue") == 240387) // 240387 = express diamond (6 Express sample)
-        }
         val info = value("COMPONENT_TYPE_TRANSIT_INFO")?.optJSONObject("transitInfo")
         val lineNames = HashMap<String, String>()
         info?.optJSONArray("line")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { l ->
@@ -365,7 +367,7 @@ internal object ApplePlaceClient {
                 when { one > 0 -> "Every ${(one + 30) / 60} min"; lo > 0 && hi > 0 -> "Every ${(lo + 30) / 60}–${(hi + 30) / 60} min"; else -> null }
             }
             TransitDirection(q.optString("lineId"), q.optString("displayName").ifBlank { q.optString("headsignString") },
-                q.optString("directionNameString").ifBlank { null }, shield(q.optJSONObject("artwork")), deps, freq)
+                q.optString("directionNameString").ifBlank { null }, shield(q.optJSONObject("artwork")), deps, freq, q.optString("stopId").ifBlank { null })
         }
         val containers = schedule.optJSONArray("departureSequenceContainer")
         val groups = if (containers != null && containers.length() > 0) (0 until containers.length()).mapNotNull { i ->

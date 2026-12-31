@@ -95,6 +95,35 @@ internal object IosPlaceSearch {
         return found
     }
 
+    /** Every stop of one train in order, with its (live) times. [stopId] = TransitDirection.stopId of the station it was seen at. Worker thread only.
+     * Component 11 must be asked too, or Apple leaves the stops out; the window starts in the past, or a train that has left that station is
+     * answered with the next one (both seen in live replies 2026-12-29). */
+    fun tripStops(tripId: Long, stopId: String): List<TripStop> {
+        val start = System.currentTimeMillis() / 1000 - APPLE_EPOCH
+        fun PW.windows(first: Int, from: Long, seconds: Long) { for (f in first..first + 1) msg(f) { msg(1) { u(1, from); u(2, seconds) }; u(2, 4) } }
+        val place = decode(post(PW().apply {
+            msg(2) { s(1, "US"); s(3, "en-US") }
+            s(3, "en-US")
+            for (type in listOf(11, 67, 68)) msg(5) {
+                u(1, type.toLong()); u(3, 60)
+                msg(5) { msg(type) { when (type) {
+                    11 -> { windows(5, start, 1800); u(8, 1) }
+                    68 -> { windows(1, start - 3 * 3600, 27 * 3600); u(4, 1) }   // a night train is on its way for a day
+                } } }
+            }
+            u(7, 39)                                                 // TRANSIT_SCHEDULE_LOOKUP
+            msg(8) { msg(39) { u(2, java.lang.Long.parseUnsignedLong(stopId)); u(3, tripId); u(5, 1); u(6, 1) } }
+            s(9, "US")
+        }.bytes())).firstOrNull() ?: return emptyList()
+        val values = place.optJSONArray("component").objects().flatMap { it.optJSONArray("value").objects() }
+        val times = values.flatMap { it.optJSONObject("transitTripStopTime")?.optJSONArray("departureSequence").objects() }.associate { q ->
+            val d = q.optJSONArray("departure")?.optJSONObject(0)
+            q.optString("stopId") to (d?.optDouble("absLiveDepartureTime")?.takeIf(Double::isFinite) ?: d?.optDouble("absDepartureTime")?.takeIf(Double::isFinite)) }
+        return values.flatMap { it.optJSONObject("transitTripStop")?.optJSONArray("stopInfo").objects() }.map { s ->
+            TripStop(s.optString("transitId"), s.optString("transitName"), times[s.optString("transitId")]?.let { ((it + APPLE_EPOCH) * 1000).toLong() },
+                s.optJSONArray("label").objects().mapNotNull { ApplePlaceClient.shield(it.optJSONObject("labelArtwork")) }.distinct()) }
+    }
+
     private fun post(body: ByteArray): ByteArray {
         fun str(x: String) = x.toByteArray().let { byteArrayOf((it.size shr 8).toByte(), it.size.toByte()) + it }
         fun int(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
@@ -252,7 +281,7 @@ internal object IosPlaceSearch {
 PDPlace 1u:muid 4m*:component>PDComponent 7m:mapsId>PDMapsIdentifier
 PDComponent 1e:type>ComponentType 7m:attribution>PDAttribution 8m*:value>PDComponentValue
 PDAttribution 1s:vendorId 2s:externalItemId 4s*:attributionUrls
-PDComponentValue 1m:entity>PDEntity 2m:placeInfo>PDPlaceInfo 3m:accessInfo>PDRoadAccessInfo 4m:bounds>PDBounds 5m:address>PDAddress 6m:rating>PDRating 7m:review>PDReview 10m:transitInfo>PDTransitInfo 11m:transitSchedule>PDTransitSchedule 15m:amenities>PDAmenities 20m:transitIncident>PDTransitIncident 22m:textBlock>PDTextBlock 23m:factoid>PDFactoid 24m:transitAttribution>PDTransitAttribution 30m:resultSnippet>PDResultSnippet 40m:quickLink>PDQuickLink 48m:venueInfo>PDVenueInfo 54m:browseCategories>PDBrowseCategories 64m:businessHours>PDBusinessHours 65m:placeCollection>PDPlaceCollection 83m:containmentPlace>PDContainmentPlace 84m:categorizedPhotos>PDCategorizedPhotos 86m:about>PDAbout 89m:templatePlace>PDTemplatePlace 94m:actionData>PDActionData
+PDComponentValue 1m:entity>PDEntity 2m:placeInfo>PDPlaceInfo 3m:accessInfo>PDRoadAccessInfo 4m:bounds>PDBounds 5m:address>PDAddress 6m:rating>PDRating 7m:review>PDReview 10m:transitInfo>PDTransitInfo 11m:transitSchedule>PDTransitSchedule 15m:amenities>PDAmenities 20m:transitIncident>PDTransitIncident 22m:textBlock>PDTextBlock 23m:factoid>PDFactoid 24m:transitAttribution>PDTransitAttribution 30m:resultSnippet>PDResultSnippet 40m:quickLink>PDQuickLink 48m:venueInfo>PDVenueInfo 67m:transitTripStop>PDTransitTripStop 68m:transitTripStopTime>PDTransitTripStopTime 54m:browseCategories>PDBrowseCategories 64m:businessHours>PDBusinessHours 65m:placeCollection>PDPlaceCollection 83m:containmentPlace>PDContainmentPlace 84m:categorizedPhotos>PDCategorizedPhotos 86m:about>PDAbout 89m:templatePlace>PDTemplatePlace 94m:actionData>PDActionData
 PDEntity 1e:type>PDEntityType 2s:telephone 6s:url 10m*:name>LocalizedString 12m*:localizedCategory>PDCategory 31u:buildingId
 LocalizedString 3s:stringValue
 PDCategory 1i:level 3m*:localizedName>LocalizedString
@@ -279,9 +308,12 @@ PBTransitShield 2s:shieldText 3i:shieldEnumValue 4s:shieldColor
 PDTransitLabel 4m:labelArtwork>PBTransitArtwork
 PDStopInfo 1u:muid 4m:timezone>Timezone
 PDTransitSchedule 1m*:departureSequence>PDDepartureSequence 2m:departurePredicateCountdown>PDDeparturePredicate 6m*:departureSequenceContainer>PDDepartureSequenceContainer
-PDDepartureSequence 1u:lineId 5m*:departure>PDDeparture 6m*:departureFrequency>PDDepartureFrequency 12s:directionNameString 13s:headsignString 15m:artwork>PBTransitArtwork 17s:displayName
+PDDepartureSequence 1u:lineId 2u:stopId 5m*:departure>PDDeparture 6m*:departureFrequency>PDDepartureFrequency 12s:directionNameString 13s:headsignString 15m:artwork>PBTransitArtwork 17s:displayName
 PDDeparture 1d:absDepartureTime 5d:absLiveDepartureTime 6t:isCanceled 7u:referenceTripId 8m:realTimeStatus>FormattedString 10e:realTimeStatusInfo>PDDepartureRealTimeStatusInfo
 FormattedString 3s*:formatString
+PDTransitTripStop 1m*:stopInfo>PDTransitInfoSnippet
+PDTransitInfoSnippet 4m*:label>PDTransitLabel 5u:transitId 7s:transitName
+PDTransitTripStopTime 2m*:departureSequence>PDDepartureSequence
 PDDepartureFrequency 1i:minDepartureFrequency 2i:maxDepartureFrequency 7i:displayDepartureFrequency
 PDDeparturePredicate 1m:timeRange>PDTimeRange
 PDTimeRange 2i:duration
