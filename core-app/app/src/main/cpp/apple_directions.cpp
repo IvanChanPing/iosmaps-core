@@ -798,6 +798,13 @@ Json compact(const Json& j, const std::map<const Json*, EventLines>& ph, bool li
                          {"distanceMeters", value(s, "distanceMeters", 0)}, {"expectedTime", value(s, "expectedTime", 0)},
                          {"endIndex", value(s, "pathEndIndex", opt(s, "maneuverEndBasicIndex"))}, {"signposts", opt(s, "signposts")},
                          {"maneuverStartCm", opt(s, "maneuverStartPointOffsetCm")}};   // from the start of the route: where the turn begins
+            // Finer times inside a long step, {metres, seconds} one after the other: used for the estimate in a tunnel (NavEngine::onTick).
+            const Json &far = list(object(s, "timeCheckpoints"), "distToNextCheckpoints"), &took = list(object(s, "timeCheckpoints"), "timeToNextCheckpoints");
+            if (!far.empty() && far.size() == took.size()) {
+                Json parts = Json::array();
+                for (std::size_t k = 0; k < far.size(); ++k) parts.push_back(Json::array({far[k], took[k]}));
+                step["timeParts"] = std::move(parts);
+            }
             const auto it = ph.find(sp);
             merge(step, events(s, it == ph.end() ? nullptr : &it->second));
             steps.push_back(std::move(step));

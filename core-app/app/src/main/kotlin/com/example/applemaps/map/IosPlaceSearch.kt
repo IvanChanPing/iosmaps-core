@@ -30,7 +30,7 @@ internal object IosPlaceSearch {
 
     /** component type -> max values. The filter field number equals the component type. */
     private val COMPONENTS = listOf(1 to 1, 2 to 1, 3 to 1, 4 to 1, 5 to 1, 6 to 10, 7 to 20, 10 to 1, 11 to 1, 15 to 1, 20 to 1,
-        22 to 1, 23 to 1, 24 to 1, 30 to 1, 40 to 1, 48 to 1, 54 to 1, 64 to 1, 66 to 1, 83 to 1, 84 to 20, 86 to 1, 89 to 1, 94 to 20)
+        22 to 1, 23 to 1, 24 to 1, 30 to 1, 40 to 1, 48 to 1, 54 to 1, 64 to 1, 65 to 10, 66 to 1, 83 to 1, 84 to 20, 86 to 1, 89 to 1, 94 to 20)
 
     fun search(query: String, lat: Double, lon: Double): List<JSONObject> = decode(post(request(query, lat, lon)))
 
@@ -43,6 +43,7 @@ internal object IosPlaceSearch {
                 15 -> u(1, 1)                                        // includeAmenityV2
                 23 -> u(1, 1)                                        // canSupportStructuredData
                 54 -> u(1, 1)                                        // includeAllCategoriesForVenue
+                65 -> u(4, 1)                                        // enableCollectionItemDescription (the quote)
                 66 -> u(2, 1)                                        // canSupportTemplateModule (fills TEMPLATE_PLACE "also here")
                 11 -> {                                              // same window the website asks for: 30 min + 4 more
                     val start = nowMs / 1000 - APPLE_EPOCH
@@ -251,7 +252,7 @@ internal object IosPlaceSearch {
 PDPlace 1u:muid 4m*:component>PDComponent 7m:mapsId>PDMapsIdentifier
 PDComponent 1e:type>ComponentType 7m:attribution>PDAttribution 8m*:value>PDComponentValue
 PDAttribution 1s:vendorId 2s:externalItemId 4s*:attributionUrls
-PDComponentValue 1m:entity>PDEntity 2m:placeInfo>PDPlaceInfo 3m:accessInfo>PDRoadAccessInfo 4m:bounds>PDBounds 5m:address>PDAddress 6m:rating>PDRating 7m:review>PDReview 10m:transitInfo>PDTransitInfo 11m:transitSchedule>PDTransitSchedule 15m:amenities>PDAmenities 20m:transitIncident>PDTransitIncident 22m:textBlock>PDTextBlock 23m:factoid>PDFactoid 24m:transitAttribution>PDTransitAttribution 30m:resultSnippet>PDResultSnippet 40m:quickLink>PDQuickLink 48m:venueInfo>PDVenueInfo 54m:browseCategories>PDBrowseCategories 64m:businessHours>PDBusinessHours 83m:containmentPlace>PDContainmentPlace 84m:categorizedPhotos>PDCategorizedPhotos 86m:about>PDAbout 89m:templatePlace>PDTemplatePlace 94m:actionData>PDActionData
+PDComponentValue 1m:entity>PDEntity 2m:placeInfo>PDPlaceInfo 3m:accessInfo>PDRoadAccessInfo 4m:bounds>PDBounds 5m:address>PDAddress 6m:rating>PDRating 7m:review>PDReview 10m:transitInfo>PDTransitInfo 11m:transitSchedule>PDTransitSchedule 15m:amenities>PDAmenities 20m:transitIncident>PDTransitIncident 22m:textBlock>PDTextBlock 23m:factoid>PDFactoid 24m:transitAttribution>PDTransitAttribution 30m:resultSnippet>PDResultSnippet 40m:quickLink>PDQuickLink 48m:venueInfo>PDVenueInfo 54m:browseCategories>PDBrowseCategories 64m:businessHours>PDBusinessHours 65m:placeCollection>PDPlaceCollection 83m:containmentPlace>PDContainmentPlace 84m:categorizedPhotos>PDCategorizedPhotos 86m:about>PDAbout 89m:templatePlace>PDTemplatePlace 94m:actionData>PDActionData
 PDEntity 1e:type>PDEntityType 2s:telephone 6s:url 10m*:name>LocalizedString 12m*:localizedCategory>PDCategory 31u:buildingId
 LocalizedString 3s:stringValue
 PDCategory 1i:level 3m*:localizedName>LocalizedString
@@ -285,7 +286,7 @@ PDDepartureFrequency 1i:minDepartureFrequency 2i:maxDepartureFrequency 7i:displa
 PDDeparturePredicate 1m:timeRange>PDTimeRange
 PDTimeRange 2i:duration
 PDDepartureSequenceContainer 1u*:departureSequenceIndex 2m*:label>PDTransitLabel 4s:displayName
-PDAmenities 1m*:amenity>PDAmenityValue 2m*:amenityV2>PDAmenityValue
+PDAmenities 1m*:amenity>PDAmenityValue 2m*:amenityV2>PDAmenityValue 3i:expandThreshold
 PDAmenityValue 1e:amenityType>PDAmenityValueAmenityType 2t:amenityPresent 3s:vendorId 5m*:name>LocalizedString 6s:symbolImageName
 PDTransitIncident 1m*:transitIncident>PBTransitIncident
 PBTransitIncident 5e:iconEnum>PBTransitIncidentIconEnum 8i:creationDatetime 9i:updatedDatetime 10m*:affectedEntity>PBTransitIncidentEntity 12s:longDescriptionString 14s:titleString 15s:messageString
@@ -317,15 +318,20 @@ PDCategorizedPhotos 1s:categoryId 2m*:categoryName>LocalizedString 3m*:photo>PDC
 PDCaptionedPhoto 1s:caption 2s:author 5m:photo>PDPhoto 12m:attribution>PDAttribution
 PDAbout 1m*:text>LocalizedString
 PDTemplatePlace 1m*:templateData>PDTemplateData
-PDTemplateData 1m:mapsId>PDMapsIdentifier 3m*:title>LocalizedString 6m:photo>PDPhoto 7m:footer>PDDataItem 8m:timezone>Timezone
+PDPlaceCollection 1m*:displayTitle>LocalizedString 3m*:photo>PDCaptionedPhoto 9i:numItems 13s:url 15m:publisher>PDPublisher 21m*:collectionItemDescription>LocalizedString
+PDPublisher 1m:publisherId>PDMapsIdentifier
+StyleAttributes 1m*:attribute>StyleAttribute
+StyleAttribute 1i:key 2i:value
+PDTemplateData 1m:mapsId>PDMapsIdentifier 3m*:title>LocalizedString 5m:poiIcon>StyleAttributes 6m:photo>PDPhoto 7m:footer>PDDataItem 8m:timezone>Timezone
 PDDataItem 1e:type>ItemType 2m:ratingData>PDRatingData
 PDRatingData 1m*:rating>PDRating 2s:vendorId
 PDActionData 3m*:actionLink>PDActionLink 4s:winningAdamId 5s:categoryId
 PDActionLink 1s:appAdamId 2m*:link>PDLink
-PDLink 2m:quickLinkParams>PDQuickLinkActionDataParams
+PDLink 2m:quickLinkParams>PDQuickLinkActionDataParams 3m:appClipParams>PDAppClipActionDataParams
+PDAppClipActionDataParams 2s:url
 PDQuickLinkActionDataParams 1s:title 2s:url 3s:appAdamId 4s:symbolImageName
 enum BrowseSubcategoryType 0=BROWSE_SUBCATEGORY_TYPE_UNKNOWN 1=BROWSE_SUBCATEGORY_TYPE_SUBCATEGORIES 2=BROWSE_SUBCATEGORY_TYPE_BUILDINGS
-enum ComponentType 1=COMPONENT_TYPE_ENTITY 2=COMPONENT_TYPE_PLACE_INFO 3=COMPONENT_TYPE_ROAD_ACCESS_INFO 4=COMPONENT_TYPE_BOUNDS 5=COMPONENT_TYPE_ADDRESS 6=COMPONENT_TYPE_RATING 7=COMPONENT_TYPE_REVIEW 10=COMPONENT_TYPE_TRANSIT_INFO 11=COMPONENT_TYPE_TRANSIT_SCHEDULE 15=COMPONENT_TYPE_AMENITIES 20=COMPONENT_TYPE_TRANSIT_INCIDENT 22=COMPONENT_TYPE_TEXT_BLOCK 23=COMPONENT_TYPE_FACTOID 24=COMPONENT_TYPE_TRANSIT_ATTRIBUTION 30=COMPONENT_TYPE_RESULT_SNIPPET 40=COMPONENT_TYPE_QUICK_LINK 48=COMPONENT_TYPE_VENUE_INFO 54=COMPONENT_TYPE_BROWSE_CATEGORIES 64=COMPONENT_TYPE_BUSINESS_HOURS 83=COMPONENT_TYPE_CONTAINMENT_PLACE 84=COMPONENT_TYPE_CATEGORIZED_PHOTOS 86=COMPONENT_TYPE_ABOUT 89=COMPONENT_TYPE_TEMPLATE_PLACE 94=COMPONENT_TYPE_ACTION_DATA
+enum ComponentType 1=COMPONENT_TYPE_ENTITY 2=COMPONENT_TYPE_PLACE_INFO 3=COMPONENT_TYPE_ROAD_ACCESS_INFO 4=COMPONENT_TYPE_BOUNDS 5=COMPONENT_TYPE_ADDRESS 6=COMPONENT_TYPE_RATING 7=COMPONENT_TYPE_REVIEW 10=COMPONENT_TYPE_TRANSIT_INFO 11=COMPONENT_TYPE_TRANSIT_SCHEDULE 15=COMPONENT_TYPE_AMENITIES 20=COMPONENT_TYPE_TRANSIT_INCIDENT 22=COMPONENT_TYPE_TEXT_BLOCK 23=COMPONENT_TYPE_FACTOID 24=COMPONENT_TYPE_TRANSIT_ATTRIBUTION 30=COMPONENT_TYPE_RESULT_SNIPPET 40=COMPONENT_TYPE_QUICK_LINK 48=COMPONENT_TYPE_VENUE_INFO 54=COMPONENT_TYPE_BROWSE_CATEGORIES 64=COMPONENT_TYPE_BUSINESS_HOURS 65=COMPONENT_TYPE_PLACE_COLLECTION 83=COMPONENT_TYPE_CONTAINMENT_PLACE 84=COMPONENT_TYPE_CATEGORIZED_PHOTOS 86=COMPONENT_TYPE_ABOUT 89=COMPONENT_TYPE_TEMPLATE_PLACE 94=COMPONENT_TYPE_ACTION_DATA
 enum ItemType 0=ITEM_TYPE_UNKNOWN 1=ITEM_TYPE_RATING 2=ITEM_TYPE_CATEGORY 3=ITEM_TYPE_FACTOID 4=ITEM_TYPE_BUSINESS_HOURS 5=ITEM_TYPE_LOCATION
 enum PBTransitIncidentIconEnum 0=ICON_WARNING 1=ICON_CONSTRUCTION
 enum PDAmenityValueAmenityType 0=UNKNOWN 1=ACCEPTS_CREDIT_CARDS 2=WHEELCHAIR_ACCESSIBLE 3=GOOD_FOR_KIDS 4=HAS_DELIVERY 5=ALLOWS_PETS 6=OPEN_24_HOURS 7=HAS_FITNESS_CENTER 8=HAS_FREE_BREAKFAST 9=HAS_SPA 10=HAS_SWIMMING_POOL 11=HAS_WIFI 12=HAS_FREE_WIFI 13=HAS_FREE_INTERNET 14=HAS_SHUTTLE_BUS 15=HAS_AIRPORT_TRANSPORTATION 16=HAS_PARKING 17=HAS_PARKING_GARAGE 18=HAS_FREE_PARKING 19=SMOKING_ALLOWED 20=TAKES_RESERVATIONS 21=ACCEPTS_APPLE_PAY 22=HAS_GENDER_NEUTRAL_RESTROOM 23=HAS_TAKE_OUT 24=BY_APPOINTMENT_ONLY 25=GOOD_FOR_GROUPS 26=HAS_SCENIC_VIEW 27=HAS_OUTDOOR_SEATING 28=HAS_WATERFRONT 29=HAS_BEACHFRONT 30=ALLOWS_DOGS 31=HAS_DRIVE_THROUGH 32=HAS_FULL_BAR 33=HAS_VEGETARIAN_OPTIONS 34=HAS_VEGAN_OPTIONS 35=HAS_GLUTENFREE_OPTIONS 36=HAS_SOY_FREE_OPTIONS 37=HAS_HALAL_OPTIONS 38=HAS_DAIRY_FREE_OPTIONS 39=HAS_MEETING_ROOMS 40=NON_SMOKING_THROUGHOUT 41=HAS_NON_SMOKING_ROOMS 42=HAS_FAMILY_ROOMS 43=HAS_BAR_LOUNGE 44=HAS_RESTAURANT 45=HAS_LAUNDRY_SERVICE 46=HAS_LARGE_TABLES 47=HAS_PRIVATE_ROOMS 48=HAS_HIGH_CHAIRS 49=HAS_SELF_ORDERING_ONLINE 50=HAS_ONLINE_QUEUING 51=HAS_SEATING_FOR_COUPLES 52=HAS_CHILDREN_DISCOUNT 53=HAS_IMAX 54=DEVICE_TRADE_IN_FOR_CREDIT 55=FREE_TODAY_AT_APPLE_SESSIONS 56=SMALL_BUSINESS_SOLUTIONS 57=HARDWARE_REPAIRS_AND_SUPPORT 58=GENIUS_BAR_WALK_INS 59=APPLE_AUTHORIZED_SERVICE_PROVIDER 60=OFFERS_SAME_DAY_IPHONE_SCREEN_REPAIR 61=WALK_IN_REPAIRS 62=APPLE_AUTHORIZED_DROPOFF_LOCATION

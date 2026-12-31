@@ -158,6 +158,89 @@ pub extern "C" fn ui_route_avoids(transport: u32) -> u32 {
     }
 }
 
+/// Metres east and north of `a` to `b`, flat: only used for a few kilometres.
+fn metres(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let one = 6_371_000.0_f64.to_radians();
+    ((b.1 - a.1) * one * a.0.to_radians().cos(), (b.0 - a.0) * one)
+}
+
+/// Purpose/Invocation: where the car is in a tunnel, from the Bluetooth beacons on its walls (TunnelBeacons.kt, once a second).
+/// Contract: input = the position before this one {lat, lng, age in s}, how many beacons, per beacon {lat, lng, dBm, age in s}, then this
+/// function's own earlier answers {lat, lng, age in s}, oldest first. Output = {lat, lng, speed m/s, course deg}, -1 = not known yet;
+/// empty = nothing to go by, so the caller keeps the estimate it has. The nearest beacons weigh most (weighted centroid: signal
+/// amplitude). A beacon farther away than a car can have driven is a fake or a mistake in the list and does not count.
+pub fn beacon_position(v: &[f64]) -> Vec<f64> {
+    if v.len() < 4 || !point(v[0], v[1]) || !(v[2] >= 0.0) {
+        return Vec::new();
+    }
+    let before = (v[0], v[1]);
+    let reach = 200.0 + 60.0 * v[2];
+    let n = v[3] as usize;
+    let Some(earlier) = v.get(4 + 4 * n..) else {
+        return Vec::new();
+    };
+    let (mut east, mut north, mut sum) = (0.0, 0.0, 0.0);
+    for b in v[4..4 + 4 * n].chunks_exact(4) {
+        if !point(b[0], b[1]) || !(0.0..=2.0).contains(&b[3]) {
+            continue;
+        }
+        let (x, y) = metres(before, (b[0], b[1]));
+        if x.hypot(y) > reach {
+            continue;
+        }
+        let weight = 10.0_f64.powf(b[2] / 20.0);
+        east += weight * x;
+        north += weight * y;
+        sum += weight;
+    }
+    if !(sum > 0.0) {
+        return Vec::new();
+    }
+    let one = 6_371_000.0_f64.to_radians();
+    let here = (
+        before.0 + north / sum / one,
+        before.1 + east / sum / one / before.0.to_radians().cos(),
+    );
+    let (mut speed, mut course) = (-1.0, -1.0);
+    if let Some(from) = earlier.chunks_exact(3).find(|e| (3.0..=8.0).contains(&e[2])) {
+        let (x, y) = metres((from[0], from[1]), here);
+        let moved = x.hypot(y);
+        speed = if moved < 10.0 { 0.0 } else { moved / from[2] };
+        if moved >= 15.0 {
+            course = x.atan2(y).to_degrees().rem_euclid(360.0);
+        }
+    }
+    vec![here.0, here.1, speed, course]
+}
+
+/// Purpose/Invocation: did the beacons work on a drive through a tunnel? Asked when good GPS is back (TunnelBeacons.kt, the background test).
+/// Contract: input = {lat, lng} of the last good GPS before and the first one after, seconds between them, how many different known beacons
+/// were heard, our first answer {lat, lng, seconds after GPS was lost}, our last one {lat, lng, seconds before it was back}, metres between
+/// all our answers, then the list {lat, lng}. Output: empty = not a tunnel with listed beacons; 1 = worked: enough beacons, and they fit GPS at
+/// both ends and lead from one to the other; 0 = did not.
+pub fn tunnel_test(v: &[f64]) -> Vec<f64> {
+    if v.len() < 13 {
+        return Vec::new();
+    }
+    let (from, to) = ((v[0], v[1]), (v[2], v[3]));
+    let apart = |a: (f64, f64), b: (f64, f64)| {
+        let (x, y) = metres(a, b);
+        x.hypot(y)
+    };
+    let listed = |p: (f64, f64)| v[13..].chunks_exact(2).any(|b| apart(p, (b[0], b[1])) <= 500.0);
+    let through = apart(from, to);
+    if !(v[4] >= 15.0 && through >= 500.0 && listed(from) && listed(to)) {
+        return Vec::new();
+    }
+    let fits = |gps, ours, seconds: f64| apart(gps, ours) <= 200.0 + 40.0 * seconds;
+    let worked = v[5] >= 5.0
+        && fits(from, (v[6], v[7]), v[8])
+        && fits(to, (v[9], v[10]), v[11])
+        && v[12] >= 0.5 * through
+        && v[12] <= 2.5 * through + 500.0;
+    vec![worked as u8 as f64]
+}
+
 /// Purpose/Invocation: counted numeric JNI dispatch; Android owns object/reference lifetimes.
 /// Contract: each operation validates its arity; invalid operations return an empty result.
 /// Verification: direct policy/FFI tests below; no Android runtime claim.
@@ -211,6 +294,8 @@ pub fn policy(kind: u32, v: &[f64]) -> Vec<f64> {
             };
             vec![(v[0] as i64).saturating_add(wait as i64) as f64]
         }
+        15 => beacon_position(v),
+        16 => tunnel_test(v),
         _ => Vec::new(),
     }
 }
@@ -333,5 +418,77 @@ mod tests {
             2
         );
         assert_eq!(output, [77.0]);
+    }
+
+    // Queens-Midtown Tunnel, numbers 66-70 of the MTA list: about 30 m apart, going west.
+    const TUBE: [(f64, f64); 5] = [
+        (40.741433, -73.954112),
+        (40.741433, -73.9544745),
+        (40.7414214, -73.9548306),
+        (40.7414906, -73.9555471),
+        (40.7415531, -73.9558988),
+    ];
+
+    #[test]
+    fn beacons_place_the_car_nearest_the_strongest() {
+        // One beacon: exactly there. The position before is 30 m back, one second old.
+        let one = beacon_position(&[TUBE[0].0, TUBE[0].1, 1.0, 1.0, TUBE[1].0, TUBE[1].1, -60.0, 0.1]);
+        assert!((one[0] - TUBE[1].0).abs() < 1e-7 && (one[1] - TUBE[1].1).abs() < 1e-7);
+        assert_eq!(&one[2..], &[-1.0, -1.0]);
+        // Two beacons, 20 dB apart = ten to one: a tenth of the way, 1/11, from the strong one to the weak one.
+        let two = beacon_position(&[
+            TUBE[0].0, TUBE[0].1, 1.0, 2.0, TUBE[0].0, TUBE[0].1, -60.0, 0.1, TUBE[1].0, TUBE[1].1, -80.0, 0.1,
+        ]);
+        assert!((two[1] - (TUBE[0].1 + (TUBE[1].1 - TUBE[0].1) / 11.0)).abs() < 1e-7);
+    }
+
+    #[test]
+    fn beacons_give_speed_and_course_after_some_seconds() {
+        // From beacon 66 to 69 in 6 s: 121 m, about 20 m/s, due west.
+        let p = beacon_position(&[
+            TUBE[2].0, TUBE[2].1, 1.0, 1.0, TUBE[3].0, TUBE[3].1, -60.0, 0.1, TUBE[0].0, TUBE[0].1, 6.0,
+        ]);
+        assert!((p[2] - 20.1).abs() < 0.3, "{}", p[2]);
+        assert!((p[3] - 273.0).abs() < 2.0, "{}", p[3]);
+        // Standing in a jam: no speed, and no direction made up from noise.
+        let jam = beacon_position(&[
+            TUBE[3].0, TUBE[3].1, 1.0, 1.0, TUBE[3].0, TUBE[3].1, -60.0, 0.1, TUBE[3].0, TUBE[3].1, 6.0,
+        ]);
+        assert_eq!(&jam[2..], &[0.0, -1.0]);
+    }
+
+    #[test]
+    fn unbelievable_or_old_beacons_leave_the_estimate_alone() {
+        // Someone at home in Boston pretending to be a New York beacon, and the other way round.
+        assert!(beacon_position(&[42.36, -71.06, 1.0, 1.0, TUBE[0].0, TUBE[0].1, -40.0, 0.1]).is_empty());
+        // Heard 3 s ago; none at all; no position before; a list that is cut short.
+        assert!(beacon_position(&[TUBE[0].0, TUBE[0].1, 1.0, 1.0, TUBE[1].0, TUBE[1].1, -60.0, 3.0]).is_empty());
+        assert!(beacon_position(&[TUBE[0].0, TUBE[0].1, 1.0, 0.0]).is_empty());
+        assert!(beacon_position(&[f64::NAN, f64::NAN, -1.0, 1.0, TUBE[1].0, TUBE[1].1, -60.0, 0.1]).is_empty());
+        assert!(beacon_position(&[TUBE[0].0, TUBE[0].1, 1.0, 2.0, TUBE[1].0, TUBE[1].1, -60.0, 0.1]).is_empty());
+        // A fake one next to a real one: only the real one counts.
+        let p = beacon_position(&[
+            TUBE[0].0, TUBE[0].1, 1.0, 2.0, 40.9, -73.9, -30.0, 0.1, TUBE[1].0, TUBE[1].1, -80.0, 0.1,
+        ]);
+        assert!((p[1] - TUBE[1].1).abs() < 1e-7);
+    }
+
+    #[test]
+    fn a_tunnel_drive_says_yes_only_when_beacons_and_gps_agree() {
+        // Queens-Midtown Tunnel: in at beacon 66, out about 1.9 km farther in Manhattan; the list here is its two ends.
+        let (west, east) = ((40.7468, -73.9755), TUBE[0]);
+        let ask = |heard: f64, first: (f64, f64), last: (f64, f64), path: f64, from: (f64, f64)| {
+            tunnel_test(&[
+                from.0, from.1, west.0, west.1, 100.0, heard, first.0, first.1, 2.0, last.0, last.1, 2.0, path, east.0, east.1, west.0, west.1,
+            ])
+        };
+        assert_eq!(ask(60.0, TUBE[1], west, 1950.0, east), vec![1.0]);
+        // Nothing heard; numbers that lead somewhere else at the far end; numbers that jump to and fro.
+        assert_eq!(ask(0.0, (0.0, 0.0), (0.0, 0.0), 0.0, east), vec![0.0]);
+        assert_eq!(ask(60.0, TUBE[1], TUBE[3], 1950.0, east), vec![0.0]);
+        assert_eq!(ask(60.0, TUBE[1], west, 9000.0, east), vec![0.0]);
+        // GPS lost somewhere without beacons at both ends: no answer at all. The same for input that is cut short.
+        assert!(ask(0.0, (0.0, 0.0), (0.0, 0.0), 0.0, (40.70, -73.90)).is_empty());
+        assert!(tunnel_test(&[0.0; 12]).is_empty());
     }
 }

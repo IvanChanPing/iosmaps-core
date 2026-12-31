@@ -90,7 +90,7 @@ internal fun BoxScope.PlaceHeaderBackdrop(
         HazePerformanceMode.Quality else HazePerformanceMode.Fixed(LiveTune.placeHeaderBlurQuality.coerceIn(0f, 1f))
     val style = remember(tailPx, blendPx, progressiveEnabled,
         LiveTune.placeHeaderBlurDp, LiveTune.placeHeaderTintAlpha, LiveTune.placeHeaderNoiseFactor) { HazeBlurStyle {
-        val panel = MapsAppearance.panel
+        val panel = sheetPanel
         val end = currentHeader().toFloat().coerceAtLeast(1f) + tailPx
         backgroundColor(panel)
         blurRadius(LiveTune.placeHeaderBlurDp.dp)
@@ -152,6 +152,6 @@ internal fun BoxScope.PlaceHeaderBackdrop(
         } else Modifier.hazeBlur(HazeInput.Sources(hazeState.haze), style, performanceMode = mode, expandLayerBounds = true)))
     if (enabled) Box(Modifier.matchParentSize().drawBehind {
         val alpha = solidAlpha()
-        if (alpha > 0f) drawRect(MapsAppearance.panel.copy(alpha = alpha))
+        if (alpha > 0f) drawRect(sheetPanel.copy(alpha = alpha))
     })
 }

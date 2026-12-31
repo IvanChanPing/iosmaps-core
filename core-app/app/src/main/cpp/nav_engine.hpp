@@ -64,6 +64,10 @@ public:
               double originSuppressM);
     /// Not by car: iOS on foot has no "bad accuracy keeps the match" rule and never moves the person on by itself (its walking tracker has no
     /// tunnel projector); a bike keeps both (MNCyclingTurnByTurnLocationTracker, GEONavigationBicycleMapMatcher).
+    /// For the estimate in a tunnel: the route's tunnels {from, to metres} and, per step, Apple's finer times {metres, seconds} (may be empty).
+    void useTunnels(std::vector<std::array<double, 2>> tunnels, std::vector<std::vector<std::array<double, 2>>> timeParts) {
+        tunnels_ = std::move(tunnels); timeParts_ = std::move(timeParts);
+    }
     void useMatcher(Transport transport, std::unique_ptr<RouteMatcher> matcher) { transport_ = transport; matcher_ = std::move(matcher); }
     const std::vector<int>& stepEnds() const { return stepEnd_; }
     double totalMeters() const { return total_; }
@@ -89,6 +93,7 @@ private:
     Status track(const Fix* f, const std::optional<Match>& m, bool projected);
     bool arrivedAt(const Fix& f, Status& s) const;
     double remainingSeconds(double along, int st) const;
+    double afterSeconds(double along, double seconds) const;
     Status copyLast(const std::string& note) const;
     int stepStartIndex(int step) const { return step == 0 ? 0 : stepEnd_[std::size_t(step - 1)]; }
     int segAt(double along) const;
@@ -99,6 +104,8 @@ private:
     std::vector<int> stepEnd_;
     std::vector<double> stepEndDist_;
     std::vector<int> stepTime_;
+    std::vector<std::array<double, 2>> tunnels_;
+    std::vector<std::vector<std::array<double, 2>>> timeParts_;
     std::optional<Arrival> arrival_;
     Transport transport_ = Transport::Car;
     std::unique_ptr<RouteMatcher> matcher_;
@@ -108,7 +115,7 @@ private:
     int misses_ = 0; bool offRoute_ = false, arrived_ = false;
     std::vector<std::int64_t> rerouteTimes_;
     std::optional<std::array<double, 2>> lastReroute_;
-    std::int64_t lastRealMs_ = 0, projectedAt_ = 0; bool projecting_ = false;
+    std::int64_t lastRealMs_ = 0; double realAlong_ = 0; bool projecting_ = false;
     // OURS (phone log d70cf33 2026-12-23): projection only after a real fix that matched the route; and when the first
     // real fix on this route is off it (start off the road network, e.g. a car park), no reroute while the user is not
     // farther from the route than at that first fix (ArcGIS RouteTracker: no reroute until back on the network).

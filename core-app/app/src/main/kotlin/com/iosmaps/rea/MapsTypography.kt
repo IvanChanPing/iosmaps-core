@@ -35,6 +35,14 @@ internal object MapsTypography {
         ),
         Font(
             R.font.sf_ui_original,
+            weight = FontWeight.Medium,
+            variationSettings = FontVariation.Settings(
+                FontVariation.weight(500),
+                FontVariation.Setting("opsz", 17f),
+            ),
+        ),
+        Font(
+            R.font.sf_ui_original,
             weight = FontWeight.SemiBold,
             variationSettings = FontVariation.Settings(
                 FontVariation.weight(600),

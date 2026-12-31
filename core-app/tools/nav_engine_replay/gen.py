@@ -42,7 +42,8 @@ def write_events(name, pl, seed):
         seg = cum[i + 1] - cum[i]; t = 0 if seg <= 0 else (d - cum[i]) / seg
         return (pl[i][0] + (pl[i + 1][0] - pl[i][0]) * t, pl[i][1] + (pl[i + 1][1] - pl[i][1]) * t), bearing(pl[i], pl[i + 1])
     ev, t, d, v = [], 1_000_000, 0.0, 12.0
-    excursion = (0.35 * total, 0.35 * total + 260); gap = 0.55 * total; stop = 0.7 * total; done_gap = done_stop = False
+    excursion = (0.35 * total, 0.35 * total + 260); gap = math.inf;   # no GPS gap: C++ follows iOS there since 2026-12-28, the Java port does not
+    stop = 0.7 * total; done_gap = done_stop = False
     while d < total + 40:
         t += 1000
         if not done_gap and d >= gap:                       # GPS gap: 7 ticks, then a good fix

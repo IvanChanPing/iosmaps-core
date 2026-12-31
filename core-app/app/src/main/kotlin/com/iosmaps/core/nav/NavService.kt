@@ -34,6 +34,7 @@ import kotlin.math.roundToLong
  * GPS: fused provider (GPS + Wi-Fi + cell, high accuracy, 1 s, 0 m) when precise location is granted — GPS alone gave no
  *   fix at all in 5-43 s on the phone (test app imelog 2026-12-06); else network. A cached fix < 30 s old starts the route
  *   request at once. Approximate-only permission -> NavTrip.setPrecise(false) (iOS "Precise Location: Off").
+ * Tunnels: [TunnelBeacons] adds positions where there is no GPS.
  * Started by NavTrip.start / retry, stopped when the C++ state says the trip ended. Logging: core log "iosnav service ...".
  * Status: compile-only on CI; phone UNVERIFIED.
  */
@@ -54,6 +55,7 @@ class NavService : Service() {
     private var lastText = ""
     private var lastPost = 0L
     private var callbacks = 0L
+    private val beacons by lazy { TunnelBeacons(this, NavTrip::onLocation) }
     private val gps = object : LocationListener {   // all four overridden: below Android 11 they are abstract (B01)
         override fun onLocationChanged(l: Location) { onGps(l, "callback") }
         override fun onProviderEnabled(p: String) { NativeCore.log("iosnav service provider $p on") }
@@ -85,7 +87,7 @@ class NavService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!running) { running = true; instance = this; startGps() }
+        if (!running) { running = true; instance = this; startGps(); beacons.start() }
         NativeCore.log("iosnav service started startId=$startId")
         return START_NOT_STICKY
     }
@@ -122,11 +124,12 @@ class NavService : Service() {
 
     private fun onGps(l: Location, source: String) {
         if (source == "callback" && ++callbacks <= 4) NativeCore.log("iosnav service fix source=$source n=$callbacks")
-        NavTrip.onLocation(l)
+        if (beacons.real(l)) NavTrip.onLocation(l)
     }
 
     private fun show(s: NavTrip.State) {
         if (s.ended) { stopSelf(); return }
+        TunnelBeacons.wanted = s.transport == 0 && s.status != null
         val t = notificationText(this, s, NavTrip.routes.value)
         val key = t.first + "\n" + t.second
         val now = System.currentTimeMillis()
@@ -153,6 +156,7 @@ class NavService : Service() {
         running = false
         if (instance === this) instance = null
         lm?.removeUpdates(gps)
+        beacons.stop(); TunnelBeacons.wanted = false
         NativeCore.log("iosnav service destroyed callbacks=$callbacks")
         super.onDestroy()
     }

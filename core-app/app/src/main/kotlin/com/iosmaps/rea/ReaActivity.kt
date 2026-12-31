@@ -890,6 +890,24 @@ abstract class ReaActivity : ComponentActivity() {
         DiagLog.post("nav notification permission granted=$ok")
     }
 
+    /** First start: Android asks for everything the app needs in one go, one window after the other (owner 2026-12-28): location, nearby devices
+     * (tunnel beacons), notifications (next turn). Only what is missing; refused = the app works on without it. */
+    private val firstPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        DiagLog.post("first start permissions=$r")
+        if (r.isEmpty()) return@registerForActivityResult   // another window was open: asked at the next start
+        getSharedPreferences("first-start", MODE_PRIVATE).edit().putBoolean("asked", true).apply()
+        userPositionCache.refreshPermission()
+        com.iosmaps.core.nav.TunnelBeacons.permissionAnswered()
+        if (r[Manifest.permission.ACCESS_COARSE_LOCATION] == true && locationIsOn()) centerOnUser()
+    }
+    private fun askAtFirstStart() {
+        if (getSharedPreferences("first-start", MODE_PRIVATE).getBoolean("asked", false)) return
+        var ask = com.iosmaps.core.nav.TunnelBeacons.needed(this)
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            ask += Manifest.permission.POST_NOTIFICATIONS
+        if (ask.isNotEmpty()) firstPermissions.launch(ask)
+    }
+
     /** GO (Directions): the live trip runs in C++ (com.iosmaps.core.nav.NavTrip -> nav_session.cpp) and NavScreen shows over the
      * map (ReaContent). Driving, walking and cycling; needs location, asked here if missing.
      * The tapped row's index is kept so the same alternative is driven when Apple returns it again from the first GPS fix. */
@@ -1029,7 +1047,7 @@ abstract class ReaActivity : ComponentActivity() {
         MapChromeState.showRecenter = false
     }
 
-    override fun onStart() { super.onStart(); userPositionCache.start(); userDot.start() }
+    override fun onStart() { super.onStart(); userPositionCache.start(); userDot.start(); askAtFirstStart() }
     override fun onResume() {
         super.onResume()
         window.decorView.post { PerfHint.start(window) }

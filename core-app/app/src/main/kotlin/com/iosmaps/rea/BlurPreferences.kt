@@ -98,12 +98,12 @@ internal fun rememberHeaderBlurSources(): HeaderBlurSources {
     val haze = rememberHazeState()
     val engine = BlurPreferences.header.takeIf { it.available } ?: HeaderBlurEngine.Haze
     val coui = if (engine == HeaderBlurEngine.Coui && Build.VERSION.SDK_INT >= 33) {
-        rememberLayerBackdrop { drawRect(MapsAppearance.panel); drawContent() }
+        rememberLayerBackdrop { drawRect(sheetPanel); drawContent() }
     } else null
     val cloudy = if (engine == HeaderBlurEngine.Cloudy && Build.VERSION.SDK_INT >= 33) rememberSky() else null
     // Native Compose reuses this source recorder only; its blur runs through platform BlurRadiusSpec.
     val kyant = if ((engine == HeaderBlurEngine.Kyant || engine == HeaderBlurEngine.NativeCompose) && Build.VERSION.SDK_INT >= 31) {
-        rememberKyantLayerBackdrop { drawRect(MapsAppearance.panel); drawContent() }
+        rememberKyantLayerBackdrop { drawRect(sheetPanel); drawContent() }
     } else null
     LaunchedEffect(cloudy) {
         if (cloudy != null) snapshotFlow {
