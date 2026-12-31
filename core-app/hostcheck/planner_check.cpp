@@ -87,7 +87,8 @@ int main(int argc, char** argv) {
 
         // Asked 2026-12-31, Flushing to Columbus Circle: Apple counts 7, 5, 1 / 14, 3 / 7, 5 stops; the E runs past three of its stations.
         int rides = 0, lines = 0;
-        for (const auto& r : plannedFromResponse(read("express.bin")).at("routes")) {
+        const Json express = plannedFromResponse(read("express.bin")).at("routes");   // named: a loop over a part of a temporary reads freed memory (before C++23)
+        for (const auto& r : express) {
             ++lines;
             std::size_t shown = 0, counted = 0;
             for (const auto& s : r.at("transit").at("steps")) {
