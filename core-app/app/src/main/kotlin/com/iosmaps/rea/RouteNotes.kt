@@ -62,6 +62,9 @@ internal class RouteNoteMarkers(private val map: CoreMap, private val notes: Lis
         }
     }
 
+    /** Where the icons stand now, for what must not lie on them. */
+    fun places(): List<LatLng> = markers.filter { it.isVisible }.map { it.position }
+
     fun hide() { markers.forEach { it.remove() }; markers.clear(); large?.remove(); large = null; open = null }
 }
 

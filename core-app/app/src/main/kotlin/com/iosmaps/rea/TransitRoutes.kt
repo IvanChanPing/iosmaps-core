@@ -98,13 +98,16 @@ data class RouteDepartures(val times: List<Long>, val words: List<String>, val l
     }
     private companion object { const val LIST = "{CountdownList}" }
 }
-data class RouteRide(val color: Int, val from: String, val to: String, val text: String, val stops: List<String>, val follow: List<RoutePiece> /* "Follow signs for …", "Transfer to the E train" */)
+data class RouteRide(val color: Int, val from: String, val to: String, val text: String, val stops: List<RideStop>, val time: String /* minutes to the last station */, val follow: List<RoutePiece> /* "Follow signs for …", "Transfer to the E train" */)
+/** A station the train stops at, and the time since boarding ("3 min", empty = not known). */
+data class RideStop(val name: String, val time: String)
 /** Where and what you board: finds the card of the line behind "More". lines, trips = Apple's ids. */
 data class Boarding(val station: Long, val name: String, val lat: Double, val lon: Double, val lines: Set<String>, val trips: Set<Long>)
 /** One row of the Steps page. icon = walk, start, board, exit, arrive. Beside a boarding row stands the sign of the line, or with several lines
  * the logo of the operator (Apple's number, 0 = none). incidents = disruptions of these lines. */
 data class TransitStep(val icon: String, val logo: Int, val title: List<RoutePiece>, val note: String, val fare: String, val departures: RouteDepartures?, val leaves: String, val ride: RouteRide?,
-    val every: String = "" /* "Train runs every 5–10 min" */, val sign: RoutePiece.Sign? = null, val incidents: List<TransitIncident> = emptyList(), val boarding: Boarding? = null)
+    val every: String = "" /* "Train runs every 5–10 min" */, val sign: RoutePiece.Sign? = null, val incidents: List<TransitIncident> = emptyList(), val boarding: Boarding? = null,
+    val area: List<Double> = emptyList() /* south, west, north, east: where it happens */)
 /** A stretch of the route's line, by point numbers. color 0 = on foot. */
 data class RoutePart(val from: Int, val to: Int, val color: Int)
 /** end = you get on or off here. change = the signs of the line you leave and the one you take ("7 ▸ E"); quiet = named where you got off. */
@@ -138,6 +141,7 @@ data class TransitRoute(
         }
         private fun incidents(a: JSONArray?) = rows(a) { TransitIncident(it.optString("title"), it.optString("message").ifBlank { null }, it.optString("details").ifBlank { null },
             it.optLong("updated").takeIf { t -> t > 0 }?.times(1000), null, emptyList()) }
+        private fun since(j: JSONObject) = j.optLong("s").let { if (it > 0) durationText(it) else "" }
         private fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else List(a.length()) { a.getString(it) }
         private fun boarding(s: JSONObject): Boarding? = s.optJSONArray("at")?.optJSONArray(0)?.let { p -> Boarding(s.optString("station").toULongOrNull()?.toLong() ?: 0L, s.optString("stationName"),
             p.getDouble(0), p.getDouble(1), strings(s.optJSONArray("lines")).toSet(), strings(s.optJSONArray("trips")).mapNotNull { it.toULongOrNull()?.toLong() }.toSet()) }
@@ -150,8 +154,8 @@ data class TransitRoute(
             rows(j.optJSONArray("steps")) { s -> TransitStep(s.optString("icon"), s.optInt("logo"), pieces(s.optJSONArray("title")), plain(s.optJSONArray("note")), plain(s.optJSONArray("fare")),
                 departures(s.optJSONObject("departures")), plain(s.optJSONArray("leaves")), s.optJSONObject("ride")?.let { r ->
                     val stops = r.optJSONArray("stops") ?: JSONArray()
-                    RouteRide(r.optLong("color").toInt(), r.optString("from"), r.optString("to"), plain(r.optJSONArray("text")), List(stops.length()) { stops.getString(it) }, pieces(r.optJSONArray("follow")))
-                }, plain(s.optJSONArray("every")), s.optJSONObject("sign")?.let { pieces(JSONArray().put(it)).firstOrNull() as? RoutePiece.Sign }, incidents(s.optJSONArray("incidents")), boarding(s)) },
+                    RouteRide(r.optLong("color").toInt(), r.optString("from"), r.optString("to"), plain(r.optJSONArray("text")), List(stops.length()) { stops.getJSONObject(it).let { s -> RideStop(s.optString("name"), since(s)) } }, since(r), pieces(r.optJSONArray("follow")))
+                }, plain(s.optJSONArray("every")), s.optJSONObject("sign")?.let { pieces(JSONArray().put(it)).firstOrNull() as? RoutePiece.Sign }, incidents(s.optJSONArray("incidents")), boarding(s), s.optJSONArray("area")?.let { a -> List(a.length()) { a.getDouble(it) } }.orEmpty()) },
             rows(j.optJSONArray("parts")) { RoutePart(it.getInt("from"), it.getInt("to"), it.optLong("color").toInt()) },
             rows(j.optJSONArray("stations")) { RouteStation(it.getDouble("lat"), it.getDouble("lng"), it.optString("name"), it.optLong("color").toInt(), it.optBoolean("end"), pieces(it.optJSONArray("change")).filterIsInstance<RoutePiece.Sign>(), it.optBoolean("quiet")) },
             rows(j.optJSONArray("doors")) { RouteStation(it.getDouble("lat"), it.getDouble("lng"), it.optString("name"), 0xFF8FA3D1.toInt(), false) }, plain(j.optJSONArray("every")),
@@ -283,7 +287,7 @@ internal fun TransitStepsSheet(transit: TransitRoute, destination: String, addre
         }
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
             transit.steps.forEachIndexed { i, step ->
-                StepRow(step, now, first = i == 0, address = address)
+                StepRow(step, now, first = i == 0, address = address) { DiagLog.post("dir step shown on the map icon=${step.icon}"); Directions.onShowArea(step.area.toDoubleArray()); close() }
                 if (i < transit.steps.lastIndex) Box(Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp).height(0.5.dp).background(MapsAppearance.divider))
             }
         }
@@ -291,9 +295,9 @@ internal fun TransitStepsSheet(transit: TransitRoute, destination: String, addre
 }
 
 @Composable
-private fun StepRow(step: TransitStep, now: Long, first: Boolean, address: String?) {
+private fun StepRow(step: TransitStep, now: Long, first: Boolean, address: String?, onShow: () -> Unit) {   // a tap: the page goes down, the map goes there (as on the iPhone)
     val foreground = MapsAppearance.foreground; val secondary = MapsAppearance.secondary
-    Row(Modifier.fillMaxWidth().background(if (first) foreground.copy(alpha = 0.05f) else Color.Transparent).padding(start = 12.dp, end = 16.dp, top = 24.dp, bottom = 20.dp)) {
+    Row(Modifier.fillMaxWidth().background(if (first) foreground.copy(alpha = 0.05f) else Color.Transparent).then(if (step.area.size == 4) Modifier.clickable(onClick = onShow) else Modifier).padding(start = 12.dp, end = 16.dp, top = 24.dp, bottom = 20.dp)) {
         Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { StepIcon(step, foreground) }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Sentence(step.title, type(21f, foreground, FontWeight.Bold))
@@ -389,14 +393,20 @@ private fun Ride(ride: RouteRide) {
     Column(Modifier.padding(top = 14.dp)) {
         RideRow(color, RideMark.First) { BasicText(ride.from, style = name) }
         RideRow(color, if (open || ride.stops.isEmpty()) RideMark.Line else RideMark.Dots) {
-            BasicText(ride.text, Modifier.clickable(enabled = ride.stops.isNotEmpty(), role = Role.Button) { open = !open }.padding(vertical = 6.dp), style = type(17f, if (ride.stops.isEmpty()) MapsAppearance.secondary else linkBlue))
+            BasicText(if (open) "Hide stops" else ride.text, Modifier.clickable(enabled = ride.stops.isNotEmpty(), role = Role.Button) { open = !open }.padding(vertical = 6.dp), style = type(17f, if (ride.stops.isEmpty()) MapsAppearance.secondary else linkBlue))
         }
-        Unfold(open) { Column { ride.stops.forEach { RideRow(color, RideMark.Stop) { BasicText(it, style = type(16f, MapsAppearance.secondary)) } } } }
+        Unfold(open) { Column { ride.stops.forEach { RideRow(color, RideMark.Stop) { Timed(it.time, open) { m -> BasicText(it.name, m, style = type(15f, MapsAppearance.foreground)) } } } } }
         RideRow(color, RideMark.Last) {
-            BasicText(ride.to, style = name)
+            Timed(ride.time, open) { m -> BasicText(ride.to, m, style = name) }
             if (ride.follow.isNotEmpty()) Sentence(ride.follow, type(16f, MapsAppearance.secondary), signSize = 0.95f)
         }
     }
+}
+/** A station with the time since boarding at the right, while the stops are shown. */
+@Composable
+private fun Timed(time: String, shown: Boolean, station: @Composable (Modifier) -> Unit) = Row(Modifier.fillMaxWidth()) {
+    station(Modifier.weight(1f))
+    if (shown && time.isNotEmpty()) BasicText(time, Modifier.padding(start = 8.dp), style = type(15f, MapsAppearance.secondary))
 }
 private enum class RideMark { First, Dots, Line, Stop, Last }
 @Composable
@@ -408,7 +418,7 @@ private fun RideRow(color: Color, mark: RideMark, content: @Composable ColumnSco
             RideMark.First -> { bar(y, size.height); drawCircle(color, 7.5.dp.toPx(), Offset(x, y)); drawCircle(Color.White, 4.dp.toPx(), Offset(x, y)) }
             RideMark.Dots -> { for (k in 1..3) drawCircle(color, line / 2, Offset(x, size.height * k / 4)) }
             RideMark.Line -> bar(0f, size.height)
-            RideMark.Stop -> { bar(0f, size.height); drawCircle(Color.White, 1.8.dp.toPx(), Offset(x, y)) }
+            RideMark.Stop -> { bar(0f, size.height); drawCircle(color, 4.dp.toPx(), Offset(x, y)); drawCircle(Color.White, 2.5.dp.toPx(), Offset(x, y)) }
             RideMark.Last -> { bar(0f, y); drawCircle(color, 7.5.dp.toPx(), Offset(x, y)) }
         }
     }

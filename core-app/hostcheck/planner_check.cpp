@@ -85,6 +85,36 @@ int main(int argc, char** argv) {
         const Json& dots = ride.at("stations");
         check(dots.size() == 10 && dots.front().at("end") == true && dots.back().at("end") == true && dots[1].at("end") == false, "stations of the ride");
 
+        // Asked 2026-12-31, Flushing to Columbus Circle: Apple counts 7, 5, 1 / 14, 3 / 7, 5 stops; the E runs past three of its stations.
+        int rides = 0, lines = 0;
+        for (const auto& r : plannedFromResponse(read("express.bin")).at("routes")) {
+            ++lines;
+            std::size_t shown = 0, counted = 0;
+            for (const auto& s : r.at("transit").at("steps")) {
+                check(s.at("area").is_array() && s.at("area").size() == 4 && s.at("area")[0] <= s.at("area")[2] && s.at("area")[1] <= s.at("area")[3], "where a step happens");
+                if (s.at("icon") != "exit") continue;
+                const Json& ride_ = s.at("ride"); ++rides;
+                const std::string words = say(ride_.at("text"));
+                check(words.rfind("Ride " + std::to_string(ride_.at("stops").size() + 1) + " stop", 0) == 0, "as many stops as Apple counts: " + words);
+                double before = 0;
+                for (const auto& stop : ride_.at("stops")) {
+                    check(!stop.at("name").get<std::string>().empty() && stop.at("s").get<double>() > before, "minutes since boarding go up");
+                    before = stop.at("s").get<double>();
+                    check(stop.at("name") != "65 St" && stop.at("name") != "Northern Blvd" && stop.at("name") != "36 St", "a skipped station is not listed");
+                }
+                check(ride_.at("s").get<double>() > before, "the last station comes last");
+                shown += ride_.at("stops").size() + 2;
+            }
+            counted = r.at("transit").at("stations").size();
+            check(shown == counted, "a dot for every stop of the rides, none for skipped stations");
+        }
+        check(lines == 3 && rides == 7, "all rides of the reply");
+
+        const Json paid = plannedFromResponse(read("tolls.bin")).at("routes");   // Grand Central to Newark Airport by car
+        check(paid.size() == 3 && paid[0].at("label") == "Fastest" && paid[1].at("label") == "" && paid[2].at("label") == "Fewer turns", "Apple's words for the routes");
+        check(paid[0].at("notices").size() == 2 && paid[0].at("notices")[0].at("text") == "Tolls required" && paid[0].at("notices")[0].at("kind") == 3 && paid[0].at("notices")[0].at("more") == false, "tolls");
+        check(paid[0].at("notices")[1].at("text") == "Congestion charge and other advisories" && paid[0].at("notices")[1].at("more") == true && paid[0].at("warnings").size() == 2, "congestion charge with its cards");
+
         const Json foot = plannedFromResponse(read("walk.bin")).at("routes");
         check(foot.size() == 1 && foot[0].at("distanceMeters") == 1649 && foot[0].at("expectedTime") == 1489, "walk time and distance");
         const Json& c = foot[0].at("climb");

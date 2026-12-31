@@ -1,5 +1,6 @@
 package com.iosmaps.rea
 
+import com.iosmaps.core.nav.mapGlass
 import com.iosmaps.core.R
 
 import androidx.compose.runtime.snapshotFlow
@@ -1028,7 +1029,15 @@ private fun HomeCard(
     // Visual: same moving rounded card and outside glow. Verification: PSI/source; pixel comparison pending.
     LaunchedEffect(Unit) { DiagLog.post("perf: card shared shell active") }
     // hidden (not removed) while an airport category sheet covers it, like iOS (AirportCategoryReturn.sheetOpen)
-    Box(modifier.graphicsLayer { alpha = if (AirportCategoryReturn.sheetOpen) 0f else 1f }.liveCardSurface(topCorner, bottomCorner, glassFill, geometrySettled)) {
+    // placeCardGlass: the map blurred behind the place card (owner 2026-12-31), 1 = fully. It comes and goes with the place's own fade, and gives way
+    // to the solid card as that is pulled up; the search page stays as it was. While it shows, the card has ONE thin layer of colour (placeFill).
+    val placeHere = { if (selectedPlace != null) 1f - presentY.value else if (retainedPlace != null) 1f - leaveY.value else 0f }
+    val glassed = glassFill != null && LiveTune.placeGlass
+    val placeGlass = { if (!glassed || AirportCategoryReturn.sheetOpen) 0f else (placeHere() * (1f - expansion())).coerceIn(0f, 1f) }
+    val placeFill = { val solid = glassFill?.invoke()?.coerceIn(0f, 1f) ?: 1f; if (glassed) solid + (LiveTune.placeGlassFill - solid) * placeGlass() else solid }
+    val shellFill: (() -> Float)? = if (glassFill == null) null else ({ glassFill() * (1f - placeGlass()) })
+    if (glassed && (selectedPlace != null || retainedPlace != null)) com.iosmaps.core.nav.MapGlassFollows()
+    Box(modifier.graphicsLayer { alpha = if (AirportCategoryReturn.sheetOpen) 0f else 1f }.mapGlass(topCorner, placeGlass).liveCardSurface(topCorner, bottomCorner, shellFill, geometrySettled)) {
     presentations.forEach { place ->
     androidx.compose.runtime.key(place?.id ?: "browse") {
     val outgoing = place != null && selectedPlace == null
@@ -1074,7 +1083,7 @@ private fun HomeCard(
                 })
             .drawBehind {
                 // A place has the iPhone card's light grey under its white tiles; the search page keeps the plain sheet.
-                if (place != null) drawRect(sheetPanel.copy(alpha = glassFill?.invoke()?.coerceIn(0f, 1f) ?: 1f))
+                if (place != null) drawRect(sheetPanel.copy(alpha = placeFill()))
                 else if (outgoing) drawRect(if (glassFill != null) MapsAppearance.panel.copy(alpha = glassFill()) else Provisional.cardColor)
             }
             .liveBottomPad(if (place != null) NoBottomPad else bottomSafeOffset), // the place body runs to the screen edge, its pill is lifted below
@@ -1093,7 +1102,7 @@ private fun HomeCard(
             .then(if (interactive) Modifier.pointerInput(Unit) {
                 awaitPointerEventScope { while (true) awaitPointerEvent() }
             } else Modifier)) {
-            PlaceHeaderBackdrop(blurHeader, hazeState, { headerBoxPx }, { placeListRef })
+            PlaceHeaderBackdrop(blurHeader, hazeState, { headerBoxPx }, { placeListRef }, placeGlass)
             // headroom sits OUTSIDE the measured header, so the small detent (= header height) stays the thin bar.
             Column {
                 Spacer(Modifier.liveHeight(headroom))

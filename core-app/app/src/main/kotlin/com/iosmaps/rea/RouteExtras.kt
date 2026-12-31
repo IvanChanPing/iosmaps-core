@@ -1,5 +1,9 @@
 package com.iosmaps.rea
 
+import com.iosmaps.core.R
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -66,12 +70,7 @@ internal fun ModeRouteCard(route: RouteOption, selected: Boolean, interactive: B
             Spacer(Modifier.height(10.dp))
             RouteElevationChart(profile, secondary, Modifier.size(76.dp, 24.dp))
         }
-        // walkWarning: yellow badge, the warning, More opens its text
-        if (route.warnings.isNotEmpty()) Row(Modifier.padding(top = 10.dp).clickable(enabled = interactive, role = Role.Button, onClick = onAdvisories), verticalAlignment = Alignment.CenterVertically) {
-            WarningBadge(18f)
-            BasicText(if (route.warnings.size == 1) route.warnings[0].title else "${route.warnings.size} advisories", Modifier.weight(1f, fill = false).padding(start = 8.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = secondary))
-            BasicText("More", Modifier.padding(start = 5.dp), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (selected) Color.White else Color(0xFF007AFF)))
-        }
+        RouteNotices(route, secondary, if (selected) Color.White else Color(0xFF007AFF)) { if (interactive) onAdvisories() }
         Unfold(expanded) {
             Column(Modifier.padding(top = 10.dp)) {
                 if (route.steps.isEmpty()) BasicText("Route details unavailable", style = TextStyle(fontSize = 15.sp, color = secondary))
@@ -80,6 +79,26 @@ internal fun ModeRouteCard(route: RouteOption, selected: Boolean, interactive: B
         }
     }
 }
+
+/** routeNotices: what Apple says about this route, one row each as on the iPhone: green $ (tolls, congestion charge), blue bicycle (bike lanes), yellow ! (warnings).
+ * "More" opens the texts behind it. Without such rows, but with warnings: their name or number. */
+@Composable
+internal fun RouteNotices(route: RouteOption, color: Color, link: Color, onAdvisories: () -> Unit) {
+    val rows = route.notices.ifEmpty { if (route.warnings.isEmpty()) emptyList() else listOf(RouteNotice(if (route.warnings.size == 1) route.warnings[0].title else "${route.warnings.size} advisories", 0, true)) }
+    rows.forEach { n ->
+        val words = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = color)
+        Row(Modifier.padding(top = 8.dp).then(if (n.more) Modifier.clickable(role = Role.Button, onClick = onAdvisories) else Modifier), verticalAlignment = Alignment.CenterVertically) {
+            when (n.kind) {
+                3 -> Box(Modifier.size(18.dp).clip(CircleShape).background(MONEY), contentAlignment = Alignment.Center) { BasicText("$", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)) }
+                6 -> Box(Modifier.size(18.dp).clip(CircleShape).background(Color(0xFF0A84FF)), contentAlignment = Alignment.Center) { Image(painterResource(R.drawable.sf_bicycle), null, Modifier.width(13.dp), colorFilter = ColorFilter.tint(Color.White)) }
+                else -> WarningBadge(18f)
+            }
+            BasicText(n.text, Modifier.weight(1f, fill = false).padding(start = 8.dp), style = words)
+            if (n.more) BasicText("More", Modifier.padding(start = 5.dp), style = words.copy(fontWeight = FontWeight.SemiBold, color = link))
+        }
+    }
+}
+private val MONEY = Color(0xFF2FA866)
 
 /** Purpose/Visual: first-repository elevation trace, line and translucent fill below it.
  * Invocation: Walk/Cycle cards with real samples. Contract: requires finite data; normalizes only chart

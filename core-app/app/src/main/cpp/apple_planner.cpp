@@ -138,6 +138,19 @@ Json transit(const Json& route, const Json& data, const Json& limits) {
     };
     double metres = 0;
     std::uint32_t tint = 0;   // of the line being ridden
+    // area: [south, west, north, east] around some points, null = none: where the map goes when a step is tapped
+    const auto grow = [](Json& area, const Json& points) {
+        for (const auto& p : all(points)) {
+            const double lat = p[0].get<double>(), lng = p[1].get<double>();
+            if (area.is_null()) area = Json::array({lat, lng, lat, lng});
+            else area = Json::array({std::min(area[0].get<double>(), lat), std::min(area[1].get<double>(), lng), std::max(area[2].get<double>(), lat), std::max(area[3].get<double>(), lng)});
+        }
+    };
+    const auto around = [&](const Json& points) { Json area = nullptr; grow(area, points); return area; };
+    Json rideArea = nullptr;
+    bool dotted = false;   // the last stop passed has a dot
+    // Seconds since boarding at the stop a step starts at.
+    const auto since = [](const Json& step) { return number(at(at(at(at(at(at(at(step, "instructions"), kList), "timeInstructions"), "primaryText"), "formatArguments"), std::int64_t(0)), "valInt1")); };
     const auto draw = [&](const Json& more, std::uint32_t c) {   // parts: {from, to (points of the line), color, 0 = on foot}
         const std::size_t from = line.empty() ? 0 : line.size() - 1;
         addLine(line, more);
@@ -185,19 +198,32 @@ Json transit(const Json& route, const Json& data, const Json& limits) {
                 if (here) troubles.push_back(incident(n));
             }
             steps.push_back({{"station", text(at(stopped, "muid"))}, {"stationName", station(at(s, "startingStopIndex"))}, {"at", place(at(s, "startingStopIndex"))}, {"lines", lines}, {"trips", trips}, {"incidents", troubles},
-                             {"sign", badge.is_object() && badge.contains("line") ? badge : Json(nullptr)}, {"every", pieces(at(at(at(s, "boardingInfo"), "endTimeInstruction"), "primaryText"))}, {"icon", "board"}, {"logo", number(at(at(beside, "icon"), "cartoId"))}, {"title", pieces(title)}, {"note", pieces(note)}, {"fare", pieces(instruction(s, kSign, "noticeFormatteds"))}, {"departures", next}, {"leaves", seldom}});
+                             {"sign", badge.is_object() && badge.contains("line") ? badge : Json(nullptr)}, {"every", pieces(at(at(at(s, "boardingInfo"), "endTimeInstruction"), "primaryText"))}, {"icon", "board"}, {"logo", number(at(at(beside, "icon"), "cartoId"))}, {"title", pieces(title)}, {"note", pieces(note)}, {"fare", pieces(instruction(s, kSign, "noticeFormatteds"))}, {"departures", next}, {"leaves", seldom}, {"area", around(place(at(s, "startingStopIndex")))}});
             ride = {{"color", tint}, {"from", station(at(s, "startingStopIndex"))}, {"to", ""}, {"text", Json::array()}, {"stops", Json::array()}, {"follow", Json::array()}};
+            rideArea = around(place(at(s, "startingStopIndex")));
         } else if (isA(s, "GOTO_STOP") || isA(s, "WALK") || isA(s, "ARRIVE_AT_DESTINATION")) {
             const Json words = pieces(title);
-            if (!words.empty()) steps.push_back({{"icon", isA(s, "WALK") ? "walk" : isA(s, "GOTO_STOP") ? "start" : "arrive"}, {"title", words}, {"note", pieces(note)}});
+            if (!words.empty()) steps.push_back({{"icon", isA(s, "WALK") ? "walk" : isA(s, "GOTO_STOP") ? "start" : "arrive"}, {"title", words}, {"note", pieces(note)},
+                {"area", around(isA(s, "WALK") ? pointsOf(at(at(at(at(data, "walkings"), index(at(s, "walkingIndex"))), "basicPoints"), std::int64_t(0))) : isA(s, "GOTO_STOP") ? place(at(s, "endingStopIndex"))
+                    : line.empty() ? Json::array() : Json::array({line.back()}))}});
         } else if (isA(s, "PASS_STOP") && ride.is_object()) {
-            ride["stops"].push_back(station(at(s, "endingStopIndex")));
+            // What a step says about time and skipping is about the stop it starts at. A skipped stop (an express) is no stop of this ride: Apple's own count leaves it out too.
+            if (!ride["stops"].empty()) {
+                if (text(at(at(at(s, "vehicleInfos"), std::int64_t(0)), "pickupDropoffType")) == "TRANSIT_VEHICLE_INFO_PICKUP_DROPOFF_TYPE_STOP_SKIPPED") {
+                    ride["stops"].erase(ride["stops"].size() - 1);
+                    if (dotted) dots.erase(dots.size() - 1);
+                } else ride["stops"].back()["s"] = since(s);
+            }
+            ride["stops"].push_back({{"name", station(at(s, "endingStopIndex"))}, {"s", 0}});
+            grow(rideArea, place(at(s, "endingStopIndex")));
+            const std::size_t before = dots.size();
             dot(at(s, "endingStopIndex"), false);
+            dotted = dots.size() > before;
         } else if (isA(s, "ALIGHT") && ride.is_object()) {
-            ride["to"] = station(at(s, "endingStopIndex"));
+            ride["to"] = station(at(s, "endingStopIndex")); ride["s"] = since(s);
             if (!ride["stops"].empty()) ride["stops"].erase(ride["stops"].size() - 1);   // the last one is where you get off
             if (!dots.empty()) dots.back()["end"] = true;
-            steps.push_back({{"icon", "exit"}, {"title", pieces(title)}, {"note", pieces(note)}, {"ride", std::move(ride)}});
+            steps.push_back({{"icon", "exit"}, {"title", pieces(title)}, {"note", pieces(note)}, {"ride", std::move(ride)}, {"area", rideArea}});
             ride = nullptr; tint = 0;
         } else if ((isA(s, "LEAVE_STOP") || isA(s, "TRANSFER_STOP_TO_STOP")) && !steps.empty() && steps.back().contains("ride")) steps.back()["ride"]["follow"] = pieces(instruction(s, kList, "detailFormatteds"));   // "Follow signs for ...", "Transfer to the E train"
         for (const auto& way : all(at(s, "enterExitInfos"))) {   // the entrance or exit of the station you take
@@ -319,6 +345,18 @@ Json warnings(const Json& all_) {
     }
     return out;
 }
+// The rows of a card about its route ("Tolls required", "Bike lanes and main roads"): {text, kind (Apple's picture: 3 money, 6 bicycle, else a warning), more (it has cards to open)}.
+Json notices(const Json& all_) {
+    Json out = Json::array();
+    for (const auto& one : all(all_)) {
+        const std::string words = plain(at(one, "noticeText"));
+        if (words.empty()) continue;
+        double kind = 0;
+        for (const auto& a : all(at(at(at(at(one, "noticeArtwork"), "icon"), "styleAttributes"), "attributes"))) if (number(at(a, "key")) == 65618) kind = number(at(a, "value"));
+        out.push_back({{"text", words}, {"kind", kind}, {"more", !warnings(Json::array({one})).empty()}});
+    }
+    return out;
+}
 }  // namespace
 
 Json plannedFromResponse(const std::vector<std::uint8_t>& raw) {
@@ -338,6 +376,9 @@ Json plannedFromResponse(const std::vector<std::uint8_t>& raw) {
         routes.push_back(whole(r, own));
         routes.back()["notes"] = notes(own, at(routes.back(), "polyline"));
         routes.back()["warnings"] = used < ways.size() ? warnings(at(at(at(*ways[used], "routePlanningInfo"), "advisoriesInfo"), "genericAdvisorys")) : Json::array();
+        const Json& info = used < ways.size() ? at(*ways[used], "routePlanningInfo") : kNone;
+        routes.back()["notices"] = notices(at(at(info, "advisoriesInfo"), "genericAdvisorys"));
+        routes.back()["label"] = plain(at(info, "labelDetailText"));   // "Fastest", "Fewer turns"
         if (used < ways.size()) routes.back()["hills"] = plain(at(at(at(*ways[used], "routePlanningInfo"), "routePlanningDescription"), "detail"));   // "Gentle hill"
         used += n;
     }
