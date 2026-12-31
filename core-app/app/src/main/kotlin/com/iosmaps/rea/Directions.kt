@@ -106,6 +106,8 @@ enum class TravelMode(val api: String?, val icon: Int, val label: String) {
 
 /** A warning about a walk or a ride. */
 data class RouteWarning(val title: String, val details: String)
+/** A row about a route on its card ("Tolls required", "Bike lanes and main roads"). kind = Apple's picture: 3 money, 6 bicycle, else a warning; more = it has cards to open. */
+data class RouteNotice(val text: String, val kind: Int, val more: Boolean)
 
 /** Purpose: carry each alternative's opaque Drive token with its displayed geometry.
  * Invocation: Routes parsing, route row GO. Contract: token stays in memory/NavigationRequest, never diagnostics;
@@ -114,7 +116,8 @@ data class RouteWarning(val title: String, val details: String)
 data class RouteOption(val seconds: Long, val meters: Int, val description: String?, val points: List<Pair<Double, Double>>, val routeToken: String?, val userPosition: Pair<Double, Double>?, val steps: List<String> = emptyList(), val traffic: IntArray? = null,
     val elevation: RouteElevation? = null, /* walk and cycle: Apple's climb profile */ val arrivesAtMs: Long = 0L /* transit: Apple's arrival, 0 = now + seconds */,
     val hills: String = "" /* walk and cycle: Apple's words for the climb, when it sends any */, val transit: TransitRoute? = null,
-    val notes: List<RouteNote> = emptyList() /* stairs on the way, RouteNotes.kt */, val warnings: List<RouteWarning> = emptyList()) {
+    val notes: List<RouteNote> = emptyList() /* stairs on the way, RouteNotes.kt */, val warnings: List<RouteWarning> = emptyList(),
+    val notices: List<RouteNotice> = emptyList(), val label: String = "" /* Apple's word for the route: "Fastest", "Fewer turns" */) {
     // Purpose/Invocation: compute constructs alternatives on fetch's worker before main publication.
     // Contract: immutable value geometry and cumulative distances; no native map/View access off main.
     // Verification: constructor/caller review and PSI; perf: geometry preparation span on next phone use.
@@ -186,6 +189,8 @@ object Directions {
     private var suggestGen = 0
     /** MainActivity redraws route lines + camera whenever routes / selection / open state change. */
     var onRoutesChanged: () -> Unit = {}
+    /** The map goes to a step of the Steps page: south, west, north, east. */
+    var onShowArea: (DoubleArray) -> Unit = {}
     /** GO hand-off: MainActivity turns the shared map into turn-by-turn in place (no new screen, user 2026-12-01). */
     internal var onStartNavigation: (NavigationRequest) -> Unit = {}
     private var gen = 0
@@ -456,6 +461,7 @@ object Directions {
             elevation = r.optJSONObject("climb")?.let { c -> c.getJSONArray("samples").let { s -> RouteElevation(List(s.length()) { s.getDouble(it) }, c.getDouble("up"), c.optDouble("low", 0.0), c.optDouble("high", 0.0)) } },
             notes = r.optJSONArray("notes")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { RouteNote(it.getDouble("lat"), it.getDouble("lng"), it.optInt("kind"), it.optString("title"), it.optString("text")) } } }.orEmpty(), warnings = r.optJSONArray("warnings")?.let { w -> List(w.length()) { i -> w.getJSONObject(i).let { RouteWarning(it.optString("title"), it.optString("details")) } } }.orEmpty(),
             arrivesAtMs = r.optLong("arrives") * 1000,
+            notices = r.optJSONArray("notices")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { RouteNotice(it.optString("text"), it.optInt("kind"), it.optBoolean("more")) } } }.orEmpty(), label = r.optString("label"),
             hills = r.optString("hills"), transit = r.optJSONObject("transit")?.let { TransitRoute.of(it) },
         )
     }
@@ -759,7 +765,7 @@ private fun StopRow(
  * Invocation: DirectionsPanel selection. Contract: explicit tween changes colour only; callbacks/data unchanged.
  * Verification: source review; Android compilation and rendered selection acceptance pending. */
 @Composable
-private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit, onGo: () -> Unit) {
+private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit, onAdvisories: () -> Unit, onGo: () -> Unit) {
     val fill by animateColorAsState(if (selected) dirGroup else Color.Transparent, tween(200), label = "routeSelection")
     // Rust computes from the selected departure; Android supplies the existing time presentation.
     val eta = java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date(
@@ -772,7 +778,8 @@ private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit,
         Column(Modifier.weight(1f)) {
             BasicText(durationText(r.seconds), style = TextStyle(fontFamily = MapsTypography.family, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = MapsAppearance.foreground))
             BasicText("$eta ETA · ${DistanceUnits.format(r.meters.toDouble())}", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray))
-            r.description?.let { BasicText("Via $it", maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray)) }
+            listOfNotNull(r.label.takeIf { it.isNotEmpty() && r.notices.none { n -> n.text.startsWith(it) } }, r.description?.let { "Via $it" }).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { BasicText(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(fontFamily = MapsTypography.family, fontSize = 15.sp, color = dirGray)) }
+            RouteNotices(r, dirGray, dirBlue, onAdvisories)
         }
         Spacer(Modifier.width(12.dp))
         Box(
@@ -791,7 +798,7 @@ private fun CarRouteRow(r: RouteOption, selected: Boolean, onSelect: () -> Unit,
 @Composable
 private fun RouteRow(r: RouteOption, mode: TravelMode, interactive: Boolean, selected: Boolean, onSelect: () -> Unit, onSteps: () -> Unit, onAdvisories: () -> Unit, onGo: () -> Unit) {
     if (r.transit != null) TransitRouteCard(r, r.transit, selected, interactive, onSelect, onSteps, onAdvisories)
-    else if (mode == TravelMode.Drive) CarRouteRow(r, selected, { if (interactive) onSelect() }, { if (interactive) onGo() })
+    else if (mode == TravelMode.Drive) CarRouteRow(r, selected, { if (interactive) onSelect() }, { if (interactive) onAdvisories() }, { if (interactive) onGo() })
     else ModeRouteCard(r, selected, interactive, onSelect, onAdvisories, onGo)
 }
 
