@@ -154,7 +154,7 @@ internal fun TransitDeparturesSection(t: TransitDetails, station: Pair<Double, D
             while (true) { PlaceDetailsStore.refreshTransit(place); delay(30_000) }
         }
     }
-    var openLine by remember(t) { mutableStateOf<Pair<TransitGroup, TransitDirection>?>(null) }
+    var openLine by remember(place.id) { mutableStateOf<Pair<TransitGroup, TransitDirection>?>(null) }
     LaunchedEffect(t) { DiagLog.post("transit card groups=${t.groups.size} dirs=${t.groups.sumOf { it.directions.size }} incidents=${t.incidents.size} window=${t.windowSec}") }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(LiveTune.transitBoxGap.dp)) {
         BasicText("Departures", Modifier.padding(top = 10.dp, bottom = 2.dp), style = ts(LiveTune.platterTitleSize, weight = FontWeight.SemiBold))
@@ -192,7 +192,10 @@ internal fun TransitDeparturesSection(t: TransitDetails, station: Pair<Double, D
             }, Modifier.padding(horizontal = 4.dp), style = ts(LiveTune.transitCreditSize, TransitMuted))
         }
     }
-    openLine?.let { (g, d) -> TransitLineSheet(t, g, d, station) { openLine = null } }
+    openLine?.let { (group, row) ->   // the same row in the newest data, so that a refresh does not close the card
+        val (g, d) = t.groups.firstNotNullOfOrNull { g -> g.directions.firstOrNull { it.lineMuid == row.lineMuid && it.stopId == row.stopId && it.name == row.name }?.let { g to it } } ?: (group to row)
+        TransitLineSheet(t, g, d, station) { openLine = null }
+    }
 }
 
 /** Shared bottom sheet frame: no platform dim, slides up (tween), tap outside / back closes. */
@@ -231,7 +234,7 @@ internal fun TransitLineSheet(t: TransitDetails, g: TransitGroup, d: TransitDire
     // Selected departure: the tapped chip, else the next one leaving (iOS). Its live train shows on the map (LiveTrain).
     val deps = upcoming(d, now)
     var picked by remember { mutableStateOf<TransitDeparture?>(null) }
-    val selected = picked?.takeIf { it in deps } ?: deps.firstOrNull()
+    val selected = picked?.let { p -> deps.firstOrNull { it == p || p.tripId != null && it.tripId == p.tripId } } ?: deps.firstOrNull()
     LaunchedEffect(selected?.tripId) { LiveTrain.trip = selected?.tripId?.let { LiveTrain.Trip(it, d.shield ?: g.shield, station) } }
     DisposableEffect(Unit) { onDispose { LiveTrain.trip = null } }
     var stops by remember { mutableStateOf<List<TripStop>>(emptyList()) }

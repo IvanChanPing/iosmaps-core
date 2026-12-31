@@ -329,14 +329,15 @@ private fun StepIncident(incident: TransitIncident) {
 @Composable
 private fun LineCard(b: Boarding, onDismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var found by remember(b) { mutableStateOf<Triple<com.example.applemaps.map.TransitDetails, com.example.applemaps.map.TransitGroup, com.example.applemaps.map.TransitDirection>?>(null) }
+    // Kept while the route brings newer times (every 30 s): the card stays open as it is and only its data changes.
+    var found by remember(b.station, b.lines) { mutableStateOf<Triple<com.example.applemaps.map.TransitDetails, com.example.applemaps.map.TransitGroup, com.example.applemaps.map.TransitDirection>?>(null) }
     LaunchedEffect(b) {
         val details = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { PlaceSearch.placeAt(b.station, b.name, b.lat, b.lon)?.let { PlaceCardData.load(it) }?.transit }.getOrNull() }
         val rows = details?.groups.orEmpty().flatMap { g -> g.directions.map { g to it } }
         val byTrip = rows.firstOrNull { (_, d) -> d.departures.any { it.tripId in b.trips } }
         val row = byTrip ?: rows.firstOrNull { (_, d) -> d.lineMuid in b.lines }
         DiagLog.post("dir line card station=${b.station != 0L} rows=${rows.size} found=${if (byTrip != null) "trip" else if (row != null) "line" else "none"}")
-        if (details == null || row == null) { android.widget.Toast.makeText(context, "Departures aren't available right now", android.widget.Toast.LENGTH_SHORT).show(); onDismiss() } else found = Triple(details, row.first, row.second)
+        if (details == null || row == null) { if (found == null) { android.widget.Toast.makeText(context, "Departures aren't available right now", android.widget.Toast.LENGTH_SHORT).show(); onDismiss() } } else found = Triple(details, row.first, row.second)
     }
     found?.let { (t, g, d) -> TransitLineSheet(t, g, d, b.lat to b.lon, fullHeight = true, onDismiss) }
 }
