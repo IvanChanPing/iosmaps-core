@@ -90,7 +90,8 @@ internal fun RouteNotices(route: RouteOption, color: Color, link: Color, onAdvis
         Row(Modifier.padding(top = 8.dp).then(if (n.more) Modifier.clickable(role = Role.Button, onClick = onAdvisories) else Modifier), verticalAlignment = Alignment.CenterVertically) {
             when (n.kind) {
                 3 -> Box(Modifier.size(18.dp).clip(CircleShape).background(MONEY), contentAlignment = Alignment.Center) { BasicText("$", style = TextStyle(fontFamily = MapsTypography.family, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)) }
-                6 -> Box(Modifier.size(18.dp).clip(CircleShape).background(Color(0xFF0A84FF)), contentAlignment = Alignment.Center) { Image(painterResource(R.drawable.sf_bicycle), null, Modifier.width(13.dp), colorFilter = ColorFilter.tint(Color.White)) }
+                6 -> { val onBlue = link == Color.White   // the selected card is blue itself
+                    Box(Modifier.size(18.dp).clip(CircleShape).background(if (onBlue) Color.White else Color(0xFF0A84FF)), contentAlignment = Alignment.Center) { Image(painterResource(R.drawable.sf_bicycle), null, Modifier.width(13.dp), colorFilter = ColorFilter.tint(if (onBlue) Color(0xFF007AFF) else Color.White)) } }
                 else -> WarningBadge(18f)
             }
             BasicText(n.text, Modifier.weight(1f, fill = false).padding(start = 8.dp), style = words)

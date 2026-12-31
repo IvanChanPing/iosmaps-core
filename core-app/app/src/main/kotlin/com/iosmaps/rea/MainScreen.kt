@@ -663,6 +663,7 @@ fun MainScreen(
         HomeCardFrame(
             heightProvider = ::visibleHeight,
             progressProvider = ::cardProgress,
+            risen = { cardState.progress(HomeCardDetent.Medium, HomeCardDetent.Large) },
             small = small,
             medium = medium,
             geometrySettled = {
@@ -902,6 +903,7 @@ private fun ControlButton(icon: Int, tint: Color, onClick: () -> Unit, label: St
 private fun HomeCardFrame(
     heightProvider: () -> Float,
     progressProvider: () -> Float,
+    risen: () -> Float,
     small: Float,
     medium: Float,
     geometrySettled: () -> Boolean,
@@ -943,7 +945,7 @@ private fun HomeCardFrame(
         onHeaderMeasured = onHeaderMeasured, onBodyScrolling = onBodyScrolling, pillReady = pillReady,
         headroom = { if (shot) (LiveTune.cardHeadroomDp * toMedium()).dp else 0.dp },
         geometrySettled = geometrySettled,
-        expansion = progressProvider,
+        expansion = progressProvider, risen = risen,
         showContent = headerMeasured && aboveSmall,
         onQueryChange = onQueryChange, onSearchFocused = onSearchFocused,
         modifier = Modifier.fillMaxWidth()
@@ -981,6 +983,7 @@ private fun HomeCard(
     headroom: () -> Dp,
     geometrySettled: () -> Boolean,
     expansion: () -> Float = { 0f },
+    risen: () -> Float = { 0f }, // 0 up to half open, 1 = pulled all the way up (expansion already counts from the search bar)
     pillReady: Boolean,
     showContent: Boolean,
     onQueryChange: (String) -> Unit,
@@ -1033,7 +1036,7 @@ private fun HomeCard(
     // to the solid card as that is pulled up; the search page stays as it was. While it shows, the card has ONE thin layer of colour (placeFill).
     val placeHere = { if (selectedPlace != null) 1f - presentY.value else if (retainedPlace != null) 1f - leaveY.value else 0f }
     val glassed = glassFill != null && LiveTune.placeGlass
-    val placeGlass = { if (!glassed || AirportCategoryReturn.sheetOpen) 0f else (placeHere() * (1f - expansion())).coerceIn(0f, 1f) }
+    val placeGlass = { if (!glassed || AirportCategoryReturn.sheetOpen) 0f else (placeHere() * (1f - risen())).coerceIn(0f, 1f) }
     val placeFill = { val solid = glassFill?.invoke()?.coerceIn(0f, 1f) ?: 1f; if (glassed) solid + (LiveTune.placeGlassFill - solid) * placeGlass() else solid }
     val shellFill: (() -> Float)? = if (glassFill == null) null else ({ glassFill() * (1f - placeGlass()) })
     if (glassed && (selectedPlace != null || retainedPlace != null)) com.iosmaps.core.nav.MapGlassFollows()
