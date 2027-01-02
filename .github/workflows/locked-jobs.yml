@@ -1,0 +1,41 @@
+# Runs jobs from a locked package. The package, its address and its password come from repo secrets; nothing of it is printed or kept readable here.
+# An app that comes out of it is signed with its own fixed keystore on the owner's machine, never here.
+# The commit message is the list of jobs, for example ["apk","frames"]; each one gets its own machine.
+name: Locked jobs
+on:
+  push:
+    branches: ["build/locked-jobs"]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        what: ${{ fromJSON(github.event.head_commit.message) }}
+    env:
+      KEY: ${{ secrets.JOBS_KEY }}
+      WHAT: ${{ matrix.what }}
+    steps:
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: "21" }
+      - name: Unlock and run
+        env:
+          FROM: ${{ secrets.JOBS_URL }}
+        run: |
+          set -euo pipefail
+          umask 077; mkdir "$RUNNER_TEMP/pkg" "$RUNNER_TEMP/out"; cd "$RUNNER_TEMP/pkg"
+          curl -sSf "$FROM" | gpg --quiet --batch --decrypt --passphrase-fd 3 3<<<"$KEY" 2>/dev/null | tar xz
+          # Maven Central refuses these shared machines with 429 at times (2026-12-31): take Google's copy of it first, only in the unpacked copy here.
+          M=https://maven-central.storage-download.googleapis.com/maven2
+          find . -maxdepth 4 \( -name "settings.gradle.kts" -o -name "build.gradle.kts" \) -exec sed -i "s#\bmavenCentral()#maven(\"$M\"); mavenCentral()#g" {} +
+          find . -maxdepth 4 \( -name "settings.gradle" -o -name "build.gradle" \) -exec sed -i "s#\bmavenCentral()#maven { url = uri(\"$M\") }; mavenCentral()#g" {} +
+          ok=0; env -u KEY -u FROM OUT="$RUNNER_TEMP/out" bash job.sh "$WHAT" > ../out/log.txt 2>&1 || ok=$?
+          echo "$ok" > ../out/exit
+          cd ../out && tar cz . | gpg --quiet --batch --symmetric --cipher-algo AES256 --passphrase-fd 3 -o ../out.gpg 3<<<"$KEY"
+          cd .. && sudo rm -rf pkg out; echo "job exit $ok"; echo "ok=$ok" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ matrix.what }}", path: "${{ runner.temp }}/out.gpg", retention-days: 1 }
+      - run: exit "$ok"
