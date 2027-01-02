@@ -1,0 +1,40 @@
+# An emulator a person drives by hand, one action at a time. Starts when this branch is pushed.
+# SCRIPTLOOKUP_OK: same steps as .github/workflows/live.yml of immich-picker-1x, read in full this session. FIXEDKEYOK: builds no APK, only installs one
+name: Live emulator (gallery)
+on:
+  push:
+    branches: ["live/gallery-look"]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools and APK
+        env:
+          LIVE_BOX: ${{ secrets.LIVE_BOX }}
+          LIVE_GALLERY_APK: ${{ secrets.LIVE_GALLERY_APK }}
+        run: |
+          set -euo pipefail
+          pip install -q pillow
+          curl -sSf -o app.apk "$LIVE_BOX/trackers/static/$LIVE_GALLERY_APK.apk"
+          curl -sSf -o pkg.txt "$LIVE_BOX/trackers/static/$LIVE_GALLERY_APK.txt"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          LIVE_BOX: ${{ secrets.LIVE_BOX }}
+          LIVE_GALLERY_APK: ${{ secrets.LIVE_GALLERY_APK }}
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          cores: 4
+          disable-animations: false
+          emulator-options: -no-window -gpu swangle -noaudio -no-boot-anim -no-snapshot
+          script: python3 tools/live_session.py app.apk
